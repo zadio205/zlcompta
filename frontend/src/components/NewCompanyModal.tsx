@@ -1,47 +1,120 @@
-import React, { useState } from 'react'
-import { Search, X } from 'lucide-react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  Building2,
+  CheckCircle2,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  Paperclip,
+  Search,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react'
 import { api } from '../api/client'
 import { Company } from '../types'
 
 interface Props {
+  initialMode?: 'MANUAL' | 'FEC'
   onClose: () => void
   onCreated: (c: Company) => void
 }
 
-export const NewCompanyModal: React.FC<Props> = ({ onClose, onCreated }) => {
+function normPieceKey(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function fileStem(filename: string): string {
+  const base = filename.split('/').pop() || filename
+  const idx = base.lastIndexOf('.')
+  return idx > 0 ? base.slice(0, idx) : base
+}
+
+export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClose, onCreated }) => {
+  const [mode, setMode] = useState<'MANUAL' | 'FEC'>(initialMode)
+
+  // Fiche entreprise (partagée entre Création manuelle & Reprise FEC)
   const [name, setName] = useState('')
   const [siren, setSiren] = useState('')
   const [siret, setSiret] = useState('')
   const [tvaIntracom, setTvaIntracom] = useState('')
+  const [apeCode, setApeCode] = useState('6201Z')
   const [address, setAddress] = useState('')
+  const [postalCode, setPostalCode] = useState('75008')
+  const [city, setCity] = useState('Paris')
   const [legalForm, setLegalForm] = useState('SAS')
   const [taxRegime, setTaxRegime] = useState('REEL_NORMAL')
   const [taxSystem, setTaxSystem] = useState('IS')
   const [tvaRegime, setTvaRegime] = useState('CA3_MENSUEL')
   const [millesime, setMillesime] = useState(2026)
   const [directorName, setDirectorName] = useState('')
+
   const [error, setError] = useState('')
+  const [infoBanner, setInfoBanner] = useState('')
   const [loading, setLoading] = useState(false)
   const [inseeLoading, setInseeLoading] = useState(false)
+  const lastFetchedSiren = useRef<string>('')
 
-  const handleInseeLookup = async () => {
-    const q = (siren || name).trim()
+  // Reprise FEC + Documents attachés par PieceRef
+  const [fecFile, setFecFile] = useState<File | null>(null)
+  const [fecPreview, setFecPreview] = useState<any>(null)
+  const [fecLoading, setFecLoading] = useState(false)
+  const [reuseExisting, setReuseExisting] = useState(false)
+  const [attachDocs, setAttachDocs] = useState(true)
+  const [attachedFiles, setAttachedFiles] = useState<File[]>([])
+
+  const applyInseeResult = (res: any) => {
+    if (!res) return
+    if (res.name) setName(res.name)
+    if (res.siren) setSiren(res.siren)
+    if (res.siret) setSiret(res.siret)
+    if (res.tva_intracom) setTvaIntracom(res.tva_intracom)
+    if (res.address) setAddress(res.address)
+    if (res.postal_code) setPostalCode(res.postal_code)
+    if (res.city) setCity(res.city)
+    if (res.ape_code) setApeCode(res.ape_code)
+    if (res.director_name) setDirectorName(res.director_name)
+    if (res.legal_form && ['SAS', 'SASU', 'SARL', 'EURL', 'SCI', 'EI', 'SELARL', 'SA', 'SNC'].includes(res.legal_form)) {
+      setLegalForm(res.legal_form)
+    }
+    if (res.tax_regime) setTaxRegime(res.tax_regime)
+    if (res.tax_system) setTaxSystem(res.tax_system)
+    if (res.tva_regime) setTvaRegime(res.tva_regime)
+    setInfoBanner(
+      res.source === 'API_INSEE_GOUV'
+        ? `Fiche pré-remplie automatiquement via INSEE / RNE (${res.name} • ${res.legal_form} • ${res.city}) ✓`
+        : `Champs pré-remplis automatiquement pour le SIREN ${res.siren} (mode hors-ligne — vérifiez la raison sociale).`
+    )
+  }
+
+  const runInseeLookup = async (queryOverride?: string) => {
+    const q = (queryOverride ?? (siren || name)).trim()
     if (!q) return
     setInseeLoading(true)
     setError('')
     try {
       const res = await api.inseeLookup(q)
-      if (res.name) setName(res.name)
-      if (res.siren) setSiren(res.siren)
-      if (res.siret) setSiret(res.siret)
-      if (res.tva_intracom) setTvaIntracom(res.tva_intracom)
-      if (res.address) setAddress(res.address)
+      if (res.siren) lastFetchedSiren.current = res.siren
+      applyInseeResult(res)
     } catch (err: any) {
-      setError(err.message)
+      setError(err.message || 'Erreur lors de la recherche INSEE.')
     } finally {
       setInseeLoading(false)
     }
   }
+
+  // Remplissage automatique dès que l'utilisateur saisit 9 chiffres dans le champ SIREN
+  useEffect(() => {
+    const clean = siren.replace(/\D/g, '')
+    if (clean.length === 9 && clean !== lastFetchedSiren.current) {
+      const timer = setTimeout(() => {
+        lastFetchedSiren.current = clean
+        runInseeLookup(clean)
+      }, 220)
+      return () => clearTimeout(timer)
+    }
+  }, [siren])
 
   const handleRegimeChange = (reg: string) => {
     setTaxRegime(reg)
@@ -55,25 +128,95 @@ export const NewCompanyModal: React.FC<Props> = ({ onClose, onCreated }) => {
     }
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSelectFecFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    setFecFile(f)
+    setFecPreview(null)
+    setError('')
+    setFecLoading(true)
+    try {
+      const prev = await api.previewFec(f)
+      setFecPreview(prev)
+      if (prev.millesime) setMillesime(prev.millesime)
+      if (prev.detected_siren && prev.detected_siren.length === 9) {
+        lastFetchedSiren.current = prev.detected_siren
+        setSiren(prev.detected_siren)
+      }
+      if (prev.insee) {
+        applyInseeResult(prev.insee)
+      }
+    } catch (err: any) {
+      setError(err.message || 'Impossible de lire ce fichier FEC.')
+      setFecFile(null)
+    } finally {
+      setFecLoading(false)
+    }
+  }
+
+  const handleAddAttachedFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const list = Array.from(e.target.files || [])
+    e.target.value = ''
+    if (!list.length) return
+    setAttachDocs(true)
+    setAttachedFiles((prev) => {
+      const existingNames = new Set(prev.map((x) => x.name))
+      return [...prev, ...list.filter((f) => !existingNames.has(f.name))]
+    })
+  }
+
+  const removeAttachedFile = (fname: string) => {
+    setAttachedFiles((prev) => prev.filter((f) => f.name !== fname))
+  }
+
+  const fecPieceRefSet = useMemo(() => {
+    const s = new Set<string>()
+    for (const ref of fecPreview?.piece_refs || []) {
+      s.add(normPieceKey(String(ref)))
+    }
+    return s
+  }, [fecPreview])
+
+  const docsMatchPreview = useMemo(() => {
+    return attachedFiles.map((f) => {
+      const isZip = f.name.toLowerCase().endsWith('.zip')
+      const stem = normPieceKey(fileStem(f.name))
+      const full = normPieceKey(f.name)
+      const matched = !isZip && (fecPieceRefSet.has(stem) || fecPieceRefSet.has(full))
+      return { file: f, isZip, matched }
+    })
+  }, [attachedFiles, fecPieceRefSet])
+
+  const handleSubmitManual = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
-    const cleanSiren = siren.replace(/\s/g, '')
+    const cleanSiren = siren.replace(/\D/g, '')
     if (cleanSiren.length !== 9) {
       setError('Le SIREN doit contenir exactement 9 chiffres.')
       return
     }
-    const cleanSiret = (siret || `${cleanSiren}00015`).replace(/\s/g, '')
+    const cleanSiret = (siret || `${cleanSiren}00015`).replace(/\D/g, '').slice(0, 14)
     setLoading(true)
     try {
       const rofIs =
-        taxRegime === 'BNC' ? 'BNC1' : taxRegime === 'SCI' && taxSystem === 'IR' ? 'RF1' : taxSystem === 'IS' ? 'IS1' : 'BIC1'
+        taxRegime === 'BNC'
+          ? 'BNC1'
+          : taxRegime === 'SCI' && taxSystem === 'IR'
+            ? 'RF1'
+            : taxSystem === 'IS'
+              ? 'IS1'
+              : 'BIC1'
       const created = await api.createCompany({
         name,
         siren: cleanSiren,
-        siret: cleanSiret,
+        siret: cleanSiret.length === 14 ? cleanSiret : `${cleanSiren}00015`,
         tva_intracom: tvaIntracom || undefined,
+        ape_code: apeCode || '6201Z',
         address,
+        postal_code: postalCode || '75008',
+        city: city || 'Paris',
+        rcs_city: city || 'Paris',
         legal_form: legalForm,
         tax_regime: taxRegime,
         tax_system: taxSystem,
@@ -90,40 +233,281 @@ export const NewCompanyModal: React.FC<Props> = ({ onClose, onCreated }) => {
     }
   }
 
+  const handleSubmitFecReprise = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError('')
+    if (!fecFile) {
+      setError('Veuillez sélectionner un fichier FEC (.txt ou .csv) à reprendre.')
+      return
+    }
+    const cleanSiren = siren.replace(/\D/g, '')
+    if (cleanSiren.length !== 9) {
+      setError('Saisissez un SIREN à 9 chiffres (ou utilisez un nom de fichier DGFiP 123456789FEC20251231.txt).')
+      return
+    }
+    setLoading(true)
+    try {
+      const res = await api.repriseDossierFec({
+        fecFile,
+        documents: attachDocs ? attachedFiles : [],
+        attachDocuments: attachDocs && attachedFiles.length > 0,
+        reuseExistingCompany: reuseExisting,
+        siren: cleanSiren,
+        name,
+        legalForm,
+        taxRegime,
+        taxSystem,
+        tvaRegime,
+        address,
+        postalCode,
+        city,
+        apeCode,
+        directorName,
+      })
+      onCreated(res.company)
+    } catch (err: any) {
+      setError(err.message || 'Erreur lors de la reprise du dossier par FEC.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white dark:bg-forest-900 border border-[#e3ecd9] dark:border-forest-700 rounded-2xl w-full max-w-xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+      <div className="bg-white dark:bg-forest-900 border border-[#e3ecd9] dark:border-forest-700 rounded-2xl w-full max-w-2xl p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-bold text-[#14291a] dark:text-white">Nouvelle Fiche Client / Dossier Comptable</h2>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-forest-800 cursor-pointer">
+          <div>
+            <h2 className="text-lg font-bold text-[#14291a] dark:text-white">
+              {mode === 'FEC' ? 'Reprise de Dossier Comptable par FEC' : 'Nouvelle Fiche Client / Dossier Comptable'}
+            </h2>
+            <p className="text-[11px] text-[#5c7361] dark:text-slate-400">
+              {mode === 'FEC'
+                ? 'Créez automatiquement le dossier, le PCG, les journaux et les écritures depuis un FEC (+ justificatifs GED par N° de pièce)'
+                : 'Saisissez simplement le SIREN (9 chiffres) : tous les champs sont pré-remplis automatiquement via INSEE / RNE'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-forest-800 cursor-pointer"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
+        {/* Sélecteur de mode : Création manuelle / Auto SIREN vs Reprise par FEC */}
+        <div className="grid grid-cols-2 p-1 rounded-xl bg-[#eef3e8] dark:bg-forest-800 border border-[#dce6d2] dark:border-forest-700 mb-4 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              setMode('MANUAL')
+              setError('')
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg font-semibold cursor-pointer transition ${
+              mode === 'MANUAL'
+                ? 'bg-white dark:bg-forest-900 text-[#14291a] dark:text-pistache-300 shadow-xs'
+                : 'text-[#5c7361] hover:text-[#14291a]'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            Création / Auto-remplissage SIREN
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('FEC')
+              setError('')
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg font-semibold cursor-pointer transition ${
+              mode === 'FEC'
+                ? 'bg-white dark:bg-forest-900 text-[#14291a] dark:text-pistache-300 shadow-xs'
+                : 'text-[#5c7361] hover:text-[#14291a]'
+            }`}
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            Reprise complète par FEC (+ Documents)
+          </button>
+        </div>
+
         {error && (
-          <div className="mb-4 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 text-xs font-medium">
+          <div className="mb-3 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-medium">
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-3.5">
+        {infoBanner && (
+          <div className="mb-3 p-2.5 rounded-xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-300 dark:border-pistache-600 text-pistache-900 dark:text-pistache-200 text-xs font-medium flex items-center gap-2">
+            <Sparkles className="w-3.5 h-3.5 text-pistache-600 shrink-0" />
+            <span>{infoBanner}</span>
+          </div>
+        )}
+
+        <form onSubmit={mode === 'FEC' ? handleSubmitFecReprise : handleSubmitManual} className="space-y-3.5">
+          {/* ZONE UPLOAD FEC (uniquement en mode Reprise FEC) */}
+          {mode === 'FEC' && (
+            <div className="p-4 rounded-2xl bg-[#f6f9f2] dark:bg-forest-800/70 border border-[#dce6d2] dark:border-forest-700 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-[#14291a] dark:text-white flex items-center gap-1.5">
+                    <Upload className="w-3.5 h-3.5 text-pistache-700" />
+                    1. Fichier FEC 18 colonnes DGFiP (TAB, | ou ;)
+                  </div>
+                  <div className="text-[11px] text-[#5c7361]">
+                    Astuce : un fichier normé <span className="num font-semibold">123456789FEC20251231.txt</span> détecte automatiquement le SIREN et pré-remplit la fiche.
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-semibold cursor-pointer hover:opacity-90">
+                  {fecLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
+                  {fecFile ? 'Changer le FEC' : 'Choisir un fichier FEC'}
+                  <input type="file" accept=".txt,.csv,.fec" onChange={handleSelectFecFile} className="hidden" />
+                </label>
+              </div>
+
+              {fecPreview && (
+                <div className="p-3 rounded-xl bg-white dark:bg-forest-900 border border-[#dce6d2] dark:border-forest-700 text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-[#14291a] dark:text-white truncate">{fecPreview.filename}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        fecPreview.is_balanced
+                          ? 'bg-pistache-100 text-pistache-900'
+                          : 'bg-amber-100 text-amber-900'
+                      }`}
+                    >
+                      {fecPreview.is_balanced ? 'Équilibré D = C ✓' : 'Écart D/C détecté'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-[#445949] dark:text-slate-300 num">
+                    <div>
+                      Exercice : <strong>{fecPreview.millesime}</strong>
+                    </div>
+                    <div>
+                      Écritures : <strong>{fecPreview.entries_count}</strong> ({fecPreview.lines_count} lignes)
+                    </div>
+                    <div>
+                      Journaux / Comptes : <strong>{fecPreview.journals_count}</strong> / <strong>{fecPreview.accounts_count}</strong>
+                    </div>
+                    <div>
+                      Pièces (PieceRef) : <strong>{fecPreview.piece_refs_count}</strong>
+                    </div>
+                  </div>
+                  <div className="text-[10px] text-[#5c7361]">
+                    Période détectée : du <strong>{fecPreview.start_date}</strong> au <strong>{fecPreview.end_date}</strong> • Séparateur :{' '}
+                    <strong>{fecPreview.separator}</strong>
+                  </div>
+                </div>
+              )}
+
+              {/* Option Attachement Documents GED par correspondance PieceRef == nom du fichier */}
+              <div className="pt-2 border-t border-[#e3ecd9] dark:border-forest-700 space-y-2">
+                <label className="flex items-start gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={attachDocs}
+                    onChange={(e) => setAttachDocs(e.target.checked)}
+                    className="mt-0.5 accent-pistache-600"
+                  />
+                  <span>
+                    <strong className="text-[#14291a] dark:text-white">
+                      Attacher automatiquement les pièces justificatives (GED)
+                    </strong>
+                    <span className="block text-[11px] text-[#5c7361]">
+                      Condition stricte : le nom du document (sans extension) doit être identique au numéro de pièce (<span className="num font-semibold">PieceRef</span>) dans le FEC (ex. <span className="num">FA-2025-001.pdf</span> ↔ <span className="num">FA-2025-001</span>). Archives <span className="num">.zip</span> supportées.
+                    </span>
+                  </span>
+                </label>
+
+                {attachDocs && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-forest-900 border border-[#dce6d2] dark:border-forest-700 hover:bg-pistache-50 text-xs font-semibold cursor-pointer">
+                        <Paperclip className="w-3.5 h-3.5 text-pistache-700" />
+                        Sélectionner des documents (PDF, images ou .zip)
+                        <input
+                          type="file"
+                          multiple
+                          accept=".pdf,.png,.jpg,.jpeg,.webp,.zip,.xml,.txt"
+                          onChange={handleAddAttachedFiles}
+                          className="hidden"
+                        />
+                      </label>
+                      {attachedFiles.length > 0 && (
+                        <span className="text-[11px] font-semibold text-[#445949]">
+                          {attachedFiles.length} fichier(s) sélectionné(s)
+                        </span>
+                      )}
+                    </div>
+
+                    {docsMatchPreview.length > 0 && (
+                      <div className="max-h-32 overflow-y-auto rounded-xl bg-white dark:bg-forest-900 border border-[#e3ecd9] dark:border-forest-700 divide-y divide-[#eef3e8] dark:divide-forest-800 text-[11px]">
+                        {docsMatchPreview.map(({ file, isZip, matched }) => (
+                          <div key={file.name} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 truncate">
+                              <FileText className="w-3 h-3 text-[#5c7361] shrink-0" />
+                              <span className="num truncate">{file.name}</span>
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {isZip ? (
+                                <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 text-[10px] font-bold">
+                                  Archive ZIP
+                                </span>
+                              ) : !fecPreview ? (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                                  En attente FEC
+                                </span>
+                              ) : matched ? (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-pistache-100 text-pistache-900 text-[10px] font-bold">
+                                  <CheckCircle2 className="w-3 h-3 text-pistache-700" /> Match PieceRef ✓
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                                  <AlertTriangle className="w-3 h-3" /> Aucun PieceRef
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => removeAttachedFile(file.name)}
+                                className="p-0.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* CHAMP SIREN AVEC AUTO-REMPLISSAGE AUTOMATIQUE */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
             <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-[#445949] dark:text-slate-300 mb-1">
-                SIREN (9 chiffres) ou Nom pour enrichissement INSEE
+                SIREN (9 chiffres) — remplissage automatique dès le 9e chiffre
               </label>
-              <input
-                required
-                value={siren}
-                onChange={(e) => setSiren(e.target.value)}
-                placeholder="912345678"
-                maxLength={9}
-                className="w-full num px-3.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-sm focus:outline-none focus:ring-2 focus:ring-pistache-500"
-              />
+              <div className="relative">
+                <input
+                  required
+                  value={siren}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/[^\d\s]/g, '')
+                    setSiren(digits)
+                  }}
+                  placeholder="Ex: 552100554"
+                  maxLength={11}
+                  className="w-full num px-3.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-sm focus:outline-none focus:ring-2 focus:ring-pistache-500"
+                />
+                {inseeLoading && (
+                  <Loader2 className="w-4 h-4 animate-spin text-pistache-600 absolute right-3 top-1/2 -translate-y-1/2" />
+                )}
+              </div>
             </div>
             <button
               type="button"
-              onClick={handleInseeLookup}
+              onClick={() => runInseeLookup()}
               disabled={inseeLoading}
               className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#f5f8f1] dark:bg-forest-800 text-xs font-semibold hover:bg-pistache-100 cursor-pointer"
             >
@@ -150,12 +534,42 @@ export const NewCompanyModal: React.FC<Props> = ({ onClose, onCreated }) => {
                 onChange={(e) => setLegalForm(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-sm"
               >
-                {['SAS', 'SASU', 'SARL', 'EURL', 'SCI', 'EI', 'SELARL'].map((lf) => (
+                {['SAS', 'SASU', 'SARL', 'EURL', 'SCI', 'EI', 'SELARL', 'SA', 'SNC'].map((lf) => (
                   <option key={lf} value={lf}>
                     {lf}
                   </option>
                 ))}
               </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#445949] dark:text-slate-300 mb-1">SIRET (14 chiffres)</label>
+              <input
+                value={siret}
+                onChange={(e) => setSiret(e.target.value)}
+                placeholder="Auto-calculé si vide"
+                className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#445949] dark:text-slate-300 mb-1">N° TVA Intracom</label>
+              <input
+                value={tvaIntracom}
+                onChange={(e) => setTvaIntracom(e.target.value)}
+                placeholder="FR..."
+                className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#445949] dark:text-slate-300 mb-1">Code APE / NAF</label>
+              <input
+                value={apeCode}
+                onChange={(e) => setApeCode(e.target.value)}
+                placeholder="6201Z"
+                className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
             </div>
           </div>
 
@@ -180,7 +594,25 @@ export const NewCompanyModal: React.FC<Props> = ({ onClose, onCreated }) => {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#445949] dark:text-slate-300 mb-1">Code postal</label>
+              <input
+                value={postalCode}
+                onChange={(e) => setPostalCode(e.target.value)}
+                placeholder="75008"
+                className="w-full num px-2.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#445949] dark:text-slate-300 mb-1">Ville / RCS</label>
+              <input
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                placeholder="Paris"
+                className="w-full px-2.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
             <div>
               <label className="block text-xs font-semibold text-[#445949] dark:text-slate-300 mb-1">Régime fiscal</label>
               <select
@@ -205,32 +637,49 @@ export const NewCompanyModal: React.FC<Props> = ({ onClose, onCreated }) => {
                 <option value="IR">IR (BIC/BNC/SCI)</option>
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#445949] dark:text-slate-300 mb-1">Millésime initial</label>
-              <select
-                value={millesime}
-                onChange={(e) => setMillesime(Number(e.target.value))}
-                className="w-full px-2.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
-              >
-                <option value={2024}>2024</option>
-                <option value={2025}>2025 (ANC 2022-06)</option>
-                <option value={2026}>2026 (Factur-X)</option>
-              </select>
-            </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[#445949] dark:text-slate-300 mb-1">Régime TVA</label>
-            <select
-              value={tvaRegime}
-              onChange={(e) => setTvaRegime(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-sm"
-            >
-              <option value="CA3_MENSUEL">CA3 Mensuelle</option>
-              <option value="CA3_TRIMESTRIEL">CA3 Trimestrielle</option>
-              <option value="CA12">CA12 Annuelle (Réel Simplifié)</option>
-              <option value="FRANCHISE">Franchise en base de TVA</option>
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#445949] dark:text-slate-300 mb-1">Régime TVA</label>
+              <select
+                value={tvaRegime}
+                onChange={(e) => setTvaRegime(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              >
+                <option value="CA3_MENSUEL">CA3 Mensuelle</option>
+                <option value="CA3_TRIMESTRIEL">CA3 Trimestrielle</option>
+                <option value="CA12">CA12 Annuelle (Réel Simplifié)</option>
+                <option value="FRANCHISE">Franchise en base de TVA</option>
+              </select>
+            </div>
+            {mode === 'MANUAL' ? (
+              <div>
+                <label className="block text-xs font-semibold text-[#445949] dark:text-slate-300 mb-1">Millésime initial</label>
+                <select
+                  value={millesime}
+                  onChange={(e) => setMillesime(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+                >
+                  <option value={2024}>2024</option>
+                  <option value={2025}>2025 (ANC 2022-06)</option>
+                  <option value={2026}>2026 (Factur-X)</option>
+                  <option value={2027}>2027 (TDFC 2027)</option>
+                </select>
+              </div>
+            ) : (
+              <div className="flex items-end pb-1">
+                <label className="flex items-center gap-2 text-xs text-[#445949] dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={reuseExisting}
+                    onChange={(e) => setReuseExisting(e.target.checked)}
+                    className="accent-pistache-600"
+                  />
+                  Reprendre dans le dossier existant si le SIREN existe déjà
+                </label>
+              </div>
+            )}
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
@@ -243,10 +692,17 @@ export const NewCompanyModal: React.FC<Props> = ({ onClose, onCreated }) => {
             </button>
             <button
               type="submit"
-              disabled={loading}
-              className="px-4 py-2 rounded-xl text-xs font-semibold bg-pistache-600 hover:bg-pistache-700 text-white cursor-pointer disabled:opacity-50"
+              disabled={loading || (mode === 'FEC' && !fecFile)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-pistache-600 hover:bg-pistache-700 text-white cursor-pointer disabled:opacity-50"
             >
-              {loading ? 'Création...' : 'Créer la Fiche Client & Initialiser PCG'}
+              {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {loading
+                ? mode === 'FEC'
+                  ? 'Reprise FEC en cours...'
+                  : 'Création...'
+                : mode === 'FEC'
+                  ? `Reprendre le dossier FEC${attachDocs && attachedFiles.length > 0 ? ` (+ ${attachedFiles.length} doc.)` : ''}`
+                  : 'Créer la Fiche Client & Initialiser PCG'}
             </button>
           </div>
         </form>

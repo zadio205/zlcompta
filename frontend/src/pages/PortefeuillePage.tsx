@@ -19,6 +19,7 @@ interface Props {
   activeCompanyId: number | null
   onOpenDossier: (company: Company, targetPage?: PageId) => void
   onOpenNewCompany: () => void
+  onOpenRepriseFec?: () => void
 }
 
 export const PortefeuillePage: React.FC<Props> = ({
@@ -26,6 +27,7 @@ export const PortefeuillePage: React.FC<Props> = ({
   activeCompanyId,
   onOpenDossier,
   onOpenNewCompany,
+  onOpenRepriseFec,
 }) => {
   const [data, setData] = useState<any>(null)
   const [search, setSearch] = useState('')
@@ -69,14 +71,26 @@ export const PortefeuillePage: React.FC<Props> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenNewCompany}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-90 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          Nouveau dossier client
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenRepriseFec && (
+            <button
+              type="button"
+              onClick={onOpenRepriseFec}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-pistache-100 dark:bg-pistache-500/20 text-pistache-900 dark:text-pistache-200 border border-pistache-300 dark:border-pistache-600 hover:bg-pistache-200 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              Reprise dossier (FEC)
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenNewCompany}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-90 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            Nouveau dossier client
+          </button>
+        </div>
       </div>
 
       {/* KPIs globaux Cabinet */}

@@ -1,7 +1,7 @@
 import json
 from datetime import date
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..millesimes import get_millesime, list_millesimes as get_all_millesimes
@@ -20,6 +20,7 @@ from ..models import (
 )
 from ..pcg_data import DEFAULT_JOURNALS, PCG_2025_ACCOUNTS
 from ..schemas import CompanyCreate, CompanyOut, CompanyUpdate, FiscalYearCreate, FiscalYearOut
+from ..services.imports_mass import preview_fec_bytes, reprise_dossier_from_fec
 from ..services.paf import append_audit_block
 
 router = APIRouter(prefix="/api/companies", tags=["Dossiers & Millésimes"])
@@ -184,6 +185,69 @@ def get_cabinet_portfolio(db: Session = Depends(get_db)):
         )
 
     return {"totals": totals, "dossiers": items}
+
+
+@router.post("/fec-preview")
+async def preview_fec_for_reprise(file: UploadFile = File(...)):
+    """Analyse un fichier FEC avant reprise (détection SIREN, enrichissement INSEE, période, écritures et PieceRef)."""
+    raw = await file.read()
+    return preview_fec_bytes(raw, filename=file.filename or "")
+
+
+@router.post("/reprise-fec")
+async def create_or_reprise_company_from_fec(
+    fec_file: UploadFile = File(...),
+    documents: List[UploadFile] = File(default=[]),
+    attach_documents: bool = Form(True),
+    reuse_existing_company: bool = Form(False),
+    siren: str = Form(""),
+    name: str = Form(""),
+    legal_form: str = Form(""),
+    tax_regime: str = Form(""),
+    tax_system: str = Form(""),
+    tva_regime: str = Form(""),
+    address: str = Form(""),
+    postal_code: str = Form(""),
+    city: str = Form(""),
+    ape_code: str = Form(""),
+    director_name: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    """Reprise complète d'un dossier à partir d'un FEC (+ rattachement auto des justificatifs si nom == PieceRef)."""
+    fec_bytes = await fec_file.read()
+    doc_payloads = []
+    if attach_documents and documents:
+        for d in documents:
+            if d and d.filename:
+                doc_payloads.append((d.filename, await d.read(), d.content_type or ""))
+
+    res = reprise_dossier_from_fec(
+        db=db,
+        fec_bytes=fec_bytes,
+        fec_filename=fec_file.filename or "fec.txt",
+        siren=siren,
+        name=name,
+        legal_form=legal_form,
+        tax_regime=tax_regime,
+        tax_system=tax_system,
+        tva_regime=tva_regime,
+        address=address,
+        postal_code=postal_code,
+        city=city,
+        ape_code=ape_code,
+        director_name=director_name,
+        reuse_existing_company=reuse_existing_company,
+        attach_documents=attach_documents,
+        documents=doc_payloads,
+    )
+    return {
+        "company_created": res["company_created"],
+        "fiscal_year_created": res["fiscal_year_created"],
+        "company": CompanyOut.model_validate(res["company"]).model_dump(mode="json"),
+        "fiscal_year_id": res["fiscal_year_id"],
+        "millesime": res["millesime"],
+        "import_report": res["import_report"],
+    }
 
 
 @router.get("/{company_id}")

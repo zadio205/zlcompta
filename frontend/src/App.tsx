@@ -37,6 +37,7 @@ export function App() {
   const [selectedFy, setSelectedFy] = useState<FiscalYear | null>(null)
   const [activePage, setActivePage] = useState<PageId>('dashboard')
   const [showNewCompany, setShowNewCompany] = useState(false)
+  const [newCompanyMode, setNewCompanyMode] = useState<'MANUAL' | 'FEC'>('MANUAL')
   const [showBackups, setShowBackups] = useState(false)
   const [showAnomalies, setShowAnomalies] = useState(false)
   const [anomalies, setAnomalies] = useState<AnomaliesReport | null>(null)
@@ -155,8 +156,10 @@ export function App() {
           onSelectUser={handleSelectUser}
           onSelectCompany={handleSelectCompany}
           onSelectFy={setSelectedFy}
-          onOpenNewCompany={() => setShowNewCompany(true)}
-          onOpenFicheClient={() => setActivePage('fiche_client')}
+          onOpenNewCompany={() => {
+            setNewCompanyMode('MANUAL')
+            setShowNewCompany(true)
+          }}
           onOpenBackups={() => setShowBackups(true)}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
@@ -183,7 +186,14 @@ export function App() {
                     handleSelectCompany(c)
                     setActivePage(page || 'dashboard')
                   }}
-                  onOpenNewCompany={() => setShowNewCompany(true)}
+                  onOpenNewCompany={() => {
+                    setNewCompanyMode('MANUAL')
+                    setShowNewCompany(true)
+                  }}
+                  onOpenRepriseFec={() => {
+                    setNewCompanyMode('FEC')
+                    setShowNewCompany(true)
+                  }}
                 />
               )}
               {activePage === 'dashboard' && (
@@ -338,6 +348,7 @@ export function App() {
 
       {showNewCompany && (
         <NewCompanyModal
+          initialMode={newCompanyMode}
           onClose={() => setShowNewCompany(false)}
           onCreated={(c) => {
             setShowNewCompany(false)

@@ -404,9 +404,63 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/pay`, { method: 'PATCH' }),
   getConsolidation: (millesime: number, intercompanyElim: number) =>
     request<any>(`/v3/consolidation?millesime=${millesime}&intercompany_elim=${intercompanyElim}`),
-  importFec: (companyId: number, fyId: number, file: File) => {
+  previewFec: (file: File) => {
     const fd = new FormData()
     fd.append('file', file)
+    return request<any>('/companies/fec-preview', { method: 'POST', body: fd })
+  },
+  repriseDossierFec: (params: {
+    fecFile: File
+    documents?: File[]
+    attachDocuments?: boolean
+    reuseExistingCompany?: boolean
+    siren?: string
+    name?: string
+    legalForm?: string
+    taxRegime?: string
+    taxSystem?: string
+    tvaRegime?: string
+    address?: string
+    postalCode?: string
+    city?: string
+    apeCode?: string
+    directorName?: string
+  }) => {
+    const fd = new FormData()
+    fd.append('fec_file', params.fecFile)
+    fd.append('attach_documents', String(params.attachDocuments ?? true))
+    fd.append('reuse_existing_company', String(params.reuseExistingCompany ?? false))
+    if (params.siren) fd.append('siren', params.siren)
+    if (params.name) fd.append('name', params.name)
+    if (params.legalForm) fd.append('legal_form', params.legalForm)
+    if (params.taxRegime) fd.append('tax_regime', params.taxRegime)
+    if (params.taxSystem) fd.append('tax_system', params.taxSystem)
+    if (params.tvaRegime) fd.append('tva_regime', params.tvaRegime)
+    if (params.address) fd.append('address', params.address)
+    if (params.postalCode) fd.append('postal_code', params.postalCode)
+    if (params.city) fd.append('city', params.city)
+    if (params.apeCode) fd.append('ape_code', params.apeCode)
+    if (params.directorName) fd.append('director_name', params.directorName)
+    for (const doc of params.documents || []) {
+      fd.append('documents', doc)
+    }
+    return request<any>('/companies/reprise-fec', { method: 'POST', body: fd })
+  },
+  importFec: (
+    companyId: number,
+    fyId: number,
+    file: File,
+    options?: { attachDocuments?: boolean; documents?: File[] }
+  ) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    const attach = Boolean(options?.attachDocuments && options?.documents && options.documents.length > 0)
+    fd.append('attach_documents', String(attach))
+    if (attach && options?.documents) {
+      for (const doc of options.documents) {
+        fd.append('documents', doc)
+      }
+    }
     return request<any>(`/companies/${companyId}/v3/import-fec?fiscal_year_id=${fyId}`, { method: 'POST', body: fd })
   },
   importPayroll: (companyId: number, data: any) =>

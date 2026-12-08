@@ -124,7 +124,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, onNavigate }) => {
               </div>
               <div className="text-[10px] font-medium text-[#5c7361] dark:text-pistache-200/60 mt-1 flex items-center gap-1 truncate">
                 <Sparkles className="w-3 h-3 text-pistache-500 shrink-0" />
-                <span className="truncate">Suite Cabinet & ERP v3</span>
+                <span className="truncate">Suite Cabinet & ERP Beta</span>
               </div>
             </div>
           )}
@@ -185,24 +185,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, onNavigate }) => {
         </nav>
       </div>
 
-      {/* Pied de sidebar */}
-      <div className="shrink-0 p-3 border-t border-[#e6ece0] dark:border-forest-800">
-        {collapsed ? (
-          <div
-            title="PCG 2025 • PAF Actif"
-            className="rounded-xl bg-[#f6f9f2] dark:bg-forest-800/60 p-2.5 border border-[#e3ecd9] dark:border-forest-700 flex items-center justify-center"
-          >
-            <span className="w-2.5 h-2.5 rounded-full bg-pistache-500 animate-pulse" />
-          </div>
-        ) : (
-          <div className="rounded-xl bg-[#f6f9f2] dark:bg-forest-800/60 p-2.5 border border-[#e3ecd9] dark:border-forest-700 text-[11px] flex items-center justify-between">
-            <span className="font-semibold truncate">PCG 2025 • PAF</span>
-            <span className="flex items-center gap-1 text-pistache-700 dark:text-pistache-400 font-semibold shrink-0">
-              <span className="w-2 h-2 rounded-full bg-pistache-500 animate-pulse" /> Actif
-            </span>
-          </div>
-        )}
-      </div>
     </aside>
   )
 }

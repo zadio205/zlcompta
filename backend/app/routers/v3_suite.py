@@ -11,7 +11,7 @@ import json
 from datetime import date, datetime
 from pathlib import Path
 from typing import List, Optional
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -38,6 +38,7 @@ from ..services.crm_billing import (
 from ..services.ged_ocr import book_ged_documents_batch, save_ged_document, upsert_supplier_ocr_rule
 from ..services.imports_mass import (
     auto_lettrage_mass,
+    decode_fec_bytes,
     import_fec_file,
     import_payroll_od,
     mass_reclassify_account,
@@ -294,9 +295,30 @@ class ReclassifyReq(BaseModel):
 
 
 @router.post("/companies/{company_id}/v3/import-fec")
-async def api_import_fec(company_id: int, fiscal_year_id: int = Query(...), file: UploadFile = File(...), db: Session = Depends(get_db)):
-    raw = (await file.read()).decode("utf-8", errors="ignore")
-    return import_fec_file(db, company_id, fiscal_year_id, raw)
+async def api_import_fec(
+    company_id: int,
+    fiscal_year_id: int = Query(...),
+    file: UploadFile = File(...),
+    attach_documents: bool = Form(False),
+    documents: List[UploadFile] = File(default=[]),
+    db: Session = Depends(get_db),
+):
+    raw_bytes = await file.read()
+    raw = decode_fec_bytes(raw_bytes)
+    doc_payloads = []
+    if attach_documents and documents:
+        for d in documents:
+            if d and d.filename:
+                doc_payloads.append((d.filename, await d.read(), d.content_type or ""))
+    return import_fec_file(
+        db,
+        company_id,
+        fiscal_year_id,
+        raw,
+        documents=doc_payloads,
+        attach_documents=attach_documents,
+        fec_filename=file.filename or "",
+    )
 
 
 @router.post("/companies/{company_id}/v3/import-payroll")

@@ -11,7 +11,6 @@ import {
   Sun,
   ShieldCheck,
   UserCheck,
-  IdCard,
 } from 'lucide-react'
 import { AnomaliesReport, Company, FiscalYear, LocalUser } from '../types'
 
@@ -27,7 +26,6 @@ interface TopBarProps {
   onSelectCompany: (company: Company) => void
   onSelectFy: (fy: FiscalYear) => void
   onOpenNewCompany: () => void
-  onOpenFicheClient: () => void
   onOpenBackups: () => void
   darkMode: boolean
   onToggleDarkMode: () => void
@@ -45,7 +43,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectCompany,
   onSelectFy,
   onOpenNewCompany,
-  onOpenFicheClient,
   onOpenBackups,
   darkMode,
   onToggleDarkMode,
@@ -77,17 +74,6 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Building2 className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
             Base vierge — aucun dossier
           </div>
-        )}
-
-        {selectedCompany && (
-          <button
-            onClick={onOpenFicheClient}
-            title="Ouvrir la Fiche Client du dossier actif"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#dfe8d5] dark:border-forest-700 bg-white dark:bg-forest-800 text-xs font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-50 cursor-pointer shrink-0"
-          >
-            <IdCard className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400" />
-            Fiche
-          </button>
         )}
 
         {/* Fiscal Year / Millésime selector */}
