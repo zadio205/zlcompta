@@ -1,0 +1,249 @@
+{
+  "millesime": 2028,
+  "pack": "2065",
+  "anc_2022_06_active": true,
+  "forms": {
+    "2065-SD": {
+      "layout": "STANDARD",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "315",
+      "summary_prefix": "IS Dû",
+      "fields": [
+        {
+          "zone_code": "DENOM",
+          "column": "TEXT",
+          "label": "Dénomination sociale",
+          "type": "TEXT",
+          "source": "COMPANY.name"
+        },
+        {
+          "zone_code": "SIREN",
+          "column": "TEXT",
+          "label": "Numéro SIREN",
+          "type": "TEXT",
+          "source": "COMPANY.siren"
+        },
+        {
+          "zone_code": "ROF",
+          "column": "TEXT",
+          "label": "Référence d'Obligation Fiscale (ROF)",
+          "type": "TEXT",
+          "source": "COMPANY.rof_is"
+        },
+        {
+          "zone_code": "PROD_TOT",
+          "column": "MONTANT",
+          "label": "Produits totaux (interne)",
+          "type": "NUMERIC",
+          "internal": true,
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "7"
+              ],
+              "exclude_prefixes": [
+                "79",
+                "775"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "CHG_TOT",
+          "column": "MONTANT",
+          "label": "Charges hors IS (interne)",
+          "type": "NUMERIC",
+          "internal": true,
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "6"
+              ],
+              "exclude_prefixes": [
+                "69",
+                "675"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "REINT_TMP",
+          "column": "MONTANT",
+          "label": "Réintégrations (interne)",
+          "type": "NUMERIC",
+          "source": "ADJ.reintegrations_fiscales",
+          "pcg_rules": [],
+          "internal": true
+        },
+        {
+          "zone_code": "DED_TMP",
+          "column": "MONTANT",
+          "label": "Déductions (interne)",
+          "type": "NUMERIC",
+          "source": "ADJ.deductions_fiscales",
+          "pcg_rules": [],
+          "internal": true
+        },
+        {
+          "zone_code": "DEF_ANT_TMP",
+          "column": "MONTANT",
+          "label": "Déficits antérieurs (interne)",
+          "type": "NUMERIC",
+          "source": "ADJ.deficits_anterieurs",
+          "pcg_rules": [],
+          "internal": true
+        },
+        {
+          "zone_code": "RES_FISC_BRUT",
+          "column": "MONTANT",
+          "label": "Résultat fiscal brut (interne)",
+          "type": "COMPUTED",
+          "formula": "PROD_TOT - CHG_TOT + REINT_TMP - DED_TMP",
+          "internal": true
+        },
+        {
+          "zone_code": "DEF_IMP_TMP",
+          "column": "MONTANT",
+          "label": "Déficits imputés (interne)",
+          "type": "COMPUTED",
+          "formula": "min(DEF_ANT_TMP, max(0, RES_FISC_BRUT))",
+          "internal": true
+        },
+        {
+          "zone_code": "RES_FISC_NET",
+          "column": "MONTANT",
+          "label": "Résultat fiscal net (interne)",
+          "type": "COMPUTED",
+          "formula": "RES_FISC_BRUT - DEF_IMP_TMP",
+          "internal": true
+        },
+        {
+          "zone_code": "302",
+          "column": "MONTANT",
+          "label": "Bénéfice imposable au taux réduit PME (15 % jusqu'à 42 500 €)",
+          "type": "COMPUTED",
+          "formula": "min(42500, max(0, RES_FISC_NET))"
+        },
+        {
+          "zone_code": "300",
+          "column": "MONTANT",
+          "label": "Bénéfice imposable au taux normal (25 %)",
+          "type": "COMPUTED",
+          "formula": "max(0, RES_FISC_NET - 302)"
+        },
+        {
+          "zone_code": "304",
+          "column": "MONTANT",
+          "label": "Déficit de l'exercice",
+          "type": "COMPUTED",
+          "formula": "max(0, -RES_FISC_NET)"
+        },
+        {
+          "zone_code": "308",
+          "column": "MONTANT",
+          "label": "Résultat net de cession/concession de brevets (10 %)",
+          "type": "NUMERIC",
+          "pcg_rules": []
+        },
+        {
+          "zone_code": "312",
+          "column": "MONTANT",
+          "label": "Plus-values nettes à long terme imposables à 15 %",
+          "type": "NUMERIC",
+          "pcg_rules": []
+        },
+        {
+          "zone_code": "315",
+          "column": "MONTANT",
+          "label": "IMPÔT SUR LES SOCIÉTÉS DÛ (15 % + 25 %)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "round(302 * 0.15 + 300 * 0.25, 2)"
+        },
+        {
+          "zone_code": "320",
+          "column": "MONTANT",
+          "label": "Crédits d'impôt imputables (CIR / CII / Mécénat)",
+          "type": "NUMERIC",
+          "source": "ADJ.credits_impot",
+          "pcg_rules": []
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2065-IS-COHERENCE",
+          "label": "Cohérence liquidation IS 2065-SD (315 = 15% * 302 + 25% * 300)",
+          "expression": "abs(315 - round(302 * 0.15 + 300 * 0.25, 2)) <= 0.05",
+          "blocking": true
+        },
+        {
+          "code": "2065-BEN-DEF-EXCL",
+          "label": "Exclusivité Bénéfice (300+302) / Déficit (304) sur 2065-SD",
+          "expression": "(300 + 302) == 0 or 304 == 0",
+          "blocking": true
+        }
+      ]
+    },
+    "2065-bis-SD": {
+      "layout": "STANDARD",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "H2",
+      "summary_prefix": "Rémunérations",
+      "fields": [
+        {
+          "zone_code": "H1",
+          "column": "MONTANT",
+          "label": "Montant global brut des distributions (dividendes)",
+          "type": "NUMERIC",
+          "source": "ADJ.dividendes",
+          "pcg_rules": []
+        },
+        {
+          "zone_code": "H2",
+          "column": "MONTANT",
+          "label": "Rémunérations du personnel et des dirigeants",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "641",
+                "644"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "I1",
+          "column": "MONTANT",
+          "label": "Frais de réception / restaurant (2067-SD)",
+          "type": "NUMERIC",
+          "source": "ADJ.frais_reception",
+          "pcg_rules": []
+        },
+        {
+          "zone_code": "I2",
+          "column": "MONTANT",
+          "label": "Cadeaux de toute nature (2067-SD)",
+          "type": "NUMERIC",
+          "source": "ADJ.cadeaux_clients",
+          "pcg_rules": []
+        },
+        {
+          "zone_code": "J1",
+          "column": "TEXT",
+          "label": "Nom et adresse de l'Expert-Comptable / OGA",
+          "type": "TEXT",
+          "source": "COMPANY.accountant_name"
+        }
+      ],
+      "validation_rules": []
+    }
+  }
+}

@@ -1,0 +1,373 @@
+{
+  "millesime": 2024,
+  "pack": "2072",
+  "anc_2022_06_active": false,
+  "forms": {
+    "2072-S-SD": {
+      "layout": "STANDARD",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "R4",
+      "summary_prefix": "Revenu Foncier Net",
+      "fields": [
+        {
+          "zone_code": "DENOM",
+          "column": "TEXT",
+          "label": "Dénomination de la SCI",
+          "type": "TEXT",
+          "source": "COMPANY.name"
+        },
+        {
+          "zone_code": "SIREN",
+          "column": "TEXT",
+          "label": "Numéro SIREN",
+          "type": "TEXT",
+          "source": "COMPANY.siren"
+        },
+        {
+          "zone_code": "R1",
+          "column": "MONTANT",
+          "label": "Total des recettes brutes encaissées",
+          "type": "COMPUTED",
+          "formula": "2072-S-A1-SD:AR5"
+        },
+        {
+          "zone_code": "R2",
+          "column": "MONTANT",
+          "label": "Total des frais et charges (hors intérêts d'emprunt)",
+          "type": "COMPUTED",
+          "formula": "2072-S-A1-SD:AR16"
+        },
+        {
+          "zone_code": "R3",
+          "column": "MONTANT",
+          "label": "Intérêts des emprunts",
+          "type": "COMPUTED",
+          "formula": "2072-S-A1-SD:AR20"
+        },
+        {
+          "zone_code": "R4",
+          "column": "MONTANT",
+          "label": "RÉSULTAT NET FONCIER DE LA SCI (R1 - R2 - R3)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "R1 - R2 - R3"
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2072S-CONC-A1",
+          "label": "Concordance Résultat Foncier 2072-S (R4) = Annexe Immeubles 2072-S-A1 (AR22)",
+          "expression": "abs(R4 - 2072-S-A1-SD:AR22) <= 0.05",
+          "blocking": true
+        }
+      ]
+    },
+    "2072-S-A1-SD": {
+      "layout": "STANDARD",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "AR22",
+      "summary_prefix": "Revenu Immeuble",
+      "fields": [
+        {
+          "zone_code": "AR1",
+          "column": "MONTANT",
+          "label": "Montant brut des fermages ou des loyers encaissés (706/752)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "706",
+                "752"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "AR2",
+          "column": "MONTANT",
+          "label": "Dépenses mises par convention à la charge des locataires (708)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "708"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "AR3",
+          "column": "MONTANT",
+          "label": "Recettes brutes diverses (subventions, indemnités)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "74",
+                "758",
+                "77"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "AR5",
+          "column": "MONTANT",
+          "label": "TOTAL DES RECETTES BRUTES (AR1 + AR2 + AR3)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "AR1 + AR2 + AR3"
+        },
+        {
+          "zone_code": "AR6",
+          "column": "MONTANT",
+          "label": "Frais d'administration et de gestion (honoraires, syndic — 622/626/627)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "622",
+                "626",
+                "627"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "AR7",
+          "column": "MONTANT",
+          "label": "Autres frais de gestion (forfait 20 € par local)",
+          "type": "NUMERIC",
+          "source": "ADJ.forfait_gestion_sci",
+          "pcg_rules": []
+        },
+        {
+          "zone_code": "AR8",
+          "column": "MONTANT",
+          "label": "Primes d'assurance (616)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "616"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "AR9",
+          "column": "MONTANT",
+          "label": "Dépenses de réparation, d'entretien et d'amélioration (615)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "615"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "AR10",
+          "column": "MONTANT",
+          "label": "Charges récupérables non récupérées (606/614)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "606",
+                "614"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "AR11",
+          "column": "MONTANT",
+          "label": "Taxes foncières et taxes annexes (635)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "635"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "AR16",
+          "column": "MONTANT",
+          "label": "TOTAL DES FRAIS ET CHARGES (hors intérêts)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "AR6 + AR7 + AR8 + AR9 + AR10 + AR11"
+        },
+        {
+          "zone_code": "AR20",
+          "column": "MONTANT",
+          "label": "Intérêts des emprunts contractés pour l'acquisition ou travaux (661)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "661"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "AR22",
+          "column": "MONTANT",
+          "label": "REVENU NET OU DÉFICIT FONCIER DE L'IMMEUBLE",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "AR5 - AR16 - AR20"
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2072A1-NET-COHERENCE",
+          "label": "Cohérence Revenu Net Immeuble 2072-S-A1 (AR22 = AR5 - AR16 - AR20)",
+          "expression": "abs(AR22 - (AR5 - AR16 - AR20)) <= 0.05",
+          "blocking": true
+        }
+      ]
+    },
+    "2072-S-A2-SD": {
+      "layout": "STANDARD",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "A2_NET",
+      "summary_prefix": "Quote-part Associé",
+      "fields": [
+        {
+          "zone_code": "ASSOC_NOM",
+          "column": "TEXT",
+          "label": "Associé principal (identification)",
+          "type": "TEXT",
+          "source": "COMPANY.owner_summary"
+        },
+        {
+          "zone_code": "ASSOC_PCT",
+          "column": "MONTANT",
+          "label": "Quote-part de détention (%)",
+          "type": "NUMERIC",
+          "source": "COMPANY.owner_pct",
+          "pcg_rules": []
+        },
+        {
+          "zone_code": "A2_BRUT",
+          "column": "MONTANT",
+          "label": "Quote-part des revenus bruts",
+          "type": "COMPUTED",
+          "formula": "round(2072-S-A1-SD:AR5 * ASSOC_PCT / 100, 2)"
+        },
+        {
+          "zone_code": "A2_CHARGES",
+          "column": "MONTANT",
+          "label": "Quote-part des frais et charges",
+          "type": "COMPUTED",
+          "formula": "round(2072-S-A1-SD:AR16 * ASSOC_PCT / 100, 2)"
+        },
+        {
+          "zone_code": "A2_INTERETS",
+          "column": "MONTANT",
+          "label": "Quote-part des intérêts d'emprunt",
+          "type": "COMPUTED",
+          "formula": "round(2072-S-A1-SD:AR20 * ASSOC_PCT / 100, 2)"
+        },
+        {
+          "zone_code": "A2_NET",
+          "column": "MONTANT",
+          "label": "QUOTE-PART DE REVENU NET FONCIER",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "A2_BRUT - A2_CHARGES - A2_INTERETS"
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2072A2-PCT-VALID",
+          "label": "Pourcentage de détention associé compris entre 0 et 100 %",
+          "expression": "ASSOC_PCT >= 0 and ASSOC_PCT <= 100",
+          "blocking": true
+        }
+      ]
+    },
+    "2072-C-SD": {
+      "layout": "STANDARD",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "C5",
+      "summary_prefix": "Résultat SCI Complet",
+      "fields": [
+        {
+          "zone_code": "C1",
+          "column": "MONTANT",
+          "label": "Total des revenus bruts fonciers",
+          "type": "COMPUTED",
+          "formula": "2072-S-A1-SD:AR5"
+        },
+        {
+          "zone_code": "C2",
+          "column": "MONTANT",
+          "label": "Total des frais et charges déductibles",
+          "type": "COMPUTED",
+          "formula": "2072-S-A1-SD:AR16"
+        },
+        {
+          "zone_code": "C3",
+          "column": "MONTANT",
+          "label": "Intérêts d'emprunt",
+          "type": "COMPUTED",
+          "formula": "2072-S-A1-SD:AR20"
+        },
+        {
+          "zone_code": "C4",
+          "column": "MONTANT",
+          "label": "Amortissements (quote-part associés IS / BIC)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "681"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "C5",
+          "column": "MONTANT",
+          "label": "RÉSULTAT NET COMPLET 2072-C (C1 - C2 - C3 - C4)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "C1 - C2 - C3 - C4"
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2072C-COHERENCE",
+          "label": "Cohérence Résultat Net 2072-C (C5 = C1 - C2 - C3 - C4)",
+          "expression": "abs(C5 - (C1 - C2 - C3 - C4)) <= 0.05",
+          "blocking": true
+        }
+      ]
+    }
+  }
+}

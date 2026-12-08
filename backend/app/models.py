@@ -1,0 +1,844 @@
+from datetime import date, datetime
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+)
+from sqlalchemy.orm import relationship
+from .database import Base
+
+
+class LocalUser(Base):
+    __tablename__ = "local_users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(60), unique=True, nullable=False)
+    full_name = Column(String(120), nullable=False)
+    role = Column(String(30), nullable=False)  # EXPERT_COMPTABLE, COLLABORATEUR, DIRIGEANT
+    email = Column(String(150), nullable=False)
+    is_active = Column(Boolean, default=True)
+
+
+class Company(Base):
+    __tablename__ = "companies"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(200), nullable=False)
+    siren = Column(String(9), nullable=False, unique=True)
+    siret = Column(String(14), nullable=False)
+    tva_intracom = Column(String(20), nullable=True)
+    ape_code = Column(String(10), default="6201Z")
+    legal_form = Column(String(40), default="SAS")
+    tax_regime = Column(String(30), default="REEL_NORMAL")  # REEL_NORMAL, REEL_SIMPLIFIE
+    tax_system = Column(String(15), default="IS")  # IS, IR_BIC
+    tva_regime = Column(String(20), default="CA3_MENSUEL")  # CA3_MENSUEL, CA3_TRIMESTRIEL, CA12
+    address = Column(String(300), default="")
+    city = Column(String(100), default="Paris")
+    postal_code = Column(String(10), default="75008")
+    capital_social = Column(Float, default=50000.0)
+    iban = Column(String(34), default="FR7630006000011234567890189")
+    bic = Column(String(11), default="AGRIFRPPXXX")
+    rof_is = Column(String(15), default="IS1")
+    rof_tva = Column(String(15), default="TVA1")
+    rof_cvae = Column(String(15), default="CVAE1")
+    rcs_city = Column(String(120), default="Paris")
+    creation_date = Column(Date, nullable=True)
+    activity_description = Column(String(250), default="")
+    director_name = Column(String(150), default="")
+    director_email = Column(String(150), default="")
+    director_phone = Column(String(40), default="")
+    associates_json = Column(Text, default="[]")
+    sie_name = Column(String(160), default="SIE Paris 8e Europe-Haussmann")
+    mission_type = Column(String(60), default="PRESENTATION")  # PRESENTATION, EXAMEN_LIMITE, AUDIT, SOCIAL_JURIDIQUE
+    mission_fee_annual = Column(Float, default=3600.0)
+    kyc_status = Column(String(30), default="VALIDE")  # A_COMPLETER, EN_COURS, VALIDE
+    internal_notes = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    fiscal_years = relationship("FiscalYear", back_populates="company", cascade="all, delete-orphan")
+    accounts = relationship("Account", back_populates="company", cascade="all, delete-orphan")
+    journals = relationship("Journal", back_populates="company", cascade="all, delete-orphan")
+    fixed_assets = relationship("FixedAsset", back_populates="company", cascade="all, delete-orphan")
+    facturx_invoices = relationship("FacturXInvoice", back_populates="company", cascade="all, delete-orphan")
+    edi_transmissions = relationship("EdiTransmission", back_populates="company", cascade="all, delete-orphan")
+    audit_blocks = relationship("AuditChainBlock", back_populates="company", cascade="all, delete-orphan")
+    care_items = relationship("CareCapitalItem", back_populates="company", cascade="all, delete-orphan")
+    bank_connections = relationship("BankConnection", back_populates="company", cascade="all, delete-orphan")
+    bank_transactions = relationship("BankTransaction", back_populates="company", cascade="all, delete-orphan")
+    bank_rules = relationship("BankRule", back_populates="company", cascade="all, delete-orphan")
+
+
+class FiscalYear(Base):
+    __tablename__ = "fiscal_years"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    label = Column(String(50), nullable=False)
+    millesime = Column(Integer, nullable=False, default=2025)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    is_closed = Column(Boolean, default=False)
+    closed_at = Column(DateTime, nullable=True)
+    pcg_version = Column(String(30), default="PCG_2025_ANC_2022_06")
+
+    company = relationship("Company", back_populates="fiscal_years")
+    entries = relationship("JournalEntry", back_populates="fiscal_year", cascade="all, delete-orphan")
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    number = Column(String(20), nullable=False, index=True)
+    label = Column(String(250), nullable=False)
+    account_class = Column(Integer, nullable=False)
+    category = Column(String(60), nullable=False)
+    is_auxiliary = Column(Boolean, default=False)
+    pcg_2025_status = Column(String(30), default="ACTIVE")
+    ifrs_code = Column(String(40), nullable=True)
+    ifrs_label = Column(String(200), nullable=True)
+    co2_factor_kg_per_eur = Column(Float, default=0.0)
+    tva_default_rate = Column(Float, nullable=True)
+
+    company = relationship("Company", back_populates="accounts")
+
+
+class Journal(Base):
+    __tablename__ = "journals"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    code = Column(String(10), nullable=False)
+    label = Column(String(120), nullable=False)
+    journal_type = Column(String(20), nullable=False)
+
+    company = relationship("Company", back_populates="journals")
+
+
+class JournalEntry(Base):
+    __tablename__ = "journal_entries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    journal_code = Column(String(10), nullable=False, index=True)
+    journal_label = Column(String(120), nullable=False)
+    ecriture_num = Column(String(40), nullable=False, index=True)
+    ecriture_date = Column(Date, nullable=False, index=True)
+    piece_ref = Column(String(80), nullable=False)
+    piece_date = Column(Date, nullable=False)
+    label = Column(String(250), nullable=False)
+    # OUVERTE = modifiable directement sans badge brouillon ; VALIDE = figée + ValidDate + PAF SHA-256
+    status = Column(String(20), default="OUVERTE")
+    valid_date = Column(Date, nullable=True)
+    source = Column(String(30), default="MANUEL")
+    paf_hash = Column(String(64), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    fiscal_year = relationship("FiscalYear", back_populates="entries")
+    lines = relationship("EntryLine", back_populates="entry", cascade="all, delete-orphan")
+
+
+class EntryLine(Base):
+    __tablename__ = "entry_lines"
+
+    id = Column(Integer, primary_key=True, index=True)
+    entry_id = Column(Integer, ForeignKey("journal_entries.id"), nullable=False, index=True)
+    account_num = Column(String(20), nullable=False, index=True)
+    account_label = Column(String(250), nullable=False)
+    comp_aux_num = Column(String(30), default="")
+    comp_aux_lib = Column(String(150), default="")
+    line_label = Column(String(250), nullable=False)
+    debit = Column(Float, default=0.0)
+    credit = Column(Float, default=0.0)
+    ecriture_let = Column(String(15), default="")
+    date_let = Column(Date, nullable=True)
+    is_pointed = Column(Boolean, default=False)
+    montant_devise = Column(Float, nullable=True)
+    idevise = Column(String(5), default="")
+    tva_rate = Column(Float, nullable=True)
+
+    entry = relationship("JournalEntry", back_populates="lines")
+
+
+class FixedAsset(Base):
+    __tablename__ = "fixed_assets"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    serial_number = Column(String(80), default="")
+    location = Column(String(120), default="Siège social")
+    asset_account = Column(String(20), nullable=False)
+    depreciation_account = Column(String(20), nullable=False)
+    expense_account = Column(String(20), default="681120")
+    acquisition_date = Column(Date, nullable=False)
+    acquisition_value = Column(Float, nullable=False)
+    residual_value = Column(Float, default=0.0)
+    useful_life_years = Column(Integer, nullable=False, default=5)
+    method = Column(String(20), default="LINEAIRE")  # LINEAIRE, DEGRESSIF, DEROGATOIRE
+    is_active = Column(Boolean, default=True)
+    disposal_date = Column(Date, nullable=True)
+    disposal_price = Column(Float, nullable=True)
+    disposal_type = Column(String(20), nullable=True)  # CESSION, REBUT
+
+    company = relationship("Company", back_populates="fixed_assets")
+
+
+class BankConnection(Base):
+    __tablename__ = "bank_connections"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    provider = Column(String(30), nullable=False)  # POWENS, EBICS_JEDECLARE
+    mode = Column(String(20), default="SIMULATOR")  # LIVE, SIMULATOR
+    bank_name = Column(String(120), nullable=False)
+    iban = Column(String(34), nullable=False)
+    bic = Column(String(11), default="")
+    account_num = Column(String(20), default="512000")
+    config_domain = Column(String(150), default="")  # Powens domain or jedeclare login@jedeclare.com
+    config_client_id = Column(String(150), default="")
+    webhook_secret = Column(String(150), default="zlcompta-local-hmac-secret")
+    status = Column(String(30), default="CONNECTED")  # CONNECTED, SCA_REQUIRED, DISCONNECTED
+    last_sync_at = Column(DateTime, nullable=True)
+    bank_balance = Column(Float, default=0.0)
+
+    company = relationship("Company", back_populates="bank_connections")
+
+
+class BankTransaction(Base):
+    __tablename__ = "bank_transactions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    connection_id = Column(Integer, ForeignKey("bank_connections.id"), nullable=True)
+    source_channel = Column(String(30), nullable=False)  # POWENS, CFONB120, CAMT053, MT940, CSV, OFX
+    external_id = Column(String(120), nullable=False, index=True)
+    dedup_hash = Column(String(64), nullable=False, index=True)
+    booking_date = Column(Date, nullable=False, index=True)
+    value_date = Column(Date, nullable=True)
+    label = Column(String(300), nullable=False)
+    amount_cents = Column(Integer, nullable=False)  # Signed integer cents (+ credit, - debit)
+    currency = Column(String(5), default="EUR")
+    is_pending = Column(Boolean, default=False)  # Powens coming=true
+    reconciled = Column(Boolean, default=False)
+    suggested_account = Column(String(20), default="")
+    linked_entry_id = Column(Integer, nullable=True)
+
+    company = relationship("Company", back_populates="bank_transactions")
+
+
+class BankRule(Base):
+    __tablename__ = "bank_rules"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    keyword = Column(String(100), nullable=False)
+    target_account = Column(String(20), nullable=False)
+    tva_rate = Column(Float, default=20.0)
+    label_override = Column(String(150), default="")
+
+    company = relationship("Company", back_populates="bank_rules")
+
+
+class TaxFormAdjustment(Base):
+    __tablename__ = "tax_form_adjustments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    # 2058-A & 2572-SD & 2069 inputs
+    reintegrations_fiscales = Column(Float, default=0.0)
+    deductions_fiscales = Column(Float, default=0.0)
+    deficits_anterieurs = Column(Float, default=0.0)
+    acomptes_is_verses = Column(Float, default=0.0)
+    depenses_cir_personnel = Column(Float, default=0.0)
+    depenses_cir_amort = Column(Float, default=0.0)
+    depenses_cii_pme = Column(Float, default=0.0)
+    dons_mecenat = Column(Float, default=0.0)
+    carry_back_rad = Column(Float, default=0.0)
+    effectif_moyen = Column(Integer, default=8)
+    frais_reception = Column(Float, default=4200.0)
+    cadeaux_clients = Column(Float, default=1800.0)
+
+
+class FacturXInvoice(Base):
+    __tablename__ = "facturx_invoices"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=True)
+    direction = Column(String(15), nullable=False)
+    invoice_number = Column(String(60), nullable=False)
+    issue_date = Column(Date, nullable=False)
+    due_date = Column(Date, nullable=False)
+    counterparty_name = Column(String(200), nullable=False)
+    counterparty_siren = Column(String(14), default="")
+    operation_category = Column(String(20), default="SERVICES")
+    tva_on_debits = Column(Boolean, default=False)
+    amount_ht = Column(Float, nullable=False)
+    tva_rate = Column(Float, default=20.0)
+    amount_tva = Column(Float, nullable=False)
+    amount_ttc = Column(Float, nullable=False)
+    profile = Column(String(30), default="EN16931")
+    lifecycle_status = Column(String(30), default="DEPOSEE")
+    e_reporting_required = Column(Boolean, default=False)
+    xml_payload = Column(Text, nullable=False)
+    linked_entry_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    company = relationship("Company", back_populates="facturx_invoices")
+
+
+class EdiTransmission(Base):
+    __tablename__ = "edi_transmissions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=True)
+    millesime = Column(Integer, nullable=False)
+    procedure = Column(String(20), nullable=False, default="EDI-TDFC")
+    flow_type = Column(String(20), nullable=True, default="TDFC")  # TDFC | TVA
+    partner = Column(String(30), nullable=True)  # JEDECLARE | NET_DECLARATION
+    form_type = Column(String(40), nullable=True)  # ex. "2033", "2050", "2065", "2035", "2072", "3310-CA3"
+    form_code = Column(String(60), nullable=False, default="")
+    period_label = Column(String(60), nullable=False, default="")
+    status = Column(String(30), default="BROUILLON")  # BROUILLON | ENVOYE_ADS | ACCEPTE_ACS | REJETE_ARS (ou statuts gateway)
+    provider_name = Column(String(40), default="edifact_local")  # mock, partner, jedeclare, net_declaration, edifact_local
+    external_tracking_id = Column(String(120), nullable=True, index=True)
+    pivot_json = Column(Text, nullable=True)  # Snapshot figé du JSON EdiDeclarationPivot envoyé
+    rejection_reasons = Column(Text, default="[]")  # Liste JSON des motifs de rejet DGFiP / partenaire
+    interchange_ref = Column(String(60), nullable=False, default="")
+    edifact_payload = Column(Text, nullable=False, default="")
+    edi_filename = Column(String(180), nullable=True)
+    edi_content = Column(Text, nullable=True)
+    edi_sha256 = Column(String(64), nullable=True)
+    dgfip_message = Column(Text, default="")
+    ack_history_json = Column(Text, default="[]")  # Liste JSON horodatée des CR ADS / ACS / ARS
+    validation_report_json = Column(Text, nullable=True)
+    contrl_ack = Column(Text, nullable=True)
+    autack_signature = Column(Text, nullable=True)
+    amount_due = Column(Float, default=0.0)
+    submitted_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    company = relationship("Company", back_populates="edi_transmissions")
+
+
+class AuditChainBlock(Base):
+    __tablename__ = "audit_chain_blocks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    block_index = Column(Integer, nullable=False)
+    timestamp = Column(DateTime, default=datetime.utcnow, nullable=False)
+    actor_name = Column(String(120), default="Système ZLCompta")
+    actor_role = Column(String(30), default="EXPERT_COMPTABLE")
+    event_type = Column(String(40), nullable=False)
+    reference = Column(String(100), nullable=False)
+    payload_summary = Column(Text, nullable=False)
+    previous_hash = Column(String(64), nullable=False)
+    block_hash = Column(String(64), nullable=False)
+
+    company = relationship("Company", back_populates="audit_blocks")
+
+
+class CareCapitalItem(Base):
+    __tablename__ = "care_capital_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False)
+    capital_type = Column(String(20), nullable=False)
+    label = Column(String(200), nullable=False)
+    preservation_cost = Column(Float, nullable=False)
+    actual_spent = Column(Float, default=0.0)
+    ecological_debt = Column(Float, default=0.0)
+    unit_indicator = Column(String(80), default="")
+
+    company = relationship("Company", back_populates="care_items")
+
+
+# === ZLCompta v3 Models ===
+
+class RevisionCycle(Base):
+    __tablename__ = "revision_cycles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    cycle_code = Column(String(10), nullable=False)  # A..G
+    label = Column(String(150), nullable=False)
+    account_prefixes = Column(String(120), nullable=False)  # e.g. "51,53"
+    status = Column(String(20), default="A_REVISER")  # A_REVISER, REVISE, VALIDE_EC
+    reviewer_comment = Column(Text, default="")
+    client_question = Column(Text, default="")
+    client_answer = Column(Text, default="")
+    guide_json = Column(Text, default="[]")
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class GedDocument(Base):
+    __tablename__ = "ged_documents"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=True)
+    folder = Column(String(20), default="ANNUEL")  # PERMANENT, ANNUEL
+    category = Column(String(40), default="FACTURE")  # FACTURE, KBIS, STATUTS, BAIL, EMPRUNT, PV_AG
+    filename = Column(String(250), nullable=False)
+    mime_type = Column(String(100), default="application/pdf")
+    file_path = Column(String(400), nullable=False)
+    ocr_summary = Column(Text, default="{}")
+    linked_entry_id = Column(Integer, nullable=True)
+    status = Column(String(20), default="A_TRAITER")  # A_TRAITER, COMPTABILISE
+    uploaded_at = Column(DateTime, default=datetime.utcnow)
+
+
+class Loan(Base):
+    __tablename__ = "loans"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    lender = Column(String(150), nullable=False)
+    principal = Column(Float, nullable=False)
+    annual_rate = Column(Float, nullable=False)  # e.g. 3.8 (%)
+    duration_months = Column(Integer, nullable=False, default=60)
+    start_date = Column(Date, nullable=False)
+    monthly_insurance = Column(Float, default=0.0)
+    account_loan = Column(String(20), default="164000")
+    account_interest = Column(String(20), default="661100")
+    account_insurance = Column(String(20), default="616000")
+
+
+class AnalyticAllocation(Base):
+    __tablename__ = "analytic_allocations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    entry_line_id = Column(Integer, ForeignKey("entry_lines.id"), nullable=True)
+    axis_name = Column(String(60), nullable=False)  # PROJET, DEPARTEMENT, AGENCE
+    tag_code = Column(String(60), nullable=False)
+    account_num = Column(String(20), nullable=False)
+    amount = Column(Float, nullable=False)  # + produit, - charge
+
+
+class BudgetLine(Base):
+    __tablename__ = "budget_lines"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    account_num = Column(String(20), nullable=False)
+    label = Column(String(200), nullable=False)
+    analytic_tag = Column(String(60), default="GLOBAL")
+    annual_budget = Column(Float, nullable=False)
+
+
+class ThirdParty(Base):
+    __tablename__ = "third_parties"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    party_type = Column(String(20), nullable=False)  # CLIENT, FOURNISSEUR
+    code_aux = Column(String(30), nullable=False)
+    name = Column(String(200), nullable=False)
+    siren = Column(String(9), default="")
+    siret = Column(String(14), default="")
+    tva_intracom = Column(String(20), default="")
+    address = Column(String(250), default="")
+    postal_code = Column(String(15), default="")
+    city = Column(String(100), default="")
+    country = Column(String(60), default="France")
+    contact_name = Column(String(150), default="")
+    email = Column(String(150), default="")
+    phone = Column(String(40), default="")
+    payment_terms_days = Column(Integer, default=30)
+    payment_method = Column(String(40), default="VIREMENT")  # VIREMENT, PRELEVEMENT, CB, CHEQUE, LCR
+    credit_limit = Column(Float, default=0.0)
+    iban = Column(String(34), default="")
+    bic = Column(String(11), default="")
+    status = Column(String(20), default="ACTIF")  # ACTIF, BLOQUE, ARCHIVE
+    notes = Column(Text, default="")
+    kyc_risk_level = Column(String(20), default="FAIBLE")  # FAIBLE, MODERE, RENFORCE
+
+
+class CommercialDoc(Base):
+    __tablename__ = "commercial_docs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    third_party_id = Column(Integer, ForeignKey("third_parties.id"), nullable=False)
+    doc_type = Column(String(20), nullable=False)  # DEVIS, FACTURE, AVOIR
+    doc_number = Column(String(50), nullable=False)
+    issue_date = Column(Date, nullable=False)
+    due_date = Column(Date, nullable=False)
+    status = Column(String(20), default="EMIS")  # EMIS, ACCEPTE, CONVERTI, PAYE, EN_RETARD
+    description = Column(String(250), default="")
+    amount_ht = Column(Float, nullable=False)
+    tva_rate = Column(Float, default=20.0)
+    amount_tva = Column(Float, nullable=False)
+    amount_ttc = Column(Float, nullable=False)
+    reminder_count = Column(Integer, default=0)
+    linked_entry_id = Column(Integer, nullable=True)
+
+
+class ExpenseReport(Base):
+    __tablename__ = "expense_reports"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    employee_name = Column(String(120), nullable=False)
+    report_date = Column(Date, nullable=False)
+    expense_type = Column(String(20), nullable=False)  # IK, REPAS, HOTEL, PEAGE, TRANSPORT
+    description = Column(String(250), nullable=False)
+    km_distance = Column(Float, default=0.0)
+    vehicle_cv = Column(Integer, default=5)
+    amount_ttc = Column(Float, nullable=False)
+    tva_recoverable = Column(Float, default=0.0)
+    status = Column(String(20), default="SOUMIS")  # SOUMIS, COMPTABILISE
+    linked_entry_id = Column(Integer, nullable=True)
+
+
+class FxOperation(Base):
+    __tablename__ = "fx_operations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    op_type = Column(String(20), nullable=False)  # CREANCE_CLIENT, DETTE_FOURNISSEUR
+    reference = Column(String(80), nullable=False)
+    counterparty = Column(String(150), nullable=False)
+    currency = Column(String(5), nullable=False)  # USD, GBP, CHF
+    amount_fx = Column(Float, nullable=False)
+    booking_rate = Column(Float, nullable=False)  # 1 EUR = X currency
+    closing_rate = Column(Float, nullable=False)
+    is_settled = Column(Boolean, default=False)
+    settlement_rate = Column(Float, nullable=True)
+
+
+class LabAssessment(Base):
+    __tablename__ = "lab_assessments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, unique=True)
+    beneficial_owner = Column(String(200), default="M. Jean-Luc Moreau (100% détention directe)")
+    rbe_verified = Column(Boolean, default=True)
+    pep_exposed = Column(Boolean, default=False)
+    high_risk_country = Column(Boolean, default=False)
+    cash_intensive = Column(Boolean, default=False)
+    vigilance_level = Column(String(20), default="NORMALE")  # SIMPLIFIEE, NORMALE, RENFORCEE
+    risk_score = Column(Integer, default=18)
+    notes = Column(Text, default="Vérification Kbis, CNI dirigeant et RBE effectuée conformément aux normes OEC.")
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AccountRevisionState(Base):
+    """État de révision compte par compte (Dossier de Travail / Console de Révision)."""
+    __tablename__ = "account_revision_states"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    account_num = Column(String(60), nullable=False, index=True)
+    status = Column(String(20), default="A_REVISER")  # A_REVISER, EN_COURS, REVISE, VALIDE_EC, A_JUSTIFIER
+    note = Column(Text, default="")
+    client_question = Column(Text, default="")
+    client_answer = Column(Text, default="")
+    reviewed_by = Column(String(120), default="")
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class LiasseZoneOverride(Base):
+    """Surcharge manuelle auditée d'une case de Liasse Fiscale (avec motif obligatoire & piste PAF)."""
+    __tablename__ = "liasse_zone_overrides"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    millesime = Column(Integer, nullable=False, index=True)
+    form_code = Column(String(40), nullable=False, index=True)
+    zone_code = Column(String(30), nullable=False, index=True)
+    override_value = Column(String(250), nullable=False)
+    reason = Column(Text, default="")
+    updated_by = Column(String(120), default="Expert-Comptable")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class SupplierOcrRule(Base):
+    """Mémoire fournisseur OCR par SIREN : compte PCG, journal et taux de TVA par défaut."""
+    __tablename__ = "supplier_ocr_rules"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    siren = Column(String(14), nullable=False, index=True)
+    supplier_name = Column(String(200), default="")
+    default_account_num = Column(String(20), nullable=False, default="607000")
+    default_journal_code = Column(String(10), nullable=False, default="AC")
+    default_tva_rate = Column(Float, default=20.0)
+    usage_count = Column(Integer, default=1)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class EdiConfiguration(Base):
+    """Configuration EDI Cabinet (company_id=None) ou spécifique à un dossier pour jedeclare.com / Net-Déclaration."""
+    __tablename__ = "edi_configurations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True, index=True)
+    partner = Column(String(30), nullable=False, default="JEDECLARE")  # JEDECLARE | NET_DECLARATION
+    environment = Column(String(20), nullable=False, default="SANDBOX")  # SANDBOX | PRODUCTION
+    endpoint_url = Column(String(300), default="")
+    login = Column(String(150), default="")
+    encrypted_password = Column(Text, default="")
+    sender_siret = Column(String(14), default="")
+    partner_number = Column(String(60), default="")
+    default_rof_tdfc = Column(String(20), default="IS1")
+    default_rof_tva = Column(String(20), default="TVA1")
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class EdiSoftwareProfile(Base):
+    """Identification éditeur/logiciel & numéros d'attestation EDIFICAS (segments RFF+AUM / RFF+AUN / RFF+AUO)."""
+    __tablename__ = "edi_software_profiles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True, index=True)
+    editor_name = Column(String(100), nullable=False, default="ZLCOMPTA SAS")
+    software_name = Column(String(100), nullable=False, default="ZLCompta")
+    software_version = Column(String(20), nullable=False, default="300")
+    software_revision = Column(String(20), nullable=False, default="01")
+    attestation_tdfc = Column(String(60), nullable=False, default="EN-COURS-TDFC-2027")
+    attestation_tva = Column(String(60), nullable=False, default="EN-COURS-TVA-2027")
+    test_indicator = Column(Boolean, default=True)  # UNB 0035 = 1 (campagne de tests EDIFICAS)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+# === MODULE CRM CABINET (PORTAGE MZC-EXPERT) ===
+
+class CrmPipelineStage(Base):
+    __tablename__ = "crm_pipeline_stages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    nom = Column(String(100), nullable=False)
+    ordre = Column(Integer, nullable=False, default=10)
+    probabilite = Column(Integer, nullable=False, default=25)  # 0..100
+    nature = Column(String(20), nullable=False, default="en_cours")  # en_cours | gagnee | perdue
+    active = Column(Boolean, default=True)
+
+
+class CrmProspect(Base):
+    __tablename__ = "crm_prospects"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    raison_sociale = Column(String(200), nullable=False)
+    siren = Column(String(9), default="")
+    siret = Column(String(14), default="")
+    forme_juridique = Column(String(40), default="")
+    naf = Column(String(15), default="")
+    adresse = Column(String(250), default="")
+    code_postal = Column(String(15), default="")
+    ville = Column(String(100), default="")
+    territoire = Column(String(10), default="FRM")  # FRM, REU, GLP, MTQ, GUF, MYT
+    email = Column(String(150), default="")
+    telephone = Column(String(40), default="")
+    contact_nom = Column(String(150), default="")
+    contact_fonction = Column(String(100), default="")
+    contact_email = Column(String(150), default="")
+    origine = Column(String(40), default="autre")  # recommandation | site_web | reseau | salon | prospection | partenaire | autre
+    qualification = Column(String(20), default="froid")  # froid | tiede | chaud
+    statut = Column(String(20), default="actif")  # actif | converti | abandonne
+    responsable_id = Column(Integer, ForeignKey("local_users.id"), nullable=True)
+    converted_third_party_id = Column(Integer, ForeignKey("third_parties.id"), nullable=True)
+    notes = Column(Text, default="")
+    anonymise_le = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class CrmOpportunity(Base):
+    __tablename__ = "crm_opportunities"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    prospect_id = Column(Integer, ForeignKey("crm_prospects.id"), nullable=False, index=True)
+    stage_id = Column(Integer, ForeignKey("crm_pipeline_stages.id"), nullable=False, index=True)
+    titre = Column(String(200), nullable=False)
+    montant_ht = Column(Float, nullable=False, default=0.0)
+    probabilite = Column(Integer, nullable=False, default=25)
+    date_prevue = Column(Date, nullable=True)
+    responsable_id = Column(Integer, ForeignKey("local_users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class CrmOpportunityHistory(Base):
+    __tablename__ = "crm_opportunity_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    opportunity_id = Column(Integer, ForeignKey("crm_opportunities.id"), nullable=False, index=True)
+    stage_before_id = Column(Integer, nullable=True)
+    stage_after_id = Column(Integer, nullable=False)
+    actor_name = Column(String(150), default="Cabinet")
+    changed_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CrmProposition(Base):
+    __tablename__ = "crm_propositions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    prospect_id = Column(Integer, ForeignKey("crm_prospects.id"), nullable=True, index=True)
+    third_party_id = Column(Integer, ForeignKey("third_parties.id"), nullable=True, index=True)
+    opportunity_id = Column(Integer, ForeignKey("crm_opportunities.id"), nullable=True)
+    titre = Column(String(200), nullable=False)
+    date_proposition = Column(Date, nullable=False)
+    validite = Column(Date, nullable=True)
+    lignes_json = Column(Text, default="[]")  # [{type, libelle, honoraires}]
+    total_ht = Column(Float, nullable=False, default=0.0)
+    periodicite = Column(String(20), default="mensuelle")  # mensuelle | trimestrielle | annuelle | ponctuelle
+    taux_horaire = Column(Float, nullable=True)
+    statut = Column(String(20), default="brouillon")  # brouillon | envoyee | acceptee | refusee
+    motif_refus = Column(Text, default="")
+    responsable_id = Column(Integer, ForeignKey("local_users.id"), nullable=True)
+    notes = Column(Text, default="")
+    envoyee_le = Column(DateTime, nullable=True)
+    decidee_le = Column(DateTime, nullable=True)
+    linked_doc_id = Column(Integer, ForeignKey("commercial_docs.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class CrmActivity(Base):
+    __tablename__ = "crm_activities"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    prospect_id = Column(Integer, ForeignKey("crm_prospects.id"), nullable=True, index=True)
+    third_party_id = Column(Integer, ForeignKey("third_parties.id"), nullable=True, index=True)
+    type_activite = Column(String(30), nullable=False, default="appel")  # appel | email | rendez_vous | compte_rendu | note
+    sens = Column(String(20), default="sortant")  # sortant | entrant | ""
+    objet = Column(String(200), nullable=False)
+    contenu = Column(Text, default="")
+    debut = Column(DateTime, nullable=False, default=datetime.utcnow)
+    fin = Column(DateTime, nullable=True)
+    lieu = Column(String(200), default="")
+    participants_json = Column(Text, default="[]")
+    visibilite = Column(String(20), default="interne")  # interne | partagee
+    created_by_id = Column(Integer, ForeignKey("local_users.id"), nullable=True)
+    created_by_name = Column(String(150), default="Cabinet")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CrmTask(Base):
+    __tablename__ = "crm_tasks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    prospect_id = Column(Integer, ForeignKey("crm_prospects.id"), nullable=True, index=True)
+    third_party_id = Column(Integer, ForeignKey("third_parties.id"), nullable=True, index=True)
+    titre = Column(String(200), nullable=False)
+    description = Column(Text, default="")
+    echeance = Column(Date, nullable=True)
+    rappel_le = Column(Date, nullable=True)
+    priorite = Column(String(20), default="normale")  # basse | normale | haute
+    statut = Column(String(20), default="a_faire")  # a_faire | en_cours | terminee
+    fait = Column(Boolean, default=False)
+    assigne_id = Column(Integer, ForeignKey("local_users.id"), nullable=True)
+    termine_le = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CrmReclamation(Base):
+    __tablename__ = "crm_reclamations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    third_party_id = Column(Integer, ForeignKey("third_parties.id"), nullable=False, index=True)
+    objet = Column(String(200), nullable=False)
+    description = Column(Text, default="")
+    gravite = Column(String(20), default="moyenne")  # faible | moyenne | haute
+    statut = Column(String(20), default="ouverte")  # ouverte | en_cours | resolue | close
+    responsable_id = Column(Integer, ForeignKey("local_users.id"), nullable=True)
+    resolution = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    resolue_le = Column(DateTime, nullable=True)
+
+
+class CrmAutomationRule(Base):
+    __tablename__ = "crm_automation_rules"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    nom = Column(String(150), nullable=False)
+    declencheur = Column(String(60), nullable=False)  # prospect_cree | opportunite_gagnee | proposition_envoyee | proposition_acceptee | facture_en_retard | reclamation_ouverte
+    conditions_json = Column(Text, default="[]")  # [{champ, op, valeur}]
+    action = Column(String(30), nullable=False, default="notifier")  # notifier | tache | email | relance
+    destinataire = Column(String(30), default="responsable")  # responsable | auteur | membre | client
+    membre_id = Column(Integer, ForeignKey("local_users.id"), nullable=True)
+    parametres_json = Column(Text, default="{}")  # {titre, objet, texte, echeance_jours}
+    delai_minutes = Column(Integer, default=0)
+    actif = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CrmAutomationExecution(Base):
+    __tablename__ = "crm_automation_executions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    rule_id = Column(Integer, ForeignKey("crm_automation_rules.id"), nullable=True, index=True)
+    rule_name = Column(String(150), default="")
+    event_type = Column(String(60), default="")
+    statut = Column(String(20), default="executee")  # a_valider | executee | refusee | erreur
+    resultat_json = Column(Text, default="{}")  # {objet, texte, destinataire, numero, client_id}
+    erreur = Column(Text, default="")
+    prevue_le = Column(DateTime, default=datetime.utcnow)
+    executee_le = Column(DateTime, nullable=True)
+
+
+# === CONFORMITÉ PENNYLANE / MYUNISOFT : VERROUILLAGE TVA & SEUILS DE RÉVISION ===
+
+class TvaPeriodLock(Base):
+    """Verrouillage d'une période de TVA déclarée (CA3 mensuelle/trimestrielle ou CA12) empêchant toute modification rétroactive."""
+    __tablename__ = "tva_period_locks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    period_code = Column(String(20), nullable=False)  # M01..M12, T1..T4, ANNUEL
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    exigibilite = Column(String(20), default="DEBITS")  # DEBITS | ENCAISSEMENTS
+    tva_collectee = Column(Float, default=0.0)
+    tva_deductible = Column(Float, default=0.0)
+    tva_nette = Column(Float, default=0.0)
+    locked_by = Column(String(150), default="Cabinet")
+    locked_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CompanyRevisionSetting(Base):
+    """Paramètres de révision par dossier : seuil de signification (€ / % CA) pour filtrer les cycles."""
+    __tablename__ = "company_revision_settings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, unique=True, index=True)
+    materiality_amount = Column(Float, default=500.0)
+    materiality_pct_ca = Column(Float, default=1.0)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

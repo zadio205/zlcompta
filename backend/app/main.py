@@ -1,0 +1,110 @@
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from .database import Base, SessionLocal, engine
+from .routers import accounting, assets_tax_pdf, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, statements, system, v3_suite
+from .seed import seed_database
+
+
+def _should_seed_demo() -> bool:
+    explicit = os.environ.get("ZLCOMPTA_SEED_DEMO", "").strip().lower()
+    if explicit in ("1", "true", "yes", "on"):
+        return True
+    if explicit in ("0", "false", "no", "off"):
+        return False
+    return os.environ.get("ZLCOMPTA_ENV", "development").strip().lower() != "production"
+
+
+def _resolve_static_dir() -> Path | None:
+    env_dir = os.environ.get("ZLCOMPTA_STATIC_DIR", "").strip()
+    if env_dir:
+        p = Path(env_dir).expanduser().resolve()
+        if p.is_dir() and (p / "index.html").is_file():
+            return p
+    if os.environ.get("ZLCOMPTA_SERVE_STATIC", "").strip().lower() in ("1", "true", "yes"):
+        candidate = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+        if candidate.is_dir() and (candidate / "index.html").is_file():
+            return candidate
+    return None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    db = SessionLocal()
+    try:
+        seed_database(db, seed_demo=_should_seed_demo())
+    finally:
+        db.close()
+    yield
+
+
+app = FastAPI(
+    title="ZLCompta API — Suite Comptable & Fiscale Française Nouvelle Génération",
+    version="3.0.0",
+    description="PCG 2025 (ANC 2022-06), Millésimes 2024-2026, EDI-TDFC/TVA/PAIEMENT EDIFACT D00B, FEC 18 colonnes, Audit Benford, PAF SHA-256, Continuous Accounting, Dual-Ledger IFRS, Carbone/CARE & Factur-X.",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
+
+
+app.include_router(companies.router)
+app.include_router(accounting.router)
+app.include_router(statements.router)
+app.include_router(edi.router)
+app.include_router(edi.plaquette_router)
+app.include_router(edi.millesimes_router)
+app.include_router(edi_gateway.router)
+app.include_router(edi_edificas.router)
+app.include_router(innovations.router)
+app.include_router(banking.router)
+app.include_router(assets_tax_pdf.router)
+app.include_router(v3_suite.router)
+app.include_router(crm_mzc.router)
+app.include_router(system.router)
+
+
+@app.get("/api/health")
+def health():
+    return {
+        "status": "ok",
+        "app": "ZLCompta",
+        "version": "3.0.0",
+        "environment": os.environ.get("ZLCOMPTA_ENV", "development"),
+        "standard": "PCG 2025 (ANC 2022-06)",
+    }
+
+
+_STATIC_DIR = _resolve_static_dir()
+if _STATIC_DIR is not None:
+    _assets_dir = _STATIC_DIR / "assets"
+    if _assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(_assets_dir)), name="frontend-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/") or full_path == "api":
+            raise HTTPException(status_code=404, detail="Endpoint introuvable")
+        candidate = (_STATIC_DIR / full_path).resolve()
+        if full_path and str(candidate).startswith(str(_STATIC_DIR.resolve())) and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(_STATIC_DIR / "index.html")

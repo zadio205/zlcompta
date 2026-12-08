@@ -1,0 +1,1457 @@
+{
+  "millesime": 2027,
+  "source_spec": "EDIFICAS EDI-TVA 2027 Volume V v26.00 (01/12/2026) & Formulaire 3310 CA3 2027 01 01 V4 (02/12/2026)",
+  "protocol": {
+    "una": "UNA:+,? '",
+    "syntax_id": "UNOL",
+    "syntax_version": "3",
+    "encoding": "iso-8859-15",
+    "decimal_mark": ",",
+    "agreement_tdt_ped_in": "TDT-PED-IN-TV2701",
+    "agreement_tdt_ped_in_rau": "TDT-PED-IN-TV2701/RAU",
+    "agreement_ped_tdt_cr": "PED-TDT-CR-TV2701",
+    "group_code_send": "TD2701",
+    "group_code_cr": "TR2701",
+    "message_type": "INFENT",
+    "message_version": "D",
+    "message_release": "00B",
+    "bgm_code_tva": "IDT",
+    "bgm_code_tdfc": "DF"
+  },
+  "t_identif_codes": {
+    "AA": {
+      "segment": "NAD",
+      "label": "Identification du redevable (SIRET/SIREN, dénomination, adresse)"
+    },
+    "BB": {
+      "segment": "DTM",
+      "format": "102",
+      "label": "Date de début d'exercice / événement"
+    },
+    "BC": {
+      "segment": "CCI",
+      "table": "TBX",
+      "label": "Case à cocher identification"
+    },
+    "CA": {
+      "segment": "DTM",
+      "format": "102",
+      "label": "Date de début de période déclarée (AAAAMMJJ)"
+    },
+    "CB": {
+      "segment": "DTM",
+      "format": "102",
+      "label": "Date de fin de période déclarée (AAAAMMJJ)"
+    },
+    "GA": {
+      "segment": "FII",
+      "label": "IBAN compte bancaire télérèglement principal"
+    },
+    "GB": {
+      "segment": "FII",
+      "label": "IBAN compte bancaire télérèglement 2"
+    },
+    "GC": {
+      "segment": "FII",
+      "label": "IBAN compte bancaire télérèglement 3"
+    },
+    "HA": {
+      "segment": "MOA",
+      "label": "Montant du télérèglement principal"
+    },
+    "HB": {
+      "segment": "MOA",
+      "label": "Montant du télérèglement 2"
+    },
+    "HC": {
+      "segment": "MOA",
+      "label": "Montant du télérèglement 3"
+    },
+    "KD": {
+      "segment": "RFF",
+      "label": "Référence d'Obligation Fiscale (ROF TVA, ex: TVA1)"
+    },
+    "KE": {
+      "segment": "DTM",
+      "format": "102",
+      "label": "Date limite / signature"
+    },
+    "KF": {
+      "segment": "DTM",
+      "format": "610",
+      "label": "Mois/Année de déclaration (AAAAMM)"
+    }
+  },
+  "ca3_key_mapping": {
+    "A1": {
+      "pedi": "CA",
+      "segment": "MOA",
+      "medoc": "0979",
+      "label": "Ventes, prestations de services (HT)"
+    },
+    "A2": {
+      "pedi": "CB",
+      "segment": "MOA",
+      "medoc": "0981",
+      "label": "Autres opérations imposables (HT)"
+    },
+    "B2": {
+      "pedi": "CC",
+      "segment": "MOA",
+      "medoc": "0031",
+      "label": "Acquisitions intracommunautaires (HT)"
+    },
+    "E1": {
+      "pedi": "DA",
+      "segment": "MOA",
+      "medoc": "0032",
+      "label": "Exportations hors UE (HT)"
+    },
+    "E2": {
+      "pedi": "DB",
+      "segment": "MOA",
+      "medoc": "0033",
+      "label": "Autres opérations non imposables (HT)"
+    },
+    "F2": {
+      "pedi": "DC",
+      "segment": "MOA",
+      "medoc": "0034",
+      "label": "Livraisons intracommunautaires B2B (HT)"
+    },
+    "08_BASE": {
+      "pedi": "FP",
+      "segment": "MOA",
+      "medoc": "020701",
+      "label": "Taux normal 20 % métropole — Base HT"
+    },
+    "08_TVA": {
+      "pedi": "GP",
+      "segment": "MOA",
+      "medoc": "020702",
+      "label": "Taux normal 20 % métropole — Taxe due"
+    },
+    "9B_BASE": {
+      "pedi": "FR",
+      "segment": "MOA",
+      "medoc": "015101",
+      "label": "Taux réduit 10 % métropole — Base HT"
+    },
+    "9B_TVA": {
+      "pedi": "GR",
+      "segment": "MOA",
+      "medoc": "015102",
+      "label": "Taux réduit 10 % métropole — Taxe due"
+    },
+    "09_BASE": {
+      "pedi": "FB",
+      "segment": "MOA",
+      "medoc": "010501",
+      "label": "Taux réduit 5,5 % métropole — Base HT"
+    },
+    "09_TVA": {
+      "pedi": "GB",
+      "segment": "MOA",
+      "medoc": "010502",
+      "label": "Taux réduit 5,5 % métropole — Taxe due"
+    },
+    "T6_BASE": {
+      "pedi": "MF",
+      "segment": "MOA",
+      "medoc": "101001",
+      "label": "Taux particulier 2,1 % métropole — Base HT"
+    },
+    "T6_TVA": {
+      "pedi": "ME",
+      "segment": "MOA",
+      "medoc": "101002",
+      "label": "Taux particulier 2,1 % métropole — Taxe due"
+    },
+    "16": {
+      "pedi": "GH",
+      "segment": "MOA",
+      "medoc": "16",
+      "label": "Total général de la TVA brute due"
+    },
+    "19": {
+      "pedi": "HA",
+      "segment": "MOA",
+      "medoc": "070301",
+      "label": "TVA déductible sur immobilisations"
+    },
+    "20": {
+      "pedi": "HB",
+      "segment": "MOA",
+      "medoc": "070201",
+      "label": "TVA déductible sur autres biens et services"
+    },
+    "21": {
+      "pedi": "HC",
+      "segment": "MOA",
+      "medoc": "005901",
+      "label": "Autre TVA à déduire"
+    },
+    "22": {
+      "pedi": "HD",
+      "segment": "MOA",
+      "medoc": "800101",
+      "label": "Report du crédit de la précédente déclaration"
+    },
+    "23": {
+      "pedi": "HG",
+      "segment": "MOA",
+      "medoc": "23",
+      "label": "Total TVA déductible"
+    },
+    "25": {
+      "pedi": "JA",
+      "segment": "MOA",
+      "medoc": "070501",
+      "label": "Crédit de TVA (ligne 23 - ligne 16)"
+    },
+    "27": {
+      "pedi": "JC",
+      "segment": "MOA",
+      "medoc": "800301",
+      "label": "Crédit à reporter"
+    },
+    "TD": {
+      "pedi": "KA",
+      "segment": "MOA",
+      "medoc": "890001",
+      "label": "TVA due (ligne 16 - ligne 23)"
+    },
+    "28": {
+      "pedi": "ND",
+      "segment": "MOA",
+      "medoc": "890101",
+      "label": "TVA nette due"
+    },
+    "32": {
+      "pedi": "KE",
+      "segment": "MOA",
+      "medoc": "999201",
+      "label": "Total à payer"
+    },
+    "NEANT": {
+      "pedi": "KF",
+      "segment": "CCI",
+      "medoc": "001001",
+      "label": "Mention déclaration néante (TBX=X)"
+    }
+  },
+  "ca3_full_dictionary_count": 173,
+  "ca3_full_dictionary": [
+    {
+      "line": "T7",
+      "pedi_code": "MG",
+      "segment": "MOA",
+      "edi_spec": "MG:C516:5004",
+      "label": "Retenue de TVA sur droits d'auteur base HT"
+    },
+    {
+      "line": "T7",
+      "pedi_code": "MD",
+      "segment": "MOA",
+      "edi_spec": "MD:C516:5004",
+      "label": "Retenue de TVA sur droits d'auteur taxe due"
+    },
+    {
+      "line": "T6",
+      "pedi_code": "MF",
+      "segment": "MOA",
+      "edi_spec": "MF:C516:5004",
+      "label": "Opérations imposables en France continentale à un taux particulier taux 2,10% base HT"
+    },
+    {
+      "line": "T6",
+      "pedi_code": "ME",
+      "segment": "MOA",
+      "edi_spec": "ME:C516:5004",
+      "label": "Opérations imposables en France continentale à un taux particulier taux 2,10% taxe due"
+    },
+    {
+      "line": "T5",
+      "pedi_code": "BE",
+      "segment": "MOA",
+      "edi_spec": "BE:C516:5004",
+      "label": "Opérations imposables en Corse à un taux particulier taux 0,90% base HT"
+    },
+    {
+      "line": "T5",
+      "pedi_code": "MA",
+      "segment": "MOA",
+      "edi_spec": "MA:C516:5004",
+      "label": "Opérations imposables en Corse à un taux particulier taux 0,90% taxe due"
+    },
+    {
+      "line": "T4",
+      "pedi_code": "BF",
+      "segment": "MOA",
+      "edi_spec": "BF:C516:5004",
+      "label": "Opérations imposables en Corse à un taux particulier taux 2,10% base HT"
+    },
+    {
+      "line": "T4",
+      "pedi_code": "MC",
+      "segment": "MOA",
+      "edi_spec": "MC:C516:5004",
+      "label": "Opérations imposables en Corse à un taux particulier taux 2,10 % taxe due"
+    },
+    {
+      "line": "TC",
+      "pedi_code": "NN",
+      "segment": "MOA",
+      "edi_spec": "NN:C516:5004",
+      "label": "Opérations réalisées en Corse et imposables au taux de 13 %, base HT"
+    },
+    {
+      "line": "TC",
+      "pedi_code": "NP",
+      "segment": "MOA",
+      "edi_spec": "NP:C516:5004",
+      "label": "Opérations réalisées en Corse et imposables au taux de 13 %, taxe due"
+    },
+    {
+      "line": "T2",
+      "pedi_code": "BP",
+      "segment": "MOA",
+      "edi_spec": "BP:C516:5004",
+      "label": "Opérations imposables dans les DOM à un taux particulier, taux 1,05%, base HT"
+    },
+    {
+      "line": "T2",
+      "pedi_code": "CP",
+      "segment": "MOA",
+      "edi_spec": "CP:C516:5004",
+      "label": "Opérations imposables dans les DOM à un taux particulier, taux 1,05%, taxe due"
+    },
+    {
+      "line": "T1",
+      "pedi_code": "BQ",
+      "segment": "MOA",
+      "edi_spec": "BQ:C516:5004",
+      "label": "Opérations imposables dans les DOM à un taux particulier, taux 1,75%, base HT"
+    },
+    {
+      "line": "T1",
+      "pedi_code": "CQ",
+      "segment": "MOA",
+      "edi_spec": "CQ:C516:5004",
+      "label": "Opérations imposables dans les DOM à un taux particulier, taux 1,75%, taxe due"
+    },
+    {
+      "line": "A1",
+      "pedi_code": "CA",
+      "segment": "MOA",
+      "edi_spec": "CA:C516:5004",
+      "label": "Opérations imposables HT - Ventes, prestations de services"
+    },
+    {
+      "line": "A2",
+      "pedi_code": "CB",
+      "segment": "MOA",
+      "edi_spec": "CB:C516:5004",
+      "label": "Opérations imposables HT - Autres opérations imposables"
+    },
+    {
+      "line": "B2",
+      "pedi_code": "CC",
+      "segment": "MOA",
+      "edi_spec": "CC:C516:5004",
+      "label": "Acquisitions intra-communautaires, base hors taxe"
+    },
+    {
+      "line": "E1",
+      "pedi_code": "DA",
+      "segment": "MOA",
+      "edi_spec": "DA:C516:5004",
+      "label": "Opérations non taxées - Exportations hors UE"
+    },
+    {
+      "line": "E2",
+      "pedi_code": "DB",
+      "segment": "MOA",
+      "edi_spec": "DB:C516:5004",
+      "label": "Autres opérations non imposables"
+    },
+    {
+      "line": "F2",
+      "pedi_code": "DC",
+      "segment": "MOA",
+      "edi_spec": "DC:C516:5004",
+      "label": "Livraisons intracommunautaires à destination d’une personne assujettie"
+    },
+    {
+      "line": "09",
+      "pedi_code": "FB",
+      "segment": "MOA",
+      "edi_spec": "FB:C516:5004",
+      "label": "Opérations imposables au taux réduit en France métropolitaine : base HT"
+    },
+    {
+      "line": "09",
+      "pedi_code": "GB",
+      "segment": "MOA",
+      "edi_spec": "GB:C516:5004",
+      "label": "Opérations imposables au taux réduit en France métropolitaine : Taxe due"
+    },
+    {
+      "line": "13",
+      "pedi_code": "FC",
+      "segment": "MOA",
+      "edi_spec": "FC:C516:5004",
+      "label": "Opérations imposables aux anciens taux (France métropolitaine ou DOM) : base HT"
+    },
+    {
+      "line": "13",
+      "pedi_code": "GC",
+      "segment": "MOA",
+      "edi_spec": "GC:C516:5004",
+      "label": "Opérations imposables aux anciens taux (France métropolitaine ou DOM) : taxe due"
+    },
+    {
+      "line": "15",
+      "pedi_code": "GG",
+      "segment": "MOA",
+      "edi_spec": "GG:C516:5004",
+      "label": "TVA antérieurement déduite à reverser, taxe due"
+    },
+    {
+      "line": "16",
+      "pedi_code": "GH",
+      "segment": "MOA",
+      "edi_spec": "GH:C516:5004",
+      "label": "Total général de la TVA brute due"
+    },
+    {
+      "line": "17",
+      "pedi_code": "GJ",
+      "segment": "MOA",
+      "edi_spec": "GJ:C516:5004",
+      "label": "TVA brute sur acquisitions intra-communautaires"
+    },
+    {
+      "line": "19",
+      "pedi_code": "HA",
+      "segment": "MOA",
+      "edi_spec": "HA:C516:5004",
+      "label": "TVA déductible sur biens constituant des immobilisations"
+    },
+    {
+      "line": "20",
+      "pedi_code": "HB",
+      "segment": "MOA",
+      "edi_spec": "HB:C516:5004",
+      "label": "TVA déductible sur autres biens et services (déduction sur facture)"
+    },
+    {
+      "line": "21",
+      "pedi_code": "HC",
+      "segment": "MOA",
+      "edi_spec": "HC:C516:5004",
+      "label": "Autre TVA à déduire (dont régularisation de :"
+    },
+    {
+      "line": "22",
+      "pedi_code": "HD",
+      "segment": "MOA",
+      "edi_spec": "HD:C516:5004",
+      "label": "Report du crédit apparaissant sur la précédente déclaration"
+    },
+    {
+      "line": "22A",
+      "pedi_code": "HE",
+      "segment": "PCD",
+      "edi_spec": "HE:C501:5482",
+      "label": "Valeur entière et au plus 2 décimales"
+    },
+    {
+      "line": "23",
+      "pedi_code": "HG",
+      "segment": "MOA",
+      "edi_spec": "HG:C516:5004",
+      "label": "Total de la TVA déductible"
+    },
+    {
+      "line": "25",
+      "pedi_code": "JA",
+      "segment": "MOA",
+      "edi_spec": "JA:C516:5004",
+      "label": "Crédit de TVA"
+    },
+    {
+      "line": "26",
+      "pedi_code": "JB",
+      "segment": "MOA",
+      "edi_spec": "JB:C516:5004",
+      "label": "Remboursement de crédit demandé sur formulaire n° 3519 joint"
+    },
+    {
+      "line": "27",
+      "pedi_code": "JC",
+      "segment": "MOA",
+      "edi_spec": "JC:C516:5004",
+      "label": "Crédit à reporter (ligne 25 - ligne 26) (Cette somme est à reporter ligne 22 de la prochaine déclaration)"
+    },
+    {
+      "line": "TD",
+      "pedi_code": "KA",
+      "segment": "MOA",
+      "edi_spec": "KA:C516:5004",
+      "label": "TVA nette due"
+    },
+    {
+      "line": "29",
+      "pedi_code": "KB",
+      "segment": "MOA",
+      "edi_spec": "KB:C516:5004",
+      "label": "Report du montant de taxes assimilées calculées sur annexe 3310A"
+    },
+    {
+      "line": "32",
+      "pedi_code": "KE",
+      "segment": "MOA",
+      "edi_spec": "KE:C516:5004",
+      "label": "Total à payer"
+    },
+    {
+      "line": "F6",
+      "pedi_code": "DD",
+      "segment": "MOA",
+      "edi_spec": "DD:C516:5004",
+      "label": "Achats en franchise"
+    },
+    {
+      "line": "18",
+      "pedi_code": "GK",
+      "segment": "MOA",
+      "edi_spec": "GK:C516:5004",
+      "label": "TVA brute due sur opérations à destination de Monaco."
+    },
+    {
+      "line": "10",
+      "pedi_code": "FM",
+      "segment": "MOA",
+      "edi_spec": "FM:C516:5004",
+      "label": "Opérations réalisées dans les DOM imposables au taux normal : base HT"
+    },
+    {
+      "line": "10",
+      "pedi_code": "GM",
+      "segment": "MOA",
+      "edi_spec": "GM:C516:5004",
+      "label": "Opérations réalisées dans les DOM imposables au taux normal : taxe due"
+    },
+    {
+      "line": "11",
+      "pedi_code": "FN",
+      "segment": "MOA",
+      "edi_spec": "FN:C516:5004",
+      "label": "Opérations imposables réalisées dans les DOM au taux réduit base HT"
+    },
+    {
+      "line": "11",
+      "pedi_code": "GN",
+      "segment": "MOA",
+      "edi_spec": "GN:C516:5004",
+      "label": "Opérations réalisées dans les DOM imposables au taux réduit : taxe due"
+    },
+    {
+      "line": "",
+      "pedi_code": "KF",
+      "segment": "CCI",
+      "edi_spec": "KF:C889:7111",
+      "label": "Table TBX avec X pour sélectionné, CCI/7037 = CAV/1131 = TBX"
+    },
+    {
+      "line": "B5",
+      "pedi_code": "CE",
+      "segment": "MOA",
+      "edi_spec": "CE:C516:5004",
+      "label": "Régularisation"
+    },
+    {
+      "line": "F8",
+      "pedi_code": "DE",
+      "segment": "MOA",
+      "edi_spec": "DE:C516:5004",
+      "label": "Régularisations"
+    },
+    {
+      "line": "",
+      "pedi_code": "HH",
+      "segment": "MOA",
+      "edi_spec": "HH:C516:5004",
+      "label": "- TVA collectée sur autres produits ou PS [cf notice] ou déductible )"
+    },
+    {
+      "line": "B3",
+      "pedi_code": "CF",
+      "segment": "MOA",
+      "edi_spec": "CF:C516:5004",
+      "label": "Livraisons d'electricité, de gaz naturel, de chaleur ou de froid imposables en France, base hors taxe"
+    },
+    {
+      "line": "F3",
+      "pedi_code": "DF",
+      "segment": "MOA",
+      "edi_spec": "DF:C516:5004",
+      "label": "Livraisons d'electricité, de gaz naturel, de chaleur ou de froid non imposables en France"
+    },
+    {
+      "line": "",
+      "pedi_code": "BB",
+      "segment": "CCI",
+      "edi_spec": "BB:C889:7111",
+      "label": "Table TBX avec X pour sélectionné, CCI/7037 = CAV/1131 = TBX"
+    },
+    {
+      "line": "",
+      "pedi_code": "BC",
+      "segment": "CCI",
+      "edi_spec": "BC:C889:7111",
+      "label": "Table TBX avec X pour sélectionné, CCI/7037 = CAV/1131 = TBX"
+    },
+    {
+      "line": "",
+      "pedi_code": "BA",
+      "segment": "FTX",
+      "edi_spec": "BA:C108:4440",
+      "label": "1ère zone de 512 c"
+    },
+    {
+      "line": "B4",
+      "pedi_code": "CG",
+      "segment": "MOA",
+      "edi_spec": "CG:C516:5004",
+      "label": "Achats de biens ou de prestations de services réalisés auprès d'un assujetti non établi en France, art 283-1 du CGI"
+    },
+    {
+      "line": "F7",
+      "pedi_code": "DG",
+      "segment": "MOA",
+      "edi_spec": "DG:C516:5004",
+      "label": "Vente de biens ou de prestations de services réalisées par un assujetti non établi en France, art 283-1 du CGI"
+    },
+    {
+      "line": "",
+      "pedi_code": "BA",
+      "segment": "FTX",
+      "edi_spec": "BA:C108:4440",
+      "label": "2ème zone de 512 c"
+    },
+    {
+      "line": "",
+      "pedi_code": "BA",
+      "segment": "FTX",
+      "edi_spec": "BA:C108:4440",
+      "label": "3ème zone de 512 c"
+    },
+    {
+      "line": "",
+      "pedi_code": "BA",
+      "segment": "FTX",
+      "edi_spec": "BA:C108:4440",
+      "label": "4ème zone de 512 c"
+    },
+    {
+      "line": "",
+      "pedi_code": "BA",
+      "segment": "FTX",
+      "edi_spec": "BA:C108:4440",
+      "label": "5ème zone de 512 c"
+    },
+    {
+      "line": "A3",
+      "pedi_code": "KH",
+      "segment": "MOA",
+      "edi_spec": "KH:C516:5004",
+      "label": "Achats de prestations de services intracommunautaires (art 283-2 du code général des impôts) Base hors taxe"
+    },
+    {
+      "line": "AA",
+      "pedi_code": "KJ",
+      "segment": "MOA",
+      "edi_spec": "KJ:C516:5004",
+      "label": "Crédit de TVA transféré à la société tête de groupe"
+    },
+    {
+      "line": "AB",
+      "pedi_code": "KL",
+      "segment": "MOA",
+      "edi_spec": "KL:C516:5004",
+      "label": "Total à payer acquitté par la société tête de groupe"
+    },
+    {
+      "line": "",
+      "pedi_code": "HJ",
+      "segment": "CCI",
+      "edi_spec": "HJ:C889:7111",
+      "label": "Table TBX avec X pour sélectionné, CCI/7037 = CAV/1131 = TBX"
+    },
+    {
+      "line": "T3",
+      "pedi_code": "BS",
+      "segment": "MOA",
+      "edi_spec": "BS:C516:5004",
+      "label": "Opérations imposables en Corse à un taux particulier taux 10% base HT"
+    },
+    {
+      "line": "T3",
+      "pedi_code": "CS",
+      "segment": "MOA",
+      "edi_spec": "CS:C516:5004",
+      "label": "Opérations imposables en Corse à un taux particulier taux 10% taxe due"
+    },
+    {
+      "line": "08",
+      "pedi_code": "FP",
+      "segment": "MOA",
+      "edi_spec": "FP:C516:5004",
+      "label": "Opérations imposables au taux normal de 20% en France métropolitaine : base HT"
+    },
+    {
+      "line": "08",
+      "pedi_code": "GP",
+      "segment": "MOA",
+      "edi_spec": "GP:C516:5004",
+      "label": "Opérations imposables au taux normal de 20% en France métropolitaine : taxe due"
+    },
+    {
+      "line": "9B",
+      "pedi_code": "FR",
+      "segment": "MOA",
+      "edi_spec": "FR:C516:5004",
+      "label": "Opérations imposables au taux réduit de 10% en France métropolitaine : base HT"
+    },
+    {
+      "line": "9B",
+      "pedi_code": "GR",
+      "segment": "MOA",
+      "edi_spec": "GR:C516:5004",
+      "label": "Opérations imposables au taux réduit de 10% en France métropolitaine : Taxe due"
+    },
+    {
+      "line": "5B",
+      "pedi_code": "KS",
+      "segment": "MOA",
+      "edi_spec": "KS:C516:5004",
+      "label": "Sommes à ajouter, y compris acompte congés (exprimées en euro)"
+    },
+    {
+      "line": "2C",
+      "pedi_code": "KU",
+      "segment": "MOA",
+      "edi_spec": "KU:C516:5004",
+      "label": "Sommes à imputer, y compris acompte congés (exprimées en euro)"
+    },
+    {
+      "line": "E3",
+      "pedi_code": "DH",
+      "segment": "MOA",
+      "edi_spec": "DH:C516:5004",
+      "label": "Ventes à distance taxables dans un autre Etat membre au profit de personnes non assujetties"
+    },
+    {
+      "line": "24",
+      "pedi_code": "HF",
+      "segment": "MOA",
+      "edi_spec": "HF:C516:5004",
+      "label": "Dont TVA déductible sur importations"
+    },
+    {
+      "line": "P1",
+      "pedi_code": "GS",
+      "segment": "MOA",
+      "edi_spec": "GS:C516:5004",
+      "label": "Opérations imposables au taux normal 20 % sur les produits pétroliers : base HT"
+    },
+    {
+      "line": "P2",
+      "pedi_code": "GU",
+      "segment": "MOA",
+      "edi_spec": "GU:C516:5004",
+      "label": "Opérations imposables au taux réduit 13 % sur les produits pétroliers : base HT"
+    },
+    {
+      "line": "B1",
+      "pedi_code": "CH",
+      "segment": "MOA",
+      "edi_spec": "CH:C516:5004",
+      "label": "Mises à la consommation de produits pétroliers, base hors taxe"
+    },
+    {
+      "line": "F4",
+      "pedi_code": "DJ",
+      "segment": "MOA",
+      "edi_spec": "DJ:C516:5004",
+      "label": "Opérations non taxées - Mises à la consommation de produits pétroliers"
+    },
+    {
+      "line": "",
+      "pedi_code": "GA",
+      "segment": "MOA",
+      "edi_spec": "GA:C516:5004",
+      "label": "TVA antérieurement déduite à reverser, dont TVA sur les produits pétroliers"
+    },
+    {
+      "line": "",
+      "pedi_code": "HK",
+      "segment": "MOA",
+      "edi_spec": "HK:C516:5004",
+      "label": "- TVA sur les produits pétroliers :"
+    },
+    {
+      "line": "2E",
+      "pedi_code": "HL",
+      "segment": "MOA",
+      "edi_spec": "HL:C516:5004",
+      "label": "Dont TVA déductible sur les produits pétroliers"
+    },
+    {
+      "line": "A4",
+      "pedi_code": "DK",
+      "segment": "MOA",
+      "edi_spec": "DK:C516:5004",
+      "label": "Opérations taxées HT – Importations (autres que les produits pétroliers)"
+    },
+    {
+      "line": "A5",
+      "pedi_code": "KV",
+      "segment": "MOA",
+      "edi_spec": "KV:C516:5004",
+      "label": "Sorties de régime fiscal suspensif (autres que les produits pétroliers) et sorties de régime particulier douanier uniquement lorsque des livraisons ont eu lieu en cours de régime"
+    },
+    {
+      "line": "E4",
+      "pedi_code": "KW",
+      "segment": "MOA",
+      "edi_spec": "KW:C516:5004",
+      "label": "Importations (autres que les produits pétroliers)"
+    },
+    {
+      "line": "E5",
+      "pedi_code": "KX",
+      "segment": "MOA",
+      "edi_spec": "KX:C516:5004",
+      "label": "Sorties de régime fiscal suspensif (autres que les produits pétroliers)"
+    },
+    {
+      "line": "E6",
+      "pedi_code": "KY",
+      "segment": "MOA",
+      "edi_spec": "KY:C516:5004",
+      "label": "Importations placée sous régime fiscal suspensif (autres que les produits pétroliers)"
+    },
+    {
+      "line": "F1",
+      "pedi_code": "KZ",
+      "segment": "MOA",
+      "edi_spec": "KZ:C516:5004",
+      "label": "Acquisitions intracommunautaires"
+    },
+    {
+      "line": "F5",
+      "pedi_code": "LA",
+      "segment": "MOA",
+      "edi_spec": "LA:C516:5004",
+      "label": "Opérations non taxées - Importations de produits pétroliers placées sous régime fiscal suspensif"
+    },
+    {
+      "line": "I1",
+      "pedi_code": "LB",
+      "segment": "MOA",
+      "edi_spec": "LB:C516:5004",
+      "label": "Importations - Taux normal 20 % Base HT"
+    },
+    {
+      "line": "I1",
+      "pedi_code": "LC",
+      "segment": "MOA",
+      "edi_spec": "LC:C516:5004",
+      "label": "Importations - Taux normal 20 % Taxe due"
+    },
+    {
+      "line": "I2",
+      "pedi_code": "LD",
+      "segment": "MOA",
+      "edi_spec": "LD:C516:5004",
+      "label": "Importations - Taux réduit 10 % Base HT"
+    },
+    {
+      "line": "I2",
+      "pedi_code": "LE",
+      "segment": "MOA",
+      "edi_spec": "LE:C516:5004",
+      "label": "Importations - Taux réduit 10 % Taxe due"
+    },
+    {
+      "line": "I3",
+      "pedi_code": "LF",
+      "segment": "MOA",
+      "edi_spec": "LF:C516:5004",
+      "label": "Importations - Taux réduit 8,5 % Base HT"
+    },
+    {
+      "line": "I3",
+      "pedi_code": "LG",
+      "segment": "MOA",
+      "edi_spec": "LG:C516:5004",
+      "label": "Importations - Taux réduit 8,5 % Taxe due"
+    },
+    {
+      "line": "I4",
+      "pedi_code": "LH",
+      "segment": "MOA",
+      "edi_spec": "LH:C516:5004",
+      "label": "Importations - Taux réduit 5,5 % Base HT"
+    },
+    {
+      "line": "I4",
+      "pedi_code": "LJ",
+      "segment": "MOA",
+      "edi_spec": "LJ:C516:5004",
+      "label": "Importations - Taux réduit 5,5 % Taxe due"
+    },
+    {
+      "line": "I5",
+      "pedi_code": "LK",
+      "segment": "MOA",
+      "edi_spec": "LK:C516:5004",
+      "label": "Importations - Taux réduit 2,1 % Base HT"
+    },
+    {
+      "line": "I5",
+      "pedi_code": "LL",
+      "segment": "MOA",
+      "edi_spec": "LL:C516:5004",
+      "label": "Importations - Taux réduit 2,1 % Taxe due"
+    },
+    {
+      "line": "I6",
+      "pedi_code": "LM",
+      "segment": "MOA",
+      "edi_spec": "LM:C516:5004",
+      "label": "Importations - Taux réduit 1,05 % Base HT"
+    },
+    {
+      "line": "I6",
+      "pedi_code": "LN",
+      "segment": "MOA",
+      "edi_spec": "LN:C516:5004",
+      "label": "Importations - Taux réduit 1,05 % Taxe due"
+    },
+    {
+      "line": "",
+      "pedi_code": "LP",
+      "segment": "MOA",
+      "edi_spec": "LP:C516:5004",
+      "label": "- TVA sur les produits importés hors produits pétroliers :"
+    },
+    {
+      "line": "",
+      "pedi_code": "LQ",
+      "segment": "MOA",
+      "edi_spec": "LQ:C516:5004",
+      "label": "TVA antérieurement déduite à reverser, dont TVA sur les produits importés hors produits pétroliers"
+    },
+    {
+      "line": "",
+      "pedi_code": "LS",
+      "segment": "CCI",
+      "edi_spec": "LS:C889:7111",
+      "label": "Table TBX avec X pour sélectionné, CCI/7037 = CAV/1131 = TBX"
+    },
+    {
+      "line": "",
+      "pedi_code": "MJ",
+      "segment": "MOA",
+      "edi_spec": "MJ:C516:5004",
+      "label": "Accise sur l’électricité – crédit imputé sur la TVA"
+    },
+    {
+      "line": "",
+      "pedi_code": "MK",
+      "segment": "MOA",
+      "edi_spec": "MK:C516:5004",
+      "label": "Accise sur les gaz naturels - crédit imputé sur la TVA"
+    },
+    {
+      "line": "",
+      "pedi_code": "ML",
+      "segment": "MOA",
+      "edi_spec": "ML:C516:5004",
+      "label": "Accise sur les charbons - crédit imputé sur la TVA"
+    },
+    {
+      "line": "X5",
+      "pedi_code": "MN",
+      "segment": "MOA",
+      "edi_spec": "MN:C516:5004",
+      "label": "Crédit d’accise sur les énergies des consommateurs imputé sur la TVA (Total)"
+    },
+    {
+      "line": "",
+      "pedi_code": "MP",
+      "segment": "MOA",
+      "edi_spec": "MP:C516:5004",
+      "label": "Accise sur l’électricité - Reliquat de crédit à rembourser"
+    },
+    {
+      "line": "",
+      "pedi_code": "MQ",
+      "segment": "MOA",
+      "edi_spec": "MQ:C516:5004",
+      "label": "Accise sur les gaz naturels – Reliquat de crédit à rembourser"
+    },
+    {
+      "line": "",
+      "pedi_code": "MR",
+      "segment": "MOA",
+      "edi_spec": "MR:C516:5004",
+      "label": "Accise sur les charbons - Reliquat de crédit à rembourser"
+    },
+    {
+      "line": "Y5",
+      "pedi_code": "MT",
+      "segment": "MOA",
+      "edi_spec": "MT:C516:5004",
+      "label": "Remboursement de reliquat d’accise sur les énergies demandé par les consommateurs"
+    },
+    {
+      "line": "Y6",
+      "pedi_code": "MH",
+      "segment": "MOA",
+      "edi_spec": "MH:C516:5004",
+      "label": "Remboursement de reliquat d’accise sur les énergies demandé par les consommateurs transféré, à la société tête de groupe sur la déclaration récapitulative 3310-CA3G"
+    },
+    {
+      "line": "Z5",
+      "pedi_code": "NC",
+      "segment": "MOA",
+      "edi_spec": "NC:C516:5004",
+      "label": "Total de l’accise sur les énergies dû par les consommateurs ( report de la ligne Z4 )"
+    },
+    {
+      "line": "",
+      "pedi_code": "NB",
+      "segment": "MOA",
+      "edi_spec": "NB:C516:5004",
+      "label": "TOTAL – crédit constaté"
+    },
+    {
+      "line": "",
+      "pedi_code": "MM",
+      "segment": "MOA",
+      "edi_spec": "MM:C516:5004",
+      "label": "TOTAL – crédit imputé sur la TVA"
+    },
+    {
+      "line": "",
+      "pedi_code": "MS",
+      "segment": "MOA",
+      "edi_spec": "MS:C516:5004",
+      "label": "TOTAL – reliquat de crédit à rembourser"
+    },
+    {
+      "line": "",
+      "pedi_code": "MX",
+      "segment": "MOA",
+      "edi_spec": "MX:C516:5004",
+      "label": "TOTAL – taxe due"
+    },
+    {
+      "line": "28",
+      "pedi_code": "ND",
+      "segment": "MOA",
+      "edi_spec": "ND:C516:5004",
+      "label": "TVA nette due (ligne TD – ligne X5)"
+    },
+    {
+      "line": "",
+      "pedi_code": "AA",
+      "segment": "CCI",
+      "edi_spec": "AA:C889:7111",
+      "label": "Table TBX avec X pour sélectionné, CCI/7037 = CAV/1131 = TBX"
+    },
+    {
+      "line": "",
+      "pedi_code": "AB",
+      "segment": "CCI",
+      "edi_spec": "AB:C889:7111",
+      "label": "Table TBX avec X pour sélectionné, CCI/7037 = CAV/1131 = TBX"
+    },
+    {
+      "line": "",
+      "pedi_code": "AC",
+      "segment": "CCI",
+      "edi_spec": "AC:C889:7111",
+      "label": "Table TBX avec X pour sélectionné, CCI/7037 = CAV/1131 = TBX"
+    },
+    {
+      "line": "",
+      "pedi_code": "NG",
+      "segment": "MOA",
+      "edi_spec": "NG:C516:5004",
+      "label": "Accise sur l’électricité- Taxe due"
+    },
+    {
+      "line": "",
+      "pedi_code": "NH",
+      "segment": "MOA",
+      "edi_spec": "NH:C516:5004",
+      "label": "Accise sur les gaz naturels - Taxe due"
+    },
+    {
+      "line": "",
+      "pedi_code": "NJ",
+      "segment": "MOA",
+      "edi_spec": "NJ:C516:5004",
+      "label": "Accise sur les charbons – Taxe due"
+    },
+    {
+      "line": "F9",
+      "pedi_code": "LR",
+      "segment": "MOA",
+      "edi_spec": "LR:C516:5004",
+      "label": "Opérations internes réalisées entre membres d’un assujetti unique"
+    },
+    {
+      "line": "P1",
+      "pedi_code": "GT",
+      "segment": "MOA",
+      "edi_spec": "GT:C516:5004",
+      "label": "Opérations imposables au taux normal 20 % sur les produits pétroliers : taxe due"
+    },
+    {
+      "line": "P2",
+      "pedi_code": "GV",
+      "segment": "MOA",
+      "edi_spec": "GV:C516:5004",
+      "label": "Opérations imposables au taux réduit 13 % sur les produits pétroliers : taxe due"
+    },
+    {
+      "line": "",
+      "pedi_code": "NV",
+      "segment": "MOA",
+      "edi_spec": "NV:C516:5004",
+      "label": "Accise sur les autres produits énergétiques produits pétroliers et assimilés (transporteurs routiers et taxis) - Crédit constaté"
+    },
+    {
+      "line": "XA",
+      "pedi_code": "NW",
+      "segment": "MOA",
+      "edi_spec": "NW:C516:5004",
+      "label": "Accise sur les autres produits énergétiques produits pétroliers et assimilés (transporteurs routiers et taxis) – crédit imputé sur la TVA"
+    },
+    {
+      "line": "YA",
+      "pedi_code": "NX",
+      "segment": "MOA",
+      "edi_spec": "NX:C516:5004",
+      "label": "Accise sur les autres produits énergétiques produits pétroliers et assimilés (transporteurs routiers et taxis) – reliquat de crédit à rembourser"
+    },
+    {
+      "line": "ZA",
+      "pedi_code": "VP",
+      "segment": "MOA",
+      "edi_spec": "VP:C516:5004",
+      "label": "Accise sur les produits pétroliers et assimilés (transporteurs routiers et taxis) – taxe due"
+    },
+    {
+      "line": "AT",
+      "pedi_code": "VS",
+      "segment": "MOA",
+      "edi_spec": "VS:C516:5004",
+      "label": "Accise sur les produits pétroliers et assimilés (transporteurs routiers et taxis) - B - Avance perçue en N - 1 (Pour les taxis uniquement)"
+    },
+    {
+      "line": "",
+      "pedi_code": "VT",
+      "segment": "MOA",
+      "edi_spec": "VT:C516:5004",
+      "label": "Accise sur les produits pétroliers et assimilés (transporteurs routiers et taxis) - C - Crédit constaté net"
+    },
+    {
+      "line": "WA",
+      "pedi_code": "VQ",
+      "segment": "MOA",
+      "edi_spec": "VQ:C516:5004",
+      "label": "Accise sur les produits pétroliers et assimilés (autres usages) - Reliquat de crédit à rembourser"
+    },
+    {
+      "line": "WB",
+      "pedi_code": "VR",
+      "segment": "MOA",
+      "edi_spec": "VR:C516:5004",
+      "label": "Accise sur les produits pétroliers et assimilés (autres usages) - Versement d’accise sur les énergies - Taxe due"
+    },
+    {
+      "line": "ZB",
+      "pedi_code": "NY",
+      "segment": "MOA",
+      "edi_spec": "NY:C516:5004",
+      "label": "Accise sur le gazole non routier agricole - Taxe due"
+    },
+    {
+      "line": "",
+      "pedi_code": "NZ",
+      "segment": "MOA",
+      "edi_spec": "NZ:C516:5004",
+      "label": "Majoration de l’ accise sur électricité – crédit constaté"
+    },
+    {
+      "line": "M1",
+      "pedi_code": "XR",
+      "segment": "MOA",
+      "edi_spec": "XR:C516:5004",
+      "label": "Majoration de l’ accise sur électricité – crédit imputé"
+    },
+    {
+      "line": "M4",
+      "pedi_code": "XS",
+      "segment": "MOA",
+      "edi_spec": "XS:C516:5004",
+      "label": "Majoration de l’ accise sur électricité – reliquat de crédit à rembourser"
+    },
+    {
+      "line": "M7",
+      "pedi_code": "XT",
+      "segment": "MOA",
+      "edi_spec": "XT:C516:5004",
+      "label": "Majoration de l’ accise sur électricité – taxe due"
+    },
+    {
+      "line": "",
+      "pedi_code": "XU",
+      "segment": "MOA",
+      "edi_spec": "XU:C516:5004",
+      "label": "Majoration d’accise sur les gaz naturels – crédit constaté"
+    },
+    {
+      "line": "M2",
+      "pedi_code": "XV",
+      "segment": "MOA",
+      "edi_spec": "XV:C516:5004",
+      "label": "Majoration d’accise sur les gaz naturels – crédit imputé"
+    },
+    {
+      "line": "M5",
+      "pedi_code": "XW",
+      "segment": "MOA",
+      "edi_spec": "XW:C516:5004",
+      "label": "Majoration d’accise sur les gaz naturels – reliquat de crédit à rembourser"
+    },
+    {
+      "line": "M8",
+      "pedi_code": "XX",
+      "segment": "MOA",
+      "edi_spec": "XX:C516:5004",
+      "label": "Majoration d’accise sur les gaz naturels – taxe due"
+    },
+    {
+      "line": "",
+      "pedi_code": "XY",
+      "segment": "MOA",
+      "edi_spec": "XY:C516:5004",
+      "label": "Majoration d’accise sur les charbons – crédit constaté"
+    },
+    {
+      "line": "M3",
+      "pedi_code": "XV",
+      "segment": "MOA",
+      "edi_spec": "XV:C516:5004",
+      "label": "Majoration d’accise sur les charbons – crédit imputé"
+    },
+    {
+      "line": "M6",
+      "pedi_code": "XW",
+      "segment": "MOA",
+      "edi_spec": "XW:C516:5004",
+      "label": "Majoration d’accise sur les charbons – reliquat de crédit à rembourser"
+    },
+    {
+      "line": "M9",
+      "pedi_code": "XX",
+      "segment": "MOA",
+      "edi_spec": "XX:C516:5004",
+      "label": "Majoration d’accise sur les charbons – taxe due"
+    },
+    {
+      "line": "",
+      "pedi_code": "PE",
+      "segment": "MOA",
+      "edi_spec": "PE:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Montant d’accise ou CPSSP dû - Fraction perçue en métropole"
+    },
+    {
+      "line": "",
+      "pedi_code": "PF",
+      "segment": "MOA",
+      "edi_spec": "PF:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Trop versé d’accise ou CPSSP - Fraction perçue en métropole"
+    },
+    {
+      "line": "",
+      "pedi_code": "PG",
+      "segment": "MOA",
+      "edi_spec": "PG:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Versement d’accise ou CPSSP - Fraction perçue en métropole - Montant dû"
+    },
+    {
+      "line": "",
+      "pedi_code": "PX",
+      "segment": "MOA",
+      "edi_spec": "PX:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Reliquat d’accise ou CPSSP à rembourser - Fraction perçue en métropole - Montant à rembourser"
+    },
+    {
+      "line": "",
+      "pedi_code": "PH",
+      "segment": "MOA",
+      "edi_spec": "PH:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Montant d’accise ou CPSSP dû - Fraction perçue en métropole - Dont montant régularisé"
+    },
+    {
+      "line": "",
+      "pedi_code": "PJ",
+      "segment": "MOA",
+      "edi_spec": "PJ:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Montant d’accise ou CPSSP dû - Fraction perçue en Outre-Mer -"
+    },
+    {
+      "line": "",
+      "pedi_code": "PK",
+      "segment": "MOA",
+      "edi_spec": "PK:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Trop versé d’accise ou CPSSP - Fraction perçue en Outre-Mer"
+    },
+    {
+      "line": "",
+      "pedi_code": "PL",
+      "segment": "MOA",
+      "edi_spec": "PL:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Versement d’accise ou CPSSP - Fraction perçue en Outre-Mer"
+    },
+    {
+      "line": "",
+      "pedi_code": "PY",
+      "segment": "MOA",
+      "edi_spec": "PY:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Reliquat d’accise ou CPSSP à rembourser - Fraction perçue en Outre-Mer - Montant à rembourser"
+    },
+    {
+      "line": "",
+      "pedi_code": "PM",
+      "segment": "MOA",
+      "edi_spec": "PM:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Montant d’accise ou CPSSP dû – Fraction perçue en Outre-Mer - Dont montant régularisé"
+    },
+    {
+      "line": "",
+      "pedi_code": "PN",
+      "segment": "MOA",
+      "edi_spec": "PN:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Montant d’accise ou CPSSP dû – CPSSP"
+    },
+    {
+      "line": "",
+      "pedi_code": "PQ",
+      "segment": "MOA",
+      "edi_spec": "PQ:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Trop versé d’accise ou CPSSP – CPSSP"
+    },
+    {
+      "line": "",
+      "pedi_code": "PR",
+      "segment": "MOA",
+      "edi_spec": "PR:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Versement d’accise ou CPSSP – CPSSP"
+    },
+    {
+      "line": "",
+      "pedi_code": "PZ",
+      "segment": "MOA",
+      "edi_spec": "PZ:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Reliquat d’accise ou CPSSP à rembourser - CPSSP - Montant à rembourser"
+    },
+    {
+      "line": "",
+      "pedi_code": "PS",
+      "segment": "MOA",
+      "edi_spec": "PS:C516:5004",
+      "label": "Fournisseurs d’énergie : accise sur les produits pétroliers et assimilés - Montant d’accise ou CPSSP dû – CPSSP - Dont montant régularisé"
+    },
+    {
+      "line": "",
+      "pedi_code": "VU",
+      "segment": "MOA",
+      "edi_spec": "VU:C516:5004",
+      "label": "Fournisseurs d’énergie : crédit d’accise sur les produits pétroliers et assimilés à rembourser - Crédit à rembourser sur fraction perçue en métropole"
+    },
+    {
+      "line": "",
+      "pedi_code": "VV",
+      "segment": "MOA",
+      "edi_spec": "VV:C516:5004",
+      "label": "Fournisseurs d’énergie : crédit d’accise sur les produits pétroliers et assimilés à rembourser - Crédit à rembourser sur fraction perçue en Outre-mer"
+    },
+    {
+      "line": "",
+      "pedi_code": "PT",
+      "segment": "MOA",
+      "edi_spec": "PT:C516:5004",
+      "label": "TOTAL accise CPSSP dû"
+    },
+    {
+      "line": "",
+      "pedi_code": "PU",
+      "segment": "MOA",
+      "edi_spec": "PU:C516:5004",
+      "label": "TOTAL accise CPSSP trop versé"
+    },
+    {
+      "line": "",
+      "pedi_code": "PV",
+      "segment": "MOA",
+      "edi_spec": "PV:C516:5004",
+      "label": "TOTAL accise CPSSP versement"
+    },
+    {
+      "line": "",
+      "pedi_code": "QA",
+      "segment": "MOA",
+      "edi_spec": "QA:C516:5004",
+      "label": "TOTAL accise CPSSP à rembourser"
+    },
+    {
+      "line": "",
+      "pedi_code": "PW",
+      "segment": "MOA",
+      "edi_spec": "PW:C516:5004",
+      "label": "TOTAL accise CPSSP dû - Régularisé"
+    },
+    {
+      "line": "",
+      "pedi_code": "QB",
+      "segment": "MOA",
+      "edi_spec": "QB:C516:5004",
+      "label": "Remboursement de reliquat d’accise sur les produits énergétiques ou CPSSP demandé par les fournisseurs"
+    },
+    {
+      "line": "",
+      "pedi_code": "QC",
+      "segment": "MOA",
+      "edi_spec": "QC:C516:5004",
+      "label": "Remboursement de reliquat d’accise sur les produits énergétiques ou CPSSP demandé par les fournisseurs, transféré à la société tête de groupe sur la déclaration récapitulative 3310"
+    },
+    {
+      "line": "",
+      "pedi_code": "QD",
+      "segment": "MOA",
+      "edi_spec": "QD:C516:5004",
+      "label": "Total de l’accise sur les produits énergétiques ou CPSSP dû par les fournisseurs"
+    }
+  ]
+}

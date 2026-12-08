@@ -1,0 +1,575 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import {
+  Plus,
+  Search,
+  CheckCircle2,
+  Lock,
+  Receipt,
+  Copy,
+  Undo2,
+  Trash2,
+  Paperclip,
+  FileEdit,
+  Eye,
+  X,
+} from 'lucide-react'
+import { api, fmtEur } from '../api/client'
+import { EcritureEditorModal } from '../components/saisie/EcritureEditorModal'
+import { SaisieGuideeModal } from '../components/saisie/SaisieGuideeModal'
+import { SaisiePieceModal } from '../components/saisie/SaisiePieceModal'
+import { Account, Company, FiscalYear, Journal, JournalEntry, SupplierOcrRule } from '../types'
+
+interface Props {
+  company: Company
+  fy: FiscalYear
+}
+
+const norm = (s: string) =>
+  String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+
+const monthLabel = (ym: string) => {
+  const [y, m] = ym.split('-')
+  const months = [
+    'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
+    'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre',
+  ]
+  const idx = parseInt(m || '1', 10) - 1
+  return `${months[idx] || m} ${y}`
+}
+
+export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
+  const [accounts, setAccounts] = useState<Account[]>([])
+  const [journals, setJournals] = useState<Journal[]>([])
+  const [entries, setEntries] = useState<JournalEntry[]>([])
+  const [thirdParties, setThirdParties] = useState<any[]>([])
+  const [gedDocs, setGedDocs] = useState<any[]>([])
+  const [supplierRules, setSupplierRules] = useState<SupplierOcrRule[]>([])
+
+  // Filters
+  const [journal, setJournal] = useState('')
+  const [statut, setStatut] = useState<'' | 'OUVERTE' | 'VALIDE'>('')
+  const [mois, setMois] = useState('')
+  const [search, setSearch] = useState('')
+  const [selectedIds, setSelectedIds] = useState<number[]>([])
+
+  // Modals (exact 3 modes from mzc-expert: Mode Pièce, Saisie Guidée, Saisie Libre/Éditeur)
+  const [pieceWin, setPieceWin] = useState<{ journal?: string; month?: string } | null>(null)
+  const [guideeOpen, setGuideeOpen] = useState(false)
+  const [editorState, setEditorState] = useState<{
+    entry?: JournalEntry | null
+    duplicateFrom?: JournalEntry | null
+  } | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<JournalEntry | null>(null)
+  const [msg, setMsg] = useState('')
+  const [errMsg, setErrMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const loadAll = async () => {
+    const [a, j, e, crm, ged, rules] = await Promise.all([
+      api.listAccounts(company.id),
+      api.listJournals(company.id),
+      api.listEntries(company.id, fy.id),
+      api.getCrm(company.id, fy.id).catch(() => ({ third_parties: [] })),
+      api.listGed(company.id).catch(() => []),
+      api.listSupplierOcrRules(company.id).catch(() => []),
+    ])
+    setAccounts(a)
+    setJournals(j)
+    setEntries(e)
+    setThirdParties(crm.third_parties || [])
+    setGedDocs(ged)
+    setSupplierRules(rules)
+    setSelectedIds([])
+  }
+
+  useEffect(() => {
+    setMois('')
+    void loadAll()
+  }, [company.id, fy.id])
+
+  // Raccourci Alt + N : ouvre directement la Saisie en Mode Pièce au clavier
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.code !== 'KeyN') return
+      if (pieceWin || guideeOpen || editorState) return
+      e.preventDefault()
+      setPieceWin({ journal: journal || undefined, month: mois || undefined })
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [pieceWin, guideeOpen, editorState, journal, mois])
+
+  const linkedDocByEntry = useMemo(() => {
+    const m = new Map<number, any>()
+    for (const d of gedDocs) {
+      if (d.linked_entry_id) m.set(d.linked_entry_id, d)
+    }
+    return m
+  }, [gedDocs])
+
+  const months = useMemo(
+    () => Array.from(new Set(entries.map((e) => e.ecriture_date.slice(0, 7)))).sort().reverse(),
+    [entries]
+  )
+
+  const filtered = useMemo(() => {
+    const nq = norm(search)
+    return entries.filter((e) => {
+      if (journal && e.journal_code !== journal) return false
+      if (statut === 'VALIDE' && e.status !== 'VALIDE') return false
+      if (statut === 'OUVERTE' && e.status === 'VALIDE') return false
+      if (mois && !e.ecriture_date.startsWith(mois)) return false
+      if (nq) {
+        const hay = norm(
+          `${e.ecriture_num} ${e.piece_ref} ${e.label} ${e.lines
+            .map((l) => `${l.account_num} ${l.comp_aux_num || ''} ${l.line_label} ${l.debit || l.credit}`)
+            .join(' ')}`
+        )
+        if (!hay.includes(nq)) return false
+      }
+      return true
+    })
+  }, [entries, journal, statut, mois, search])
+
+  const openDrafts = useMemo(() => filtered.filter((e) => e.status !== 'VALIDE'), [filtered])
+  const selectedOpenIds = useMemo(
+    () => selectedIds.filter((id) => openDrafts.some((e) => e.id === id)),
+    [selectedIds, openDrafts]
+  )
+
+  const toggleSelect = (id: number) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  const handleValidateBatch = async (ids: number[]) => {
+    if (!ids.length) return
+    setBusy(true)
+    setErrMsg('')
+    try {
+      const res = await api.validateEntriesBatch(company.id, ids)
+      setMsg(`${res.validated_count} écriture(s) validée(s) et scellée(s) PAF SHA-256 ✓`)
+      await loadAll()
+    } catch (err: any) {
+      setErrMsg(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return
+    setBusy(true)
+    setErrMsg('')
+    try {
+      await api.deleteEntry(company.id, deleteTarget.id)
+      setMsg(`Écriture ${deleteTarget.ecriture_num} supprimée ✓`)
+      setDeleteTarget(null)
+      await loadAll()
+    } catch (err: any) {
+      setErrMsg(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-[#14291a] dark:text-white tracking-tight">
+            Saisie des écritures
+          </h1>
+          <p className="text-xs text-[#5c7361] dark:text-slate-400 mt-0.5">
+            Mode pièce au clavier (<kbd className="px-1.5 py-0.5 rounded bg-[#eef3e8] dark:bg-forest-800 font-mono text-[10px]">Alt + N</kbd>), saisie guidée à côté de la pièce, validation PAF et extourne
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setEditorState({})}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 text-xs font-semibold text-[#445949] dark:text-slate-200 hover:bg-[#f5f8f1] cursor-pointer"
+          >
+            <FileEdit className="w-3.5 h-3.5 text-pistache-700" />
+            Saisie libre
+          </button>
+          <button
+            type="button"
+            onClick={() => setGuideeOpen(true)}
+            title="Facture ou avoir à côté de sa pièce : ventilation HT / TVA et mémorisation fournisseur"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#14291a] dark:border-pistache-400 bg-white dark:bg-forest-900 text-xs font-bold text-[#14291a] dark:text-pistache-300 hover:bg-[#f5f8f1] cursor-pointer"
+          >
+            <Receipt className="w-3.5 h-3.5" />
+            Saisie guidée
+          </button>
+          <button
+            type="button"
+            onClick={() => setPieceWin({ journal: journal || undefined, month: mois || undefined })}
+            title="Saisie en mode pièce, au clavier (Alt + N)"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-bold hover:opacity-95 cursor-pointer shadow-xs"
+          >
+            <Plus className="w-4 h-4" />
+            Nouvelle écriture
+          </button>
+        </div>
+      </div>
+
+      {/* Filters Toolbar */}
+      <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-3 flex flex-wrap items-center gap-2.5 text-xs shadow-xs">
+        <select
+          value={journal}
+          onChange={(e) => setJournal(e.target.value)}
+          className="px-3 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 font-semibold"
+        >
+          <option value="">Tous les journaux</option>
+          {journals.map((j) => (
+            <option key={j.code} value={j.code}>
+              {j.code} — {j.label}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={statut}
+          onChange={(e) => setStatut(e.target.value as any)}
+          className="px-3 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 font-semibold"
+        >
+          <option value="">Tous les statuts</option>
+          <option value="OUVERTE">À valider</option>
+          <option value="VALIDE">Validées PAF</option>
+        </select>
+
+        <select
+          value={mois}
+          onChange={(e) => setMois(e.target.value)}
+          className="px-3 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 font-semibold"
+        >
+          <option value="">Tous les mois</option>
+          {months.map((m) => (
+            <option key={m} value={m}>
+              {monthLabel(m)}
+            </option>
+          ))}
+        </select>
+
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="w-3.5 h-3.5 text-[#7a8f7e] absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Pièce, libellé, compte, montant…"
+            className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+          />
+        </div>
+      </div>
+
+      {msg && (
+        <div className="p-3 rounded-xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-300 text-xs font-semibold text-pistache-900 dark:text-pistache-200 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-pistache-600 shrink-0" />
+            {msg}
+          </span>
+          <button type="button" onClick={() => setMsg('')} className="cursor-pointer opacity-70 hover:opacity-100">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {errMsg && (
+        <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-xs font-semibold text-red-800">
+          {errMsg}
+        </div>
+      )}
+
+      {/* Entries Table */}
+      <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 overflow-hidden shadow-xs">
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase tracking-wider text-[#5c7361] border-b border-[#e6ece0] dark:border-forest-700">
+              <tr>
+                <th className="w-9 px-3 py-2.5 text-center">
+                  {openDrafts.length > 0 && (
+                    <input
+                      type="checkbox"
+                      checked={selectedOpenIds.length === openDrafts.length && openDrafts.length > 0}
+                      onChange={(e) =>
+                        setSelectedIds(e.target.checked ? openDrafts.map((x) => x.id) : [])
+                      }
+                      aria-label="Sélectionner les écritures à valider"
+                      className="accent-pistache-600"
+                    />
+                  )}
+                </th>
+                <th className="px-3 py-2.5 text-left">N°</th>
+                <th className="px-3 py-2.5 text-left">Date</th>
+                <th className="px-3 py-2.5 text-left">Journal</th>
+                <th className="px-3 py-2.5 text-left">Pièce</th>
+                <th className="px-3 py-2.5 text-left">Libellé</th>
+                <th className="px-3 py-2.5 text-right">Montant</th>
+                <th className="px-3 py-2.5 text-left">Statut</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="px-4 py-10 text-center text-[#5c7361]">
+                    {entries.length > 0
+                      ? 'Aucune écriture ne correspond aux filtres sélectionnés.'
+                      : 'Aucune écriture sur cet exercice — cliquez sur « Nouvelle écriture » ou « Saisie guidée ».'}
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((e) => {
+                  const totalAmt = e.lines.reduce((s, l) => s + (l.debit || 0), 0)
+                  const isValide = e.status === 'VALIDE'
+                  const hasPj = linkedDocByEntry.has(e.id)
+                  const checked = selectedIds.includes(e.id)
+                  return (
+                    <tr
+                      key={e.id}
+                      onClick={() => setEditorState({ entry: e })}
+                      className={`cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-pistache-50/80 dark:bg-pistache-500/15'
+                          : isValide
+                            ? 'hover:bg-[#fafcf8] dark:hover:bg-forest-800/40'
+                            : 'bg-amber-50/20 hover:bg-[#f4f8ee]/80 dark:hover:bg-forest-800/50'
+                      }`}
+                    >
+                      <td
+                        className="px-3 py-2 text-center"
+                        onClick={(ev) => ev.stopPropagation()}
+                      >
+                        {!isValide && (
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSelect(e.id)}
+                            className="accent-pistache-600"
+                          />
+                        )}
+                      </td>
+                      <td className="px-3 py-2 num text-[#7a8f7e] whitespace-nowrap">{e.ecriture_num}</td>
+                      <td className="px-3 py-2 num whitespace-nowrap">{e.ecriture_date}</td>
+                      <td className="px-3 py-2">
+                        <span className="num px-1.5 py-0.5 rounded bg-[#eef3e8] dark:bg-forest-800 font-bold text-[10px]">
+                          {e.journal_code}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 num text-[#5c7361] whitespace-nowrap">{e.piece_ref}</td>
+                      <td className="px-3 py-2 font-medium text-[#14291a] dark:text-slate-100 max-w-md truncate">
+                        <span>{e.label}</span>
+                        {hasPj && (
+                          <span
+                            title={`Pièce jointe : ${linkedDocByEntry.get(e.id)?.filename}`}
+                            className="inline-flex items-center ml-1.5 text-pistache-700"
+                          >
+                            <Paperclip className="w-3 h-3" />
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right num font-bold whitespace-nowrap">
+                        {fmtEur(totalAmt)}
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        {isValide ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-pistache-100 text-pistache-900 text-[10px] font-bold">
+                            <Lock className="w-2.5 h-2.5" /> Validée
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
+                            À valider
+                          </span>
+                        )}
+                      </td>
+                      <td
+                        className="px-3 py-2 text-right whitespace-nowrap"
+                        onClick={(ev) => ev.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditorState({ entry: e })}
+                            title="Ouvrir"
+                            className="p-1 rounded hover:bg-[#eef3e8] text-[#445949] cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          {!isValide && (
+                            <button
+                              type="button"
+                              onClick={() => void handleValidateBatch([e.id])}
+                              title="Valider & Sceller PAF"
+                              className="p-1 rounded hover:bg-pistache-100 text-pistache-700 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setEditorState({ duplicateFrom: e })}
+                            title="Dupliquer"
+                            className="p-1 rounded hover:bg-[#eef3e8] text-[#5c7361] cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          {isValide ? (
+                            <button
+                              type="button"
+                              onClick={() => setEditorState({ entry: e })}
+                              title="Extourner"
+                              className="p-1 rounded hover:bg-amber-100 text-amber-800 cursor-pointer"
+                            >
+                              <Undo2 className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(e)}
+                              title="Supprimer"
+                              className="p-1 rounded hover:bg-red-50 text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Batch Validation Bar */}
+        {selectedOpenIds.length > 0 && (
+          <div className="px-4 py-2.5 bg-[#14291a] text-white flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span>
+              <strong>{selectedOpenIds.length}</strong> écriture(s) à valider sélectionnée(s)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 font-semibold cursor-pointer"
+              >
+                Désélectionner
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleValidateBatch(selectedOpenIds)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-lg bg-pistache-500 text-[#14291a] font-bold cursor-pointer hover:bg-pistache-400"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Valider ({selectedOpenIds.length})
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="text-[11px] text-[#7a8f7e]">
+        {entries.length} écriture(s) sur l’exercice • {entries.filter((e) => e.status !== 'VALIDE').length} à valider
+      </div>
+
+      {/* Mode 1: Saisie en Mode Pièce (clavier) */}
+      {pieceWin && (
+        <SaisiePieceModal
+          company={company}
+          fy={fy}
+          accounts={accounts}
+          journals={journals}
+          entries={entries}
+          thirdParties={thirdParties}
+          gedDocs={gedDocs}
+          initJournal={pieceWin.journal}
+          initMonth={pieceWin.month}
+          onClose={() => setPieceWin(null)}
+          onOpenEntry={(entry) => setEditorState({ entry })}
+          onSaved={loadAll}
+          onFilterJournal={(code) => {
+            setJournal(code)
+            setMois('')
+          }}
+        />
+      )}
+
+      {/* Mode 2: Saisie Guidée (à côté de la pièce) */}
+      {guideeOpen && (
+        <SaisieGuideeModal
+          company={company}
+          fy={fy}
+          accounts={accounts}
+          entries={entries}
+          thirdParties={thirdParties}
+          gedDocs={gedDocs}
+          supplierRules={supplierRules}
+          onClose={() => setGuideeOpen(false)}
+          onLibre={() => {
+            setGuideeOpen(false)
+            setEditorState({})
+          }}
+          onSaved={loadAll}
+        />
+      )}
+
+      {/* Mode 3: Éditeur d'écriture libre & Extourne */}
+      {editorState && (
+        <EcritureEditorModal
+          company={company}
+          fy={fy}
+          accounts={accounts}
+          journals={journals}
+          gedDocs={gedDocs}
+          entry={editorState.entry}
+          duplicateFrom={editorState.duplicateFrom}
+          onClose={() => setEditorState(null)}
+          onSaved={loadAll}
+        />
+      )}
+
+      {/* Clean React Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          onClick={() => setDeleteTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-forest-900 rounded-2xl border border-[#dce6d2] dark:border-forest-700 p-5 space-y-4 text-xs shadow-2xl"
+          >
+            <h3 className="text-sm font-bold text-[#14291a] dark:text-white">Supprimer l’écriture ?</h3>
+            <p className="text-[#5c7361]">
+              Supprimer définitivement l’écriture <strong className="num">{deleteTarget.ecriture_num}</strong> « {deleteTarget.label} » ?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-3 py-1.5 rounded-xl border border-[#dce6d2] font-semibold cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmDelete()}
+                className="px-4 py-1.5 rounded-xl bg-red-600 text-white font-bold cursor-pointer"
+              >
+                Supprimer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

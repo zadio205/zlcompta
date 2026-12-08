@@ -1,0 +1,1312 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  X,
+  Check,
+  Sparkles,
+  Paperclip,
+  FolderOpen,
+  Upload,
+  FileText,
+  Lock,
+  List,
+} from 'lucide-react'
+import { api, fmtEur } from '../../api/client'
+import { Account, Company, FiscalYear, Journal, JournalEntry } from '../../types'
+
+interface ThirdPartyLite {
+  id?: number
+  code_aux: string
+  name: string
+  party_type: 'CLIENT' | 'FOURNISSEUR' | string
+}
+
+interface PLigne {
+  jour: string
+  account_num: string
+  comp_aux_num?: string
+  comp_aux_lib?: string
+  line_label: string
+  debit: number
+  credit: number
+  tva_rate?: number
+}
+
+interface Cur {
+  jour: string
+  compte: string
+  lib: string
+  db: string
+  cr: string
+}
+
+type Champ = 'jour' | 'compte' | 'lib' | 'db' | 'cr'
+const CHAMPS: Champ[] = ['jour', 'compte', 'lib', 'db', 'cr']
+
+interface Props {
+  company: Company
+  fy: FiscalYear
+  accounts: Account[]
+  journals: Journal[]
+  entries: JournalEntry[]
+  thirdParties: ThirdPartyLite[]
+  gedDocs: any[]
+  initJournal?: string
+  initMonth?: string
+  onClose: () => void
+  onOpenEntry: (entry: JournalEntry) => void
+  onSaved: () => Promise<void> | void
+  onFilterJournal?: (code: string) => void
+}
+
+const pad2 = (n: number | string) => String(n).padStart(2, '0')
+const round2 = (v: number) => Math.round(v * 100) / 100
+const parseAmt = (s: string) => {
+  const clean = String(s || '').replace(/\s/g, '').replace(',', '.')
+  const v = parseFloat(clean)
+  return Number.isFinite(v) ? round2(v) : 0
+}
+const fmtInput = (v: number) => (v ? v.toFixed(2).replace('.', ',') : '')
+const daysInMonth = (ym: string) => {
+  const y = parseInt(ym.slice(0, 4), 10)
+  const m = parseInt(ym.slice(5, 7), 10)
+  return new Date(y, m, 0).getDate()
+}
+const padAccount = (raw: string) => {
+  const digits = raw.replace(/\D/g, '')
+  if (digits.length >= 6) return digits.slice(0, 8)
+  return digits.padEnd(6, '0')
+}
+const norm = (s: string) =>
+  String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+
+const blank = (jour = '', lib = ''): Cur => ({ jour, compte: '', lib, db: '', cr: '' })
+
+export const SaisiePieceModal: React.FC<Props> = ({
+  company,
+  fy,
+  accounts,
+  journals,
+  entries,
+  thirdParties,
+  gedDocs,
+  initJournal,
+  initMonth,
+  onClose,
+  onOpenEntry,
+  onSaved,
+  onFilterJournal,
+}) => {
+  const activeJournals = useMemo(
+    () => journals.filter((j) => j.code !== 'AN'),
+    [journals]
+  )
+  const defaultMonth = useMemo(() => {
+    if (initMonth) return initMonth
+    const today = new Date().toISOString().slice(0, 7)
+    if (today >= fy.start_date.slice(0, 7) && today <= fy.end_date.slice(0, 7)) return today
+    return fy.end_date.slice(0, 7)
+  }, [initMonth, fy.start_date, fy.end_date])
+
+  const [j, setJ] = useState<string>(() => {
+    if (initJournal && activeJournals.some((x) => x.code === initJournal)) return initJournal
+    return activeJournals.find((x) => x.code === 'AC')?.code || activeJournals[0]?.code || 'AC'
+  })
+  const [jIn, setJIn] = useState(j)
+  const [ym, setYm] = useState(defaultMonth)
+  const [taux, setTaux] = useState<number>(20)
+  const [lines, setLines] = useState<PLigne[]>([])
+  const [cur, setCur] = useState<Cur>(() => blank('15'))
+  const [pieceRef, setPieceRef] = useState('')
+  const [attachedDocs, setAttachedDocs] = useState<any[]>([])
+  const [field, setField] = useState<Champ>('jour')
+  const [sug, setSug] = useState<{ list: Array<{ k: string; l: string; kind: string }>; i: number }>({
+    list: [],
+    i: 0,
+  })
+  const [msg, setMsg] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null)
+  const [localTiers, setLocalTiers] = useState<ThirdPartyLite[]>([])
+  const [newT, setNewT] = useState<{ code: string; nom: string; type: 'FOURNISSEUR' | 'CLIENT' } | null>(null)
+  const [jPick, setJPick] = useState(false)
+  const [docPick, setDocPick] = useState(false)
+  const [quitConfirm, setQuitConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [previewDoc, setPreviewDoc] = useState<any | null>(null)
+
+  const refs = {
+    jour: useRef<HTMLInputElement>(null),
+    compte: useRef<HTMLInputElement>(null),
+    lib: useRef<HTMLInputElement>(null),
+    db: useRef<HTMLInputElement>(null),
+    cr: useRef<HTMLInputElement>(null),
+  }
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const ntRef = useRef<HTMLInputElement>(null)
+
+  const allTiers = useMemo(() => [...thirdParties, ...localTiers], [thirdParties, localTiers])
+  const tiersMap = useMemo(
+    () => new Map(allTiers.map((t) => [t.code_aux.toUpperCase(), t])),
+    [allTiers]
+  )
+  const planMap = useMemo(
+    () => new Map(accounts.map((a) => [a.number, a.label])),
+    [accounts]
+  )
+
+  const jr = activeJournals.find((x) => x.code === j) || { code: j, label: j, journal_type: 'OD' }
+  const isAchat = jr.code === 'AC' || jr.journal_type === 'ACHAT'
+  const isVente = jr.code === 'VE' || jr.code === 'VT' || jr.journal_type === 'VENTE'
+
+  const monthEntries = useMemo(
+    () =>
+      entries
+        .filter((e) => e.journal_code === j && e.ecriture_date.slice(0, 7) === ym)
+        .sort((a, b) => a.ecriture_date.localeCompare(b.ecriture_date) || a.id - b.id),
+    [entries, j, ym]
+  )
+
+  const docsByEntryId = useMemo(() => {
+    const m = new Map<number, any>()
+    for (const d of gedDocs) {
+      if (d.linked_entry_id) m.set(d.linked_entry_id, d)
+    }
+    return m
+  }, [gedDocs])
+
+  const gedTodo = useMemo(
+    () =>
+      gedDocs.filter(
+        (d) =>
+          !d.linked_entry_id &&
+          d.status !== 'ARCHIVEE' &&
+          d.status !== 'COMPTABILISE' &&
+          d.status !== 'RATTACHEE' &&
+          !attachedDocs.some((x) => x.id === d.id)
+      ),
+    [gedDocs, attachedDocs]
+  )
+
+  const pieceAuto = useMemo(() => {
+    const sameJ = entries.filter((e) => e.journal_code === j)
+    const seq = sameJ.length + 1
+    return `${j}-${ym.slice(0, 4)}-${String(seq).padStart(4, '0')}`
+  }, [entries, j, ym])
+  const effectivePiece = pieceRef.trim() || pieceAuto
+
+  const totCur = useMemo(
+    () => ({
+      db: round2(lines.reduce((s, l) => s + l.debit, 0)),
+      cr: round2(lines.reduce((s, l) => s + l.credit, 0)),
+    }),
+    [lines]
+  )
+  const solde = round2(totCur.db - totCur.cr)
+
+  const totMonth = useMemo(
+    () =>
+      monthEntries.reduce(
+        (acc, e) => {
+          for (const l of e.lines) {
+            acc.db = round2(acc.db + (l.debit || 0))
+            acc.cr = round2(acc.cr + (l.credit || 0))
+          }
+          return acc
+        },
+        { db: 0, cr: 0 }
+      ),
+    [monthEntries]
+  )
+
+  const years = useMemo(() => {
+    const set = new Set<string>([fy.start_date.slice(0, 4), fy.end_date.slice(0, 4)])
+    return Array.from(set).sort()
+  }, [fy.start_date, fy.end_date])
+
+  const focus = (f: Champ) => {
+    setField(f)
+    setTimeout(() => {
+      const el = refs[f].current
+      if (el) {
+        el.focus()
+        el.select()
+      }
+    }, 0)
+  }
+
+  useEffect(() => {
+    focus(lines.length ? 'compte' : 'jour')
+  }, [j, ym])
+
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight
+  }, [monthEntries.length, lines.length, j, ym])
+
+  useEffect(() => {
+    if (newT) setTimeout(() => ntRef.current?.focus(), 0)
+  }, [Boolean(newT)])
+
+  const resolveCompte = (txt: string) => {
+    const t = String(txt || '').trim().toUpperCase()
+    if (!t) return null
+    const ti = tiersMap.get(t)
+    if (ti) {
+      return {
+        kind: 'compte' as const,
+        account_num: ti.party_type === 'CLIENT' ? '411000' : '401000',
+        comp_aux_num: ti.code_aux,
+        comp_aux_lib: ti.name,
+        label: ti.name,
+        tiers: ti,
+      }
+    }
+    if (/^\d+$/.test(t)) {
+      if (t.length < 3) return { kind: 'erreur' as const, err: 'Numéro de compte trop court (minimum 3 chiffres).' }
+      const c = padAccount(t)
+      if (c.startsWith('79')) {
+        return { kind: 'erreur' as const, err: 'Compte 79x supprimé en PCG 2025 (ANC 2022-06).' }
+      }
+      return {
+        kind: 'compte' as const,
+        account_num: c,
+        label: planMap.get(c) || null,
+        nouveau: !planMap.has(c),
+      }
+    }
+    if (!/^[A-Z0-9][A-Z0-9._-]{1,16}$/.test(t)) {
+      return { kind: 'erreur' as const, err: 'Code tiers invalide (lettres/chiffres, 17 car. max).' }
+    }
+    return { kind: 'inconnu' as const, unknownTiers: t }
+  }
+
+  const buildSuggestions = (q: string) => {
+    const raw = String(q || '').trim()
+    const n = norm(raw)
+    if (!n) return []
+    const out: Array<{ k: string; l: string; kind: string }> = []
+    for (const t of allTiers) {
+      if (norm(t.code_aux).startsWith(n) || (n.length >= 2 && norm(t.name).includes(n))) {
+        out.push({ k: t.code_aux, l: t.name, kind: t.party_type === 'CLIENT' ? 'Client' : 'Fournisseur' })
+      }
+    }
+    for (const a of accounts) {
+      if (a.number.startsWith('79')) continue
+      if (a.number.startsWith(raw) || (n.length >= 3 && !/^\d+$/.test(raw) && norm(a.label).includes(n))) {
+        out.push({ k: a.number, l: a.label, kind: 'Compte' })
+      }
+    }
+    return out.slice(0, 8)
+  }
+
+  const findHabitualAccount = (auxCode: string) => {
+    for (const e of entries) {
+      if (e.lines.some((l) => (l.comp_aux_num || '').toUpperCase() === auxCode.toUpperCase())) {
+        const hit = e.lines.find((l) => /^[267]/.test(l.account_num))
+        if (hit) return hit.account_num
+      }
+    }
+    return ''
+  }
+
+  const nextBlank = (ls: PLigne[]): Cur => {
+    const db = round2(ls.reduce((s, l) => s + l.debit, 0))
+    const cr = round2(ls.reduce((s, l) => s + l.credit, 0))
+    const s = round2(db - cr)
+    const b = blank(ls[0]?.jour || cur.jour, ls[ls.length - 1]?.line_label || '')
+    if (s > 0) b.cr = fmtInput(s)
+    if (s < 0) b.db = fmtInput(-s)
+    const tl = ls.find((l) => l.comp_aux_num)
+    if (tl && ls.length === 1) {
+      b.compte = findHabitualAccount(tl.comp_aux_num!)
+    }
+    return b
+  }
+
+  const resetPiece = (jour: string) => {
+    setLines([])
+    setAttachedDocs([])
+    setPieceRef('')
+    setCur(blank(jour))
+    setMsg((m) => (m && m.kind === 'ok' ? m : null))
+    focus('jour')
+  }
+
+  const savePiece = async (ls: PLigne[]) => {
+    const dt = `${ym}-${pad2(ls[0].jour)}`
+    const mainLib = ls.find((l) => l.comp_aux_num)?.line_label || ls[0].line_label || 'Écriture comptable'
+    setLines(ls)
+    setBusy(true)
+    try {
+      // Auto-create any unknown PCG account cleanly
+      const missingAccounts = Array.from(new Set(ls.map((l) => l.account_num).filter((c) => !planMap.has(c))))
+      for (const accNum of missingAccounts) {
+        await api.createAccount(company.id, {
+          number: accNum,
+          label: `Compte ${accNum}`,
+          category: accNum.startsWith('6') ? 'CHARGE' : accNum.startsWith('7') ? 'PRODUIT' : 'TIERS',
+        })
+      }
+
+      const created = await api.createEntry(company.id, {
+        fiscal_year_id: fy.id,
+        journal_code: j,
+        ecriture_date: dt,
+        piece_ref: effectivePiece,
+        piece_date: dt,
+        label: mainLib,
+        validate_immediately: false,
+        source: 'MODE_PIECE',
+        lines: ls.map((l) => ({
+          account_num: l.account_num,
+          comp_aux_num: l.comp_aux_num || '',
+          comp_aux_lib: l.comp_aux_lib || '',
+          line_label: l.line_label || mainLib,
+          debit: l.debit,
+          credit: l.credit,
+          tva_rate: l.tva_rate,
+        })),
+      })
+
+      for (const d of attachedDocs) {
+        await api.attachGedDoc(company.id, d.id, created.id)
+      }
+
+      await onSaved()
+      const totalAmt = round2(ls.reduce((s, l) => s + l.debit, 0))
+      setMsg({
+        kind: 'ok',
+        text: `Pièce ${created.ecriture_num} enregistrée en brouillard (${fmtEur(totalAmt)})${
+          attachedDocs.length ? ` • ${attachedDocs.length} pièce(s) GED rattachée(s)` : ''
+        } ✓`,
+      })
+      setLines([])
+      setAttachedDocs([])
+      setPieceRef('')
+      setCur(blank(ls[0].jour))
+      focus('jour')
+    } catch (err: any) {
+      setCur(blank(ls[0].jour))
+      setMsg({ kind: 'err', text: err.message || 'Erreur lors de l’enregistrement de la pièce.' })
+      focus('compte')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Ventilation TVA automatique en mode pièce (comme MZC Expert)
+  const ventilerTva = (base: Omit<PLigne, 'debit' | 'credit'>, montant: number, reste: number, vente: boolean): PLigne[] => {
+    const cTva = vente ? '445710' : base.account_num.startsWith('2') ? '445620' : '445660'
+    const side = (v: number) => (vente ? { debit: 0, credit: v } : { debit: v, credit: 0 })
+    if (!taux || reste <= 0) return [{ ...base, ...side(montant) }]
+    if (Math.abs(montant - reste) <= 0.02) {
+      const ht = round2(reste / (1 + taux / 100))
+      const tva = round2(reste - ht)
+      return [
+        { ...base, ...side(ht), tva_rate: taux },
+        { jour: base.jour, account_num: cTva, line_label: `TVA ${taux}% — ${base.line_label}`, ...side(tva), tva_rate: taux },
+      ]
+    }
+    if (montant < reste && Math.abs(round2(montant * (1 + taux / 100)) - reste) <= 0.05) {
+      const tva = round2(reste - montant)
+      return [
+        { ...base, ...side(montant), tva_rate: taux },
+        { jour: base.jour, account_num: cTva, line_label: `TVA ${taux}% — ${base.line_label}`, ...side(tva), tva_rate: taux },
+      ]
+    }
+    return [{ ...base, ...side(montant) }]
+  }
+
+  const commit = () => {
+    if (busy) return
+    const r = resolveCompte(cur.compte)
+    if (!r || r.kind !== 'compte') {
+      setMsg({ kind: 'err', text: r?.kind === 'erreur' ? r.err : 'Compte ou code tiers manquant.' })
+      focus('compte')
+      return
+    }
+    const db = parseAmt(cur.db)
+    const cr = parseAmt(cur.cr)
+    if (db > 0 && cr > 0) {
+      setMsg({ kind: 'err', text: 'Saisissez un débit ou un crédit, pas les deux.' })
+      focus('db')
+      return
+    }
+    if (!db && !cr) {
+      setMsg({ kind: 'err', text: 'Montant manquant.' })
+      focus('db')
+      return
+    }
+    if (db < 0 || cr < 0) {
+      setMsg({ kind: 'err', text: 'Montant négatif : saisissez-le dans l’autre colonne.' })
+      focus('db')
+      return
+    }
+    const jour = lines[0]?.jour || cur.jour || '01'
+    const base = {
+      jour,
+      account_num: r.account_num,
+      comp_aux_num: r.comp_aux_num,
+      comp_aux_lib: r.comp_aux_lib,
+      line_label: cur.lib.trim() || r.label || r.account_num,
+    }
+    const achatLine = isAchat && db > 0 && /^[26]/.test(r.account_num)
+    const venteLine = isVente && cr > 0 && /^7/.test(r.account_num)
+    const added =
+      taux > 0 && (achatLine || venteLine)
+        ? ventilerTva(base, db || cr, achatLine ? -solde : solde, venteLine)
+        : [{ ...base, debit: db, credit: cr }]
+
+    const nextLines = [...lines, ...added]
+    const nDb = round2(nextLines.reduce((s, l) => s + l.debit, 0))
+    const nCr = round2(nextLines.reduce((s, l) => s + l.credit, 0))
+    setMsg(null)
+    if (nextLines.length >= 2 && Math.abs(nDb - nCr) <= 0.005) {
+      void savePiece(nextLines)
+      return
+    }
+    setLines(nextLines)
+    setCur(nextBlank(nextLines))
+    focus('compte')
+  }
+
+  const nextField = (f: Champ) => {
+    if (f === 'jour') {
+      const n = parseInt(cur.jour, 10)
+      const maxD = daysInMonth(ym)
+      if (!/^\d{1,2}$/.test(cur.jour) || n < 1 || n > maxD) {
+        setMsg({ kind: 'err', text: `Jour invalide : de 1 à ${maxD}.` })
+        focus('jour')
+        return
+      }
+      setCur({ ...cur, jour: pad2(n) })
+      setMsg(null)
+      focus('compte')
+      return
+    }
+    if (f === 'compte') {
+      const r = resolveCompte(cur.compte)
+      if (!r) {
+        setMsg({ kind: 'err', text: 'Saisissez un numéro de compte (ex. 6064) ou un code tiers.' })
+        focus('compte')
+        return
+      }
+      if (r.kind === 'erreur') {
+        setMsg({ kind: 'err', text: r.err })
+        focus('compte')
+        return
+      }
+      if (r.kind === 'inconnu') {
+        setNewT({ code: r.unknownTiers, nom: '', type: isVente ? 'CLIENT' : 'FOURNISSEUR' })
+        return
+      }
+      const nextCur = { ...cur, compte: r.comp_aux_num || r.account_num }
+      if (!nextCur.lib && r.tiers) nextCur.lib = r.tiers.name
+      setCur(nextCur)
+      setMsg(
+        r.nouveau
+          ? { kind: 'warn', text: `Le compte ${r.account_num} sera créé automatiquement dans le plan du dossier.` }
+          : null
+      )
+      focus('lib')
+      return
+    }
+    if (f === 'lib') {
+      if (!cur.lib.trim()) {
+        setMsg({ kind: 'err', text: 'Le libellé est obligatoire.' })
+        focus('lib')
+        return
+      }
+      focus(cur.cr && !cur.db ? 'cr' : 'db')
+      return
+    }
+    if (f === 'db') {
+      if (parseAmt(cur.db)) commit()
+      else focus('cr')
+      return
+    }
+    commit()
+  }
+
+  const prevField = (f: Champ) => {
+    const i = CHAMPS.indexOf(f)
+    if (i > (lines.length ? 1 : 0)) focus(CHAMPS[i - 1])
+  }
+
+  const isEmptyCur = () => !cur.compte.trim() && (lines.length > 0 || (!parseAmt(cur.db) && !parseAmt(cur.cr)))
+
+  const pickSuggestion = (k: string) => {
+    setSug({ list: [], i: 0 })
+    const r = resolveCompte(k)
+    setCur((c) => ({
+      ...c,
+      compte: k,
+      lib: c.lib || (r?.kind === 'compte' && r.tiers ? r.tiers.name : ''),
+    }))
+    setMsg(null)
+    focus('lib')
+  }
+
+  const onKey = (f: Champ) => (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (sug.list.length > 0 && f === 'compte') {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        setSug({ ...sug, i: (sug.i + 1) % sug.list.length })
+        return
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        setSug({ ...sug, i: (sug.i - 1 + sug.list.length) % sug.list.length })
+        return
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault()
+        pickSuggestion(sug.list[sug.i].k)
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        setSug({ list: [], i: 0 })
+        return
+      }
+    }
+    if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+      e.preventDefault()
+      nextField(f)
+      return
+    }
+    if (e.key === 'Tab' && e.shiftKey) {
+      e.preventDefault()
+      prevField(f)
+      return
+    }
+    if (e.key === 'ArrowUp' && f === 'compte' && isEmptyCur() && lines.length > 0) {
+      e.preventDefault()
+      const last = lines[lines.length - 1]
+      setLines(lines.slice(0, -1))
+      setCur({
+        jour: last.jour,
+        compte: last.comp_aux_num || last.account_num,
+        lib: last.line_label,
+        db: last.debit ? fmtInput(last.debit) : '',
+        cr: last.credit ? fmtInput(last.credit) : '',
+      })
+      focus('compte')
+      return
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      if (!isEmptyCur()) {
+        setCur(lines.length ? nextBlank(lines) : blank(cur.jour))
+        setMsg(null)
+        focus(lines.length ? 'compte' : 'jour')
+      } else if (lines.length) {
+        setQuitConfirm(true)
+      } else {
+        onClose()
+      }
+    }
+    if (e.key === 'F4' && f === 'compte') {
+      e.preventDefault()
+      setSug({ list: buildSuggestions(cur.compte || (isVente ? '7' : '6')), i: 0 })
+    }
+  }
+
+  const handleCreateInlineTiers = async () => {
+    if (!newT || !newT.nom.trim()) return
+    try {
+      const created = await api.createThirdParty(company.id, {
+        party_type: newT.type,
+        code_aux: newT.code,
+        name: newT.nom.trim(),
+      })
+      setLocalTiers((prev) => [...prev, { id: created.id, code_aux: newT.code, name: newT.nom.trim(), party_type: newT.type }])
+      setCur({ ...cur, compte: newT.code, lib: cur.lib || newT.nom.trim() })
+      setNewT(null)
+      setMsg({ kind: 'ok', text: `${newT.type === 'CLIENT' ? 'Client' : 'Fournisseur'} ${newT.code} créé ✓` })
+      focus('lib')
+    } catch (err: any) {
+      setMsg({ kind: 'err', text: err.message })
+    }
+  }
+
+  const changeJournal = (code: string) => {
+    const c = code.trim().toUpperCase()
+    if (!activeJournals.some((x) => x.code === c)) {
+      setMsg({ kind: 'err', text: `Journal ${c || '?'} inconnu. Disponibles : ${activeJournals.map((x) => x.code).join(', ')}` })
+      setJIn(j)
+      return
+    }
+    if (lines.length > 0) {
+      setMsg({ kind: 'err', text: 'Terminez ou abandonnez la pièce en cours avant de changer de journal.' })
+      setJIn(j)
+      return
+    }
+    setJ(c)
+    setJIn(c)
+    setJPick(false)
+    setMsg(null)
+  }
+
+  const changeMonth = (nextYm: string) => {
+    if (lines.length > 0) {
+      setMsg({ kind: 'err', text: 'Terminez ou abandonnez la pièce en cours avant de changer de mois.' })
+      return
+    }
+    setYm(nextYm)
+    setCur(blank('01'))
+    setMsg(null)
+  }
+
+  const pickGedDoc = (d: any) => {
+    setAttachedDocs((prev) => (prev.some((x) => x.id === d.id) ? prev : [...prev, d]))
+    setDocPick(false)
+    const o = d.ocr_data || {}
+    if (!lines.length) {
+      if (o.invoice_number && !pieceRef) setPieceRef(String(o.invoice_number).slice(0, 20))
+      if (o.issue_date && String(o.issue_date).slice(0, 7) === ym) {
+        setCur((c) => ({ ...c, jour: String(o.issue_date).slice(8, 10) }))
+      }
+      if (o.supplier_name) setCur((c) => ({ ...c, lib: c.lib || o.supplier_name }))
+    }
+    setMsg({
+      kind: 'ok',
+      text: `Pièce jointe : ${d.filename}${o.amount_ttc ? ` (TTC lu : ${fmtEur(o.amount_ttc)})` : ''}`,
+    })
+  }
+
+  const handleUploadDoc = async (file?: File) => {
+    if (!file) return
+    try {
+      const cat = isVente ? 'VENTES' : j === 'BQ' ? 'BANQUE' : 'ACHATS'
+      const uploaded = await api.uploadGed(company.id, fy.id, 'ANNUEL', cat, file)
+      pickGedDoc(uploaded)
+      await onSaved()
+    } catch (err: any) {
+      setMsg({ kind: 'err', text: err.message })
+    }
+  }
+
+  const res = resolveCompte(cur.compte)
+  const curLib =
+    res?.kind === 'compte'
+      ? res.comp_aux_num
+        ? `${res.comp_aux_num} — ${res.label} (collectif ${res.account_num})`
+        : `${res.account_num} — ${res.label || 'nouveau compte'}`
+      : ''
+
+  const aideText = msg
+    ? msg.text
+    : busy
+      ? 'Enregistrement de la pièce…'
+      : field === 'compte' && curLib
+        ? curLib
+        : field === 'compte'
+          ? 'Compte (ex. 6064) ou code tiers — F4 : liste · ↑ : reprendre la ligne précédente'
+          : field === 'db' || field === 'cr'
+            ? lines.length
+              ? `Solde proposé : validez avec Entrée${
+                  taux > 0 && (isAchat || isVente)
+                    ? ` — ventilation auto HT + TVA ${taux}% sur ligne de charge/produit`
+                    : ''
+                }`
+              : 'Montant de la ligne (Entrée pour valider)'
+            : 'Entrée : champ suivant · Maj+Tab : précédent · Échap : effacer la ligne'
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-3"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && lines.length === 0) onClose()
+      }}
+    >
+      <div className="w-full max-w-[1220px] h-[88vh] bg-white dark:bg-forest-900 rounded-2xl border border-[#dce6d2] dark:border-forest-700 shadow-2xl flex flex-col overflow-hidden">
+        {/* Window Title Bar */}
+        <div className="px-4 py-2.5 bg-[#14291a] text-white flex items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-6 h-6 rounded-lg bg-pistache-500 text-[#14291a] font-black flex items-center justify-center text-xs shrink-0">
+              ZL
+            </span>
+            <span className="font-bold truncate">
+              Saisie en mode pièce — {company.name} — Exercice {fy.label} ({fy.start_date} → {fy.end_date})
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => (lines.length ? setQuitConfirm(true) : onClose())}
+            className="p-1 rounded-lg hover:bg-white/10 text-pistache-200 cursor-pointer"
+            aria-label="Fermer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Journal / Month / TVA Header Bar */}
+        <div className="px-4 py-2.5 bg-[#f5f8f1] dark:bg-forest-950 border-b border-[#dce6d2] dark:border-forest-800 flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-bold text-[#5c7361]">Journal</span>
+          <input
+            value={jIn}
+            maxLength={6}
+            onChange={(e) => setJIn(e.target.value.toUpperCase())}
+            onBlur={() => {
+              if (jIn !== j) changeJournal(jIn)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                changeJournal(jIn)
+                focus('jour')
+              }
+            }}
+            className="w-16 num font-extrabold uppercase px-2 py-1 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 text-center"
+          />
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setJPick((v) => !v)}
+              className="px-2 py-1 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 font-bold cursor-pointer hover:bg-pistache-50"
+              title="Choisir un journal"
+            >
+              …
+            </button>
+            {jPick && (
+              <div className="absolute left-0 top-full mt-1 z-30 w-56 bg-white dark:bg-forest-900 rounded-xl border border-[#dce6d2] dark:border-forest-700 shadow-xl py-1">
+                {activeJournals.map((x) => (
+                  <button
+                    key={x.code}
+                    type="button"
+                    onClick={() => changeJournal(x.code)}
+                    className="w-full px-3 py-1.5 text-left hover:bg-pistache-50 dark:hover:bg-forest-800 flex items-center gap-2 cursor-pointer"
+                  >
+                    <strong className="num w-9 text-pistache-800 dark:text-pistache-300">{x.code}</strong>
+                    <span className="truncate">{x.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          {onFilterJournal && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose()
+                onFilterJournal(j)
+              }}
+              title="Filtrer le registre sur ce journal"
+              className="p-1.5 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 hover:bg-pistache-50 cursor-pointer"
+            >
+              <List className="w-3.5 h-3.5 text-[#5c7361]" />
+            </button>
+          )}
+
+          <div className="flex-1 min-w-[160px] px-2.5 py-1 rounded-lg bg-white dark:bg-forest-900 border border-[#e6ece0] dark:border-forest-800 font-bold text-[#14291a] dark:text-pistache-200 truncate">
+            {jr.code} — {jr.label.toUpperCase()}
+          </div>
+
+          <span className="font-bold text-[#5c7361]">Mois</span>
+          <select
+            value={parseInt(ym.slice(5, 7), 10)}
+            onChange={(e) => changeMonth(`${ym.slice(0, 4)}-${pad2(e.target.value)}`)}
+            className="num font-bold px-2 py-1 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900"
+          >
+            {Array.from({ length: 12 }, (_, i) => (
+              <option key={i} value={i + 1}>
+                {pad2(i + 1)}
+              </option>
+            ))}
+          </select>
+          <select
+            value={ym.slice(0, 4)}
+            onChange={(e) => changeMonth(`${e.target.value}-${ym.slice(5, 7)}`)}
+            className="num font-bold px-2 py-1 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900"
+          >
+            {years.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => focus(lines.length ? 'compte' : 'jour')}
+            className="p-1.5 rounded-lg bg-pistache-600 hover:bg-pistache-700 text-white cursor-pointer"
+            title="Aller à la ligne de saisie"
+          >
+            <Check className="w-3.5 h-3.5" />
+          </button>
+
+          {(isAchat || isVente) && (
+            <label className="inline-flex items-center gap-1.5 pl-2 border-l border-[#dce6d2] dark:border-forest-700 font-semibold text-[#445949] dark:text-slate-300">
+              TVA auto
+              <select
+                value={taux}
+                onChange={(e) => setTaux(parseFloat(e.target.value))}
+                className="num font-bold px-2 py-1 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900"
+              >
+                <option value={20}>20 %</option>
+                <option value={10}>10 %</option>
+                <option value={5.5}>5,5 %</option>
+                <option value={2.1}>2,1 %</option>
+                <option value={0}>Aucune</option>
+              </select>
+            </label>
+          )}
+        </div>
+
+        {/* High-Density Accounting Grid */}
+        <div ref={bodyRef} className="flex-1 overflow-y-auto bg-white dark:bg-forest-900">
+          <table className="w-full text-xs border-collapse">
+            <thead className="sticky top-0 z-10 bg-[#eef3e8] dark:bg-forest-800 text-[10px] uppercase tracking-wider text-[#5c7361] border-b border-[#dce6d2] dark:border-forest-700">
+              <tr>
+                <th className="w-8 px-1.5 py-2 text-center" />
+                <th className="w-14 px-2 py-2 text-left">Jour</th>
+                <th className="w-32 px-2 py-2 text-left">Compte / Tiers</th>
+                <th className="px-2 py-2 text-left">Libellé</th>
+                <th className="w-32 px-2 py-2 text-right">Débit</th>
+                <th className="w-32 px-2 py-2 text-right">Crédit</th>
+                <th className="w-32 px-2 py-2 text-left">Pièce</th>
+                <th className="w-10 px-1.5 py-2 text-center" title="Pièce justificative GED">
+                  G.
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
+              {/* Existing entries of selected (journal, month) */}
+              {monthEntries.map((e) => {
+                const pj = docsByEntryId.get(e.id)
+                return e.lines.map((l, idx) => (
+                  <tr
+                    key={`${e.id}-${l.id}`}
+                    onDoubleClick={() => onOpenEntry(e)}
+                    title="Double-clic pour ouvrir l'écriture"
+                    className={`cursor-pointer hover:bg-[#f7faf3] dark:hover:bg-forest-800/50 ${
+                      idx === 0 ? 'border-t-2 border-t-[#dce6d2] dark:border-t-forest-700' : ''
+                    } ${e.status === 'VALIDE' ? 'text-[#5c7361]' : 'text-[#14291a] dark:text-slate-100'}`}
+                  >
+                    <td className="px-1.5 py-1.5 text-center">
+                      {idx === 0 && e.status === 'VALIDE' && <Lock className="w-3 h-3 text-pistache-600 mx-auto" />}
+                    </td>
+                    <td className="px-2 py-1.5 num">{e.ecriture_date.slice(8, 10)}</td>
+                    <td className="px-2 py-1.5 num font-bold text-pistache-800 dark:text-pistache-300">
+                      {l.comp_aux_num || l.account_num}
+                    </td>
+                    <td className="px-2 py-1.5 truncate max-w-[360px]">{l.line_label || e.label}</td>
+                    <td className="px-2 py-1.5 text-right num font-medium">
+                      {l.debit ? fmtEur(l.debit) : ''}
+                    </td>
+                    <td className="px-2 py-1.5 text-right num font-medium">
+                      {l.credit ? fmtEur(l.credit) : ''}
+                    </td>
+                    <td className="px-2 py-1.5 num text-[11px] text-[#5c7361]">{idx === 0 ? e.piece_ref : ''}</td>
+                    <td className="px-1.5 py-1.5 text-center">
+                      {idx === 0 && pj && (
+                        <button
+                          type="button"
+                          onClick={(ev) => {
+                            ev.stopPropagation()
+                            setPreviewDoc(pj)
+                          }}
+                          title={`Aperçu : ${pj.filename}`}
+                          className="p-1 rounded hover:bg-pistache-100 text-pistache-700 cursor-pointer"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              })}
+
+              {/* Committed lines of current unbalanced piece */}
+              {lines.map((l, idx) => (
+                <tr
+                  key={`cur-${idx}`}
+                  className={`bg-pistache-50/70 dark:bg-pistache-500/10 ${
+                    idx === 0 ? 'border-t-2 border-t-pistache-500' : ''
+                  }`}
+                >
+                  <td className="px-1.5 py-1.5 text-center">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        const next = lines.filter((_, k) => k !== idx)
+                        setLines(next)
+                        setCur(next.length ? nextBlank(next) : blank(l.jour))
+                        focus(next.length ? 'compte' : 'jour')
+                      }}
+                      title="Supprimer cette ligne"
+                      className="p-0.5 rounded hover:bg-red-100 text-red-600 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </td>
+                  <td className="px-2 py-1.5 num font-semibold">{l.jour}</td>
+                  <td className="px-2 py-1.5 num font-bold text-[#14291a] dark:text-pistache-300">
+                    {l.comp_aux_num || l.account_num}
+                  </td>
+                  <td className="px-2 py-1.5">{l.line_label}</td>
+                  <td className="px-2 py-1.5 text-right num font-bold">{l.debit ? fmtEur(l.debit) : ''}</td>
+                  <td className="px-2 py-1.5 text-right num font-bold">{l.credit ? fmtEur(l.credit) : ''}</td>
+                  <td className="px-2 py-1.5 num text-[11px]">{idx === 0 ? effectivePiece : ''}</td>
+                  <td className="px-1.5 py-1.5 text-center">
+                    {idx === 0 && attachedDocs.length > 0 && <FolderOpen className="w-3.5 h-3.5 text-pistache-700 mx-auto" />}
+                  </td>
+                </tr>
+              ))}
+
+              {/* Active Keyboard Input Row */}
+              <tr
+                className={`bg-[#fafdf6] dark:bg-forest-800/70 ${
+                  lines.length === 0 ? 'border-t-2 border-t-pistache-500' : ''
+                }`}
+              >
+                <td className="px-1.5 py-1.5 text-center">
+                  <Sparkles className="w-3.5 h-3.5 text-pistache-600 mx-auto" />
+                </td>
+                <td className="p-1">
+                  {lines.length > 0 ? (
+                    <span className="num px-2 font-semibold text-[#5c7361]">{lines[0].jour}</span>
+                  ) : (
+                    <input
+                      ref={refs.jour}
+                      value={cur.jour}
+                      inputMode="numeric"
+                      maxLength={2}
+                      onFocus={(e) => {
+                        setField('jour')
+                        e.target.select()
+                      }}
+                      onKeyDown={onKey('jour')}
+                      onChange={(e) => setCur({ ...cur, jour: e.target.value.replace(/\D/g, '').slice(0, 2) })}
+                      className="w-full num px-2 py-1 rounded-md border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-950 font-bold focus:ring-2 focus:ring-pistache-500 outline-none"
+                    />
+                  )}
+                </td>
+                <td className="p-1 relative">
+                  <input
+                    ref={refs.compte}
+                    value={cur.compte}
+                    placeholder="6064 / F-..."
+                    onFocus={(e) => {
+                      setField('compte')
+                      e.target.select()
+                    }}
+                    onBlur={() => setTimeout(() => setSug({ list: [], i: 0 }), 160)}
+                    onKeyDown={onKey('compte')}
+                    onChange={(e) => {
+                      const v = e.target.value
+                      setCur({ ...cur, compte: v })
+                      setSug({ list: v.trim().length >= 1 ? buildSuggestions(v) : [], i: 0 })
+                    }}
+                    className="w-full num px-2 py-1 rounded-md border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-950 font-bold focus:ring-2 focus:ring-pistache-500 outline-none"
+                  />
+                  {sug.list.length > 0 && field === 'compte' && (
+                    <div className="absolute left-1 top-full mt-1 z-30 w-80 bg-white dark:bg-forest-900 rounded-xl border border-[#dce6d2] dark:border-forest-700 shadow-2xl overflow-hidden">
+                      {sug.list.map((s, idx) => (
+                        <button
+                          key={s.k}
+                          type="button"
+                          onMouseDown={(ev) => {
+                            ev.preventDefault()
+                            pickSuggestion(s.k)
+                          }}
+                          className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 text-xs cursor-pointer ${
+                            idx === sug.i
+                              ? 'bg-pistache-100 dark:bg-pistache-500/20 text-[#14291a] dark:text-white font-bold'
+                              : 'hover:bg-[#f5f8f1] dark:hover:bg-forest-800'
+                          }`}
+                        >
+                          <span className="truncate">
+                            <strong className="num mr-2 text-pistache-800 dark:text-pistache-300">{s.k}</strong>
+                            {s.l}
+                          </span>
+                          <span className="text-[10px] text-[#7a8f7e] shrink-0">{s.kind}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </td>
+                <td className="p-1">
+                  <input
+                    ref={refs.lib}
+                    value={cur.lib}
+                    placeholder="Libellé de la ligne"
+                    onFocus={(e) => {
+                      setField('lib')
+                      e.target.select()
+                    }}
+                    onKeyDown={onKey('lib')}
+                    onChange={(e) => setCur({ ...cur, lib: e.target.value })}
+                    className="w-full px-2 py-1 rounded-md border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-950 focus:ring-2 focus:ring-pistache-500 outline-none"
+                  />
+                </td>
+                <td className="p-1">
+                  <input
+                    ref={refs.db}
+                    value={cur.db}
+                    inputMode="decimal"
+                    placeholder="0,00"
+                    onFocus={(e) => {
+                      setField('db')
+                      e.target.select()
+                    }}
+                    onKeyDown={onKey('db')}
+                    onChange={(e) => setCur({ ...cur, db: e.target.value })}
+                    className="w-full num text-right px-2 py-1 rounded-md border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-950 font-semibold focus:ring-2 focus:ring-pistache-500 outline-none"
+                  />
+                </td>
+                <td className="p-1">
+                  <input
+                    ref={refs.cr}
+                    value={cur.cr}
+                    inputMode="decimal"
+                    placeholder="0,00"
+                    onFocus={(e) => {
+                      setField('cr')
+                      e.target.select()
+                    }}
+                    onKeyDown={onKey('cr')}
+                    onChange={(e) => setCur({ ...cur, cr: e.target.value })}
+                    className="w-full num text-right px-2 py-1 rounded-md border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-950 font-semibold focus:ring-2 focus:ring-pistache-500 outline-none"
+                  />
+                </td>
+                <td className="p-1">
+                  <input
+                    value={lines.length ? effectivePiece : pieceRef}
+                    placeholder={pieceAuto}
+                    disabled={lines.length > 0}
+                    onChange={(e) => setPieceRef(e.target.value.slice(0, 24))}
+                    className="w-full num px-2 py-1 rounded-md border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-950 text-[11px] disabled:opacity-60"
+                  />
+                </td>
+                <td className="p-1 text-center relative">
+                  <button
+                    type="button"
+                    onClick={() => setDocPick((v) => !v)}
+                    title={
+                      attachedDocs.length
+                        ? attachedDocs.map((d) => d.filename).join(', ')
+                        : 'Joindre une pièce GED'
+                    }
+                    className={`p-1.5 rounded-lg cursor-pointer ${
+                      attachedDocs.length
+                        ? 'bg-pistache-100 text-pistache-800'
+                        : 'hover:bg-[#eef3e8] text-[#5c7361]'
+                    }`}
+                  >
+                    {attachedDocs.length ? <FolderOpen className="w-3.5 h-3.5" /> : <Paperclip className="w-3.5 h-3.5" />}
+                  </button>
+                  {docPick && (
+                    <div className="absolute right-1 bottom-full mb-1 z-30 w-72 max-h-64 overflow-y-auto bg-white dark:bg-forest-900 rounded-xl border border-[#dce6d2] dark:border-forest-700 shadow-2xl py-1 text-left">
+                      <label className="w-full px-3 py-2 flex items-center gap-2 hover:bg-pistache-50 cursor-pointer font-semibold text-pistache-800">
+                        <Upload className="w-3.5 h-3.5" />
+                        Déposer un fichier…
+                        <input
+                          type="file"
+                          accept="application/pdf,image/*,.txt,.xml"
+                          className="hidden"
+                          onChange={(ev) => {
+                            setDocPick(false)
+                            void handleUploadDoc(ev.target.files?.[0])
+                            ev.target.value = ''
+                          }}
+                        />
+                      </label>
+                      {gedTodo.map((d) => (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => pickGedDoc(d)}
+                          className="w-full px-3 py-1.5 hover:bg-[#f5f8f1] dark:hover:bg-forest-800 flex items-center gap-2 cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-[#5c7361] shrink-0" />
+                          <span className="truncate flex-1">{d.filename}</span>
+                          {d.ocr_data?.amount_ttc ? (
+                            <span className="num font-bold text-[10px]">{fmtEur(d.ocr_data.amount_ttc)}</span>
+                          ) : null}
+                        </button>
+                      ))}
+                      {gedTodo.length === 0 && (
+                        <div className="px-3 py-2 text-[11px] text-[#7a8f7e]">Aucune pièce GED à traiter.</div>
+                      )}
+                    </div>
+                  )}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        {/* Inline New Tiers Bar */}
+        {newT && (
+          <div className="px-4 py-2.5 bg-amber-50 dark:bg-amber-950/40 border-t border-amber-300 flex flex-wrap items-center gap-2 text-xs">
+            <strong className="text-amber-950 dark:text-amber-200">Tiers {newT.code} inconnu :</strong>
+            <input
+              ref={ntRef}
+              value={newT.nom}
+              onChange={(e) => setNewT({ ...newT, nom: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  void handleCreateInlineTiers()
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setNewT(null)
+                  focus('compte')
+                }
+              }}
+              placeholder="Nom ou raison sociale"
+              className="w-60 px-2.5 py-1 rounded-lg border border-amber-300 bg-white dark:bg-forest-900"
+            />
+            <div className="inline-flex rounded-lg border border-amber-300 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setNewT({ ...newT, type: 'FOURNISSEUR' })}
+                className={`px-2.5 py-1 font-bold cursor-pointer ${
+                  newT.type === 'FOURNISSEUR' ? 'bg-[#14291a] text-white' : 'bg-white text-[#5c7361]'
+                }`}
+              >
+                Fournisseur (401)
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewT({ ...newT, type: 'CLIENT' })}
+                className={`px-2.5 py-1 font-bold cursor-pointer ${
+                  newT.type === 'CLIENT' ? 'bg-[#14291a] text-white' : 'bg-white text-[#5c7361]'
+                }`}
+              >
+                Client (411)
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={!newT.nom.trim()}
+              onClick={() => void handleCreateInlineTiers()}
+              className="px-3 py-1 rounded-lg bg-pistache-600 text-white font-bold cursor-pointer disabled:opacity-40"
+            >
+              Créer
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNewT(null)
+                focus('compte')
+              }}
+              className="px-2.5 py-1 rounded-lg text-[#5c7361] hover:bg-black/5 cursor-pointer"
+            >
+              Annuler
+            </button>
+          </div>
+        )}
+
+        {/* Abandon unbalanced piece confirmation bar */}
+        {quitConfirm && (
+          <div className="px-4 py-2.5 bg-red-50 dark:bg-red-950/40 border-t border-red-300 flex flex-wrap items-center gap-3 text-xs">
+            <strong className="text-red-800 dark:text-red-200">
+              Abandonner la pièce {effectivePiece} non équilibrée (écart {fmtEur(Math.abs(solde))}) ?
+            </strong>
+            <button
+              type="button"
+              onClick={() => {
+                setQuitConfirm(false)
+                resetPiece(lines[0]?.jour || cur.jour)
+              }}
+              className="px-3 py-1 rounded-lg bg-red-600 text-white font-bold cursor-pointer"
+            >
+              Abandonner la pièce
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setQuitConfirm(false)
+                focus('compte')
+              }}
+              className="px-3 py-1 rounded-lg border border-[#dce6d2] bg-white font-semibold cursor-pointer"
+            >
+              Continuer la saisie
+            </button>
+          </div>
+        )}
+
+        {/* Footer Status & Totals Bar */}
+        <div className="px-4 py-2.5 bg-[#fafcf8] dark:bg-forest-950 border-t border-[#dce6d2] dark:border-forest-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div
+            className={`font-semibold truncate max-w-md ${
+              msg?.kind === 'err'
+                ? 'text-red-700 dark:text-red-300'
+                : msg?.kind === 'ok'
+                  ? 'text-pistache-800 dark:text-pistache-300'
+                  : msg?.kind === 'warn'
+                    ? 'text-amber-800 dark:text-amber-300'
+                    : 'text-[#5c7361]'
+            }`}
+          >
+            {aideText}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 num text-[11px]">
+            <span className="text-[#5c7361]">
+              Pièce : <strong>D {fmtEur(totCur.db)}</strong> / <strong>C {fmtEur(totCur.cr)}</strong>{' '}
+              <span className={Math.abs(solde) > 0.005 ? 'text-red-600 font-bold' : 'text-pistache-700 font-bold'}>
+                ({Math.abs(solde) > 0.005 ? `Écart ${fmtEur(Math.abs(solde))}` : 'Équilibrée'})
+              </span>
+            </span>
+            <span className="text-[#dce6d2]">|</span>
+            <span className="text-[#5c7361]">
+              Total {jr.code} {ym.slice(5, 7)}/{ym.slice(0, 4)} : <strong>{fmtEur(totMonth.db)}</strong>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {lines.length > 0 && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setQuitConfirm(true)}
+                className="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 font-semibold cursor-pointer"
+              >
+                Abandonner
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => (lines.length ? setQuitConfirm(true) : onClose())}
+              className="px-3 py-1.5 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 font-semibold cursor-pointer"
+            >
+              Fermer
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Inline GED Preview Overlay */}
+      {previewDoc && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-6"
+          onClick={() => setPreviewDoc(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl bg-white dark:bg-forest-900 rounded-2xl border border-[#dce6d2] overflow-hidden shadow-2xl"
+          >
+            <div className="px-4 py-3 border-b border-[#eef3e8] flex items-center justify-between text-xs font-bold">
+              <span>{previewDoc.filename}</span>
+              <button type="button" onClick={() => setPreviewDoc(null)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <iframe
+              src={api.getGedFileUrl(company.id, previewDoc.id)}
+              title={previewDoc.filename}
+              className="w-full h-[70vh] bg-[#fafbf8]"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

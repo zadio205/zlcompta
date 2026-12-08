@@ -1,0 +1,1327 @@
+"""
+Router unifié ZLCompta v3 — Tous les 6 packs du benchmark :
+1. Révision par Cycles, Feuilles Maîtresses N/N-1 (Flux Analysis) & Cadrage TVA
+2. Import FEC 18 colonnes, Import OD Paie (Silae/DSN), Lettrage Auto & Réimputation en Masse
+3. OCR Factures + Visionneuse PDF + GED (Dossier Permanent & Annuel)
+4. Emprunts & ICNE (168840) + Comptabilité Analytique Multi-Axes & Budgets
+5. CRM Tiers (API INSEE SIREN), Devis -> Facture Factur-X -> Avoir, Balance Âgée & Relances
+6. Notes de Frais / IK, Multi-Devises (476/477), Consolidation Groupe & Conformité LAB/KYC
+"""
+import json
+from datetime import date, datetime
+from pathlib import Path
+from typing import List, Optional
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+from ..database import get_db
+from ..models import (
+    AnalyticAllocation,
+    BudgetLine,
+    CommercialDoc,
+    Company,
+    ExpenseReport,
+    FxOperation,
+    GedDocument,
+    JournalEntry,
+    Loan,
+    SupplierOcrRule,
+    ThirdParty,
+)
+from ..services.crm_billing import (
+    compute_aged_balance,
+    convert_quote_to_invoice,
+    create_credit_note_from_invoice,
+    lookup_siren_insee,
+)
+from ..services.ged_ocr import book_ged_documents_batch, save_ged_document, upsert_supplier_ocr_rule
+from ..services.imports_mass import (
+    auto_lettrage_mass,
+    import_fec_file,
+    import_payroll_od,
+    mass_reclassify_account,
+)
+from ..services.loans_analytics import book_loan_icne, book_loan_installment, get_analytics_and_budget, get_loans_overview
+from ..services.nfe_fx_conso_lab import (
+    book_expense_report,
+    book_fx_conversion_entries,
+    compute_fx_revaluation,
+    compute_group_consolidation,
+    compute_ik_amount,
+    get_or_create_lab,
+)
+from ..services.pdf_engine import _eur, build_table_pdf
+from ..services.revision import (
+    compute_detailed_tva_cadrage,
+    generate_tva_od,
+    get_account_workpaper,
+    get_revision_dossier,
+    point_all_account_lines,
+    post_revision_od_for_account,
+    reclassify_single_line,
+    toggle_line_pointage,
+    update_account_revision_state,
+    update_revision_cycle,
+)
+
+router = APIRouter(prefix="/api", tags=["ZLCompta v3 — Suite Complète Cabinet & ERP"])
+
+
+# === 1. RÉVISION PAR CYCLES & CADRAGE TVA ===
+class RevisionUpdateReq(BaseModel):
+    status: Optional[str] = None
+    reviewer_comment: Optional[str] = None
+    client_question: Optional[str] = None
+    client_answer: Optional[str] = None
+    guide_items: Optional[list] = None
+
+
+@router.get("/companies/{company_id}/v3/revision")
+def api_get_revision(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    return get_revision_dossier(db, company_id, fiscal_year_id)
+
+
+@router.patch("/companies/{company_id}/v3/revision/cycles/{cycle_id}")
+def api_patch_cycle(company_id: int, cycle_id: int, payload: RevisionUpdateReq, db: Session = Depends(get_db)):
+    return update_revision_cycle(
+        db,
+        company_id,
+        cycle_id,
+        payload.status,
+        payload.reviewer_comment,
+        payload.client_question,
+        payload.client_answer,
+        payload.guide_items,
+    )
+
+
+class TvaOdGenerateReq(BaseModel):
+    fiscal_year_id: int
+    mode: str = "CA3"  # CA3 | REGULARISATION
+    period_label: Optional[str] = None
+    od_date: Optional[date] = None
+
+
+@router.get("/companies/{company_id}/v3/revision/tva/cadrage")
+def api_get_tva_cadrage(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    return compute_detailed_tva_cadrage(db, company_id, fiscal_year_id)
+
+
+@router.post("/companies/{company_id}/v3/revision/tva/generate-od")
+def api_generate_tva_od(
+    company_id: int,
+    payload: TvaOdGenerateReq,
+    x_zl_actor: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    return generate_tva_od(
+        db=db,
+        company_id=company_id,
+        fiscal_year_id=payload.fiscal_year_id,
+        mode=payload.mode,
+        period_label=payload.period_label,
+        od_date=payload.od_date,
+        actor_name=actor,
+    )
+
+
+class RevisionSettingsReq(BaseModel):
+    materiality_amount: float = 500.0
+    materiality_pct_ca: float = 1.0
+
+
+class TvaLockReq(BaseModel):
+    fiscal_year_id: int
+    period_code: str
+    exigibilite: str = "DEBITS"
+
+
+class CutoffProrataReq(BaseModel):
+    fiscal_year_id: int
+    cutoff_type: str  # CCA | PCA | FNP | FAE
+    base_account: str
+    label: str
+    total_amount_ht: float
+    period_start: Optional[date] = None
+    period_end: Optional[date] = None
+    tva_rate: float = 0.0
+    auto_extourne_n1: bool = True
+
+
+class DoubtfulReceivableReq(BaseModel):
+    fiscal_year_id: int
+    client_name: str
+    amount_ttc: float
+    tva_rate: float = 20.0
+    provision_pct: float = 50.0
+    comp_aux_num: Optional[str] = None
+
+
+@router.get("/companies/{company_id}/v3/revision/settings")
+def api_get_revision_settings(company_id: int, db: Session = Depends(get_db)):
+    from ..services.revision_pro import get_or_create_revision_settings
+    s = get_or_create_revision_settings(db, company_id)
+    return {
+        "company_id": s.company_id,
+        "materiality_amount": float(s.materiality_amount or 500.0),
+        "materiality_pct_ca": float(s.materiality_pct_ca or 1.0),
+    }
+
+
+@router.put("/companies/{company_id}/v3/revision/settings")
+def api_put_revision_settings(company_id: int, payload: RevisionSettingsReq, db: Session = Depends(get_db)):
+    from ..services.revision_pro import get_or_create_revision_settings
+    s = get_or_create_revision_settings(db, company_id)
+    s.materiality_amount = max(0.0, float(payload.materiality_amount))
+    s.materiality_pct_ca = max(0.0, float(payload.materiality_pct_ca))
+    db.commit()
+    db.refresh(s)
+    return {
+        "company_id": s.company_id,
+        "materiality_amount": float(s.materiality_amount),
+        "materiality_pct_ca": float(s.materiality_pct_ca),
+    }
+
+
+@router.get("/companies/{company_id}/v3/revision/tva/periodic")
+def api_get_periodic_tva(
+    company_id: int,
+    fiscal_year_id: int = Query(...),
+    period_code: str = Query(default="ANNUEL"),
+    exigibilite: str = Query(default="DEBITS"),
+    db: Session = Depends(get_db),
+):
+    from ..services.revision_pro import compute_periodic_tva_cadrage
+    return compute_periodic_tva_cadrage(db, company_id, fiscal_year_id, period_code, exigibilite)
+
+
+@router.post("/companies/{company_id}/v3/revision/tva/lock-period")
+def api_lock_tva_period(
+    company_id: int,
+    payload: TvaLockReq,
+    x_zl_actor: Optional[str] = Header(default="Cabinet"),
+    db: Session = Depends(get_db),
+):
+    from ..services.revision_pro import lock_tva_period
+    return lock_tva_period(
+        db,
+        company_id,
+        payload.fiscal_year_id,
+        payload.period_code,
+        payload.exigibilite,
+        actor=(x_zl_actor or "Cabinet").strip(),
+    )
+
+
+@router.delete("/companies/{company_id}/v3/revision/tva/lock-period/{lock_id}")
+def api_unlock_tva_period(
+    company_id: int,
+    lock_id: int,
+    x_zl_actor: Optional[str] = Header(default="Cabinet"),
+    db: Session = Depends(get_db),
+):
+    from ..services.revision_pro import unlock_tva_period
+    return unlock_tva_period(db, company_id, lock_id, actor=(x_zl_actor or "Cabinet").strip())
+
+
+@router.post("/companies/{company_id}/v3/revision/cutoff-prorata")
+def api_cutoff_prorata(company_id: int, payload: CutoffProrataReq, db: Session = Depends(get_db)):
+    from ..services.revision_pro import generate_cutoff_prorata_with_extourne
+    return generate_cutoff_prorata_with_extourne(
+        db,
+        company_id,
+        payload.fiscal_year_id,
+        payload.cutoff_type,
+        payload.base_account,
+        payload.label,
+        payload.total_amount_ht,
+        payload.period_start,
+        payload.period_end,
+        payload.tva_rate,
+        payload.auto_extourne_n1,
+    )
+
+
+@router.post("/companies/{company_id}/v3/revision/doubtful-receivable")
+def api_doubtful_receivable(company_id: int, payload: DoubtfulReceivableReq, db: Session = Depends(get_db)):
+    from ..services.revision_pro import post_doubtful_receivable_od
+    return post_doubtful_receivable_od(
+        db,
+        company_id,
+        payload.fiscal_year_id,
+        payload.client_name,
+        payload.amount_ttc,
+        payload.tva_rate,
+        payload.provision_pct,
+        payload.comp_aux_num,
+    )
+
+
+@router.get("/companies/{company_id}/v3/revision/dossier-pdf")
+def api_revision_dossier_pdf(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    from ..services.revision_pro import build_full_revision_dossier_pdf
+    pdf = build_full_revision_dossier_pdf(db, company_id, fiscal_year_id)
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="dossier-revision-{company_id}-{fiscal_year_id}.pdf"'},
+    )
+
+
+@router.get("/companies/{company_id}/v3/anomalies")
+def api_company_anomalies(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    from ..services.revision_pro import compute_company_anomalies
+    return compute_company_anomalies(db, company_id, fiscal_year_id)
+
+
+# === 2. IMPORT FEC, OD PAIE, LETTRAGE AUTO & RÉIMPUTATION ===
+class PayrollOdReq(BaseModel):
+    fiscal_year_id: int
+    period_label: str
+    od_date: date
+    salaires_bruts: float
+    charges_patronales: float
+    charges_salariales: float
+    pas_impot_source: float = 0.0
+
+
+class ReclassifyReq(BaseModel):
+    fiscal_year_id: int
+    from_account: str
+    to_account: str
+
+
+@router.post("/companies/{company_id}/v3/import-fec")
+async def api_import_fec(company_id: int, fiscal_year_id: int = Query(...), file: UploadFile = File(...), db: Session = Depends(get_db)):
+    raw = (await file.read()).decode("utf-8", errors="ignore")
+    return import_fec_file(db, company_id, fiscal_year_id, raw)
+
+
+@router.post("/companies/{company_id}/v3/import-payroll")
+def api_import_payroll(company_id: int, payload: PayrollOdReq, db: Session = Depends(get_db)):
+    return import_payroll_od(
+        db,
+        company_id,
+        payload.fiscal_year_id,
+        payload.period_label,
+        payload.od_date,
+        payload.salaires_bruts,
+        payload.charges_patronales,
+        payload.charges_salariales,
+        payload.pas_impot_source,
+    )
+
+
+@router.post("/companies/{company_id}/v3/auto-lettrage")
+def api_auto_lettrage(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    return auto_lettrage_mass(db, company_id, fiscal_year_id)
+
+
+@router.post("/companies/{company_id}/v3/mass-reclassify")
+def api_mass_reclassify(company_id: int, payload: ReclassifyReq, db: Session = Depends(get_db)):
+    return mass_reclassify_account(db, company_id, payload.fiscal_year_id, payload.from_account, payload.to_account)
+
+
+# === 3. OCR FACTURES + VISIONNEUSE PDF + GED ===
+class SupplierOcrRuleReq(BaseModel):
+    siren: str
+    supplier_name: str = ""
+    default_account_num: str
+    default_journal_code: str = "AC"
+    default_tva_rate: float = 20.0
+
+
+class GedBatchBookItem(BaseModel):
+    doc_id: int
+    account_num: Optional[str] = None
+    journal_code: Optional[str] = "AC"
+    supplier_name: Optional[str] = None
+    siren: Optional[str] = None
+    invoice_number: Optional[str] = None
+    issue_date: Optional[str] = None
+    amount_ht: Optional[float] = None
+    amount_tva: Optional[float] = None
+    amount_ttc: Optional[float] = None
+    tva_rate: Optional[float] = None
+    memorize_rule: bool = True
+
+
+class GedBatchBookReq(BaseModel):
+    fiscal_year_id: int
+    items: List[GedBatchBookItem]
+
+
+class GedUpdateReq(BaseModel):
+    category: Optional[str] = None
+    folder: Optional[str] = None
+    status: Optional[str] = None
+    ocr_data: Optional[dict] = None
+
+
+class GedAttachReq(BaseModel):
+    entry_id: int
+
+
+def _serialize_ged_doc(d: GedDocument) -> dict:
+    p = Path(d.file_path) if d.file_path else None
+    file_size = p.stat().st_size if (p and p.exists()) else 0
+    return {
+        "id": d.id,
+        "folder": d.folder,
+        "category": d.category,
+        "filename": d.filename,
+        "mime_type": d.mime_type,
+        "file_size": file_size,
+        "ocr_data": json.loads(d.ocr_summary or "{}"),
+        "linked_entry_id": d.linked_entry_id,
+        "status": d.status or ("COMPTABILISE" if d.linked_entry_id else "A_TRAITER"),
+        "uploaded_at": d.uploaded_at.isoformat(),
+    }
+
+
+def _serialize_supplier_rule(r: SupplierOcrRule) -> dict:
+    return {
+        "id": r.id,
+        "company_id": r.company_id,
+        "siren": r.siren,
+        "supplier_name": r.supplier_name,
+        "default_account_num": r.default_account_num,
+        "default_journal_code": r.default_journal_code,
+        "default_tva_rate": float(r.default_tva_rate or 20.0),
+        "usage_count": int(r.usage_count or 1),
+        "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+    }
+
+
+@router.get("/companies/{company_id}/v3/ged")
+def api_list_ged(company_id: int, folder: Optional[str] = None, db: Session = Depends(get_db)):
+    q = db.query(GedDocument).filter(GedDocument.company_id == company_id)
+    if folder:
+        q = q.filter(GedDocument.folder == folder)
+    docs = q.order_by(GedDocument.uploaded_at.desc()).all()
+    return [_serialize_ged_doc(d) for d in docs]
+
+
+@router.post("/companies/{company_id}/v3/ged/upload")
+async def api_upload_ged(
+    company_id: int,
+    fiscal_year_id: Optional[int] = Query(None),
+    folder: str = Query("ANNUEL"),
+    category: str = Query("FACTURE"),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    raw = await file.read()
+    doc = save_ged_document(db, company_id, fiscal_year_id, folder, category, file.filename or "document.pdf", file.content_type or "application/pdf", raw, run_ocr=(category.upper() in ("FACTURE", "ACHATS", "VENTES")))
+    return _serialize_ged_doc(doc)
+
+
+@router.patch("/companies/{company_id}/v3/ged/{doc_id}")
+def api_update_ged(company_id: int, doc_id: int, payload: GedUpdateReq, db: Session = Depends(get_db)):
+    doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Pièce GED introuvable.")
+    if payload.category is not None:
+        doc.category = payload.category
+    if payload.folder is not None:
+        doc.folder = payload.folder
+    if payload.status is not None:
+        doc.status = payload.status
+    if payload.ocr_data is not None:
+        doc.ocr_summary = json.dumps(payload.ocr_data, ensure_ascii=False)
+    db.commit()
+    db.refresh(doc)
+    return _serialize_ged_doc(doc)
+
+
+@router.post("/companies/{company_id}/v3/ged/{doc_id}/attach")
+def api_attach_ged(company_id: int, doc_id: int, payload: GedAttachReq, db: Session = Depends(get_db)):
+    doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Pièce GED introuvable.")
+    entry = db.query(JournalEntry).filter(JournalEntry.id == payload.entry_id, JournalEntry.company_id == company_id).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="Écriture comptable introuvable.")
+    doc.linked_entry_id = entry.id
+    doc.status = "RATTACHEE"
+    db.commit()
+    db.refresh(doc)
+    return _serialize_ged_doc(doc)
+
+
+@router.post("/companies/{company_id}/v3/ged/{doc_id}/detach")
+def api_detach_ged(company_id: int, doc_id: int, db: Session = Depends(get_db)):
+    doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Pièce GED introuvable.")
+    doc.linked_entry_id = None
+    doc.status = "A_TRAITER"
+    db.commit()
+    db.refresh(doc)
+    return _serialize_ged_doc(doc)
+
+
+@router.delete("/companies/{company_id}/v3/ged/{doc_id}")
+def api_delete_ged(company_id: int, doc_id: int, db: Session = Depends(get_db)):
+    doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Pièce GED introuvable.")
+    if doc.linked_entry_id:
+        raise HTTPException(status_code=400, detail="Détachez d'abord la pièce de son écriture avant de la supprimer.")
+    p = Path(doc.file_path) if doc.file_path else None
+    db.delete(doc)
+    db.commit()
+    if p and p.exists():
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    return {"deleted": True, "id": doc_id}
+
+
+@router.post("/companies/{company_id}/v3/ged/auto-match")
+def api_auto_match_ged(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    """Rapprochement automatique sûr des pièces GED 'À traiter' avec les écritures comptables par montant TTC unique."""
+    pending_docs = (
+        db.query(GedDocument)
+        .filter(
+            GedDocument.company_id == company_id,
+            GedDocument.linked_entry_id.is_(None),
+            GedDocument.status.in_(["A_TRAITER", None]),
+        )
+        .all()
+    )
+    entries = (
+        db.query(JournalEntry)
+        .filter(
+            JournalEntry.company_id == company_id,
+            JournalEntry.fiscal_year_id == fiscal_year_id,
+            JournalEntry.journal_code.in_(["AC", "VE", "BQ", "OD"]),
+        )
+        .all()
+    )
+    already_linked = {
+        d.linked_entry_id
+        for d in db.query(GedDocument).filter(GedDocument.company_id == company_id, GedDocument.linked_entry_id.isnot(None)).all()
+    }
+    entry_totals = []
+    for e in entries:
+        if e.id in already_linked:
+            continue
+        tot = round(sum(float(l.debit or 0.0) for l in e.lines), 2)
+        if tot > 0:
+            entry_totals.append((e, tot))
+
+    matched = []
+    used_entries = set()
+    for doc in pending_docs:
+        ocr = json.loads(doc.ocr_summary or "{}")
+        ttc = float(ocr.get("amount_ttc") or 0.0)
+        if ttc <= 0:
+            continue
+        candidates = [e for e, tot in entry_totals if e.id not in used_entries and abs(tot - ttc) <= 0.05]
+        if len(candidates) == 1:
+            target = candidates[0]
+            doc.linked_entry_id = target.id
+            doc.status = "RATTACHEE"
+            used_entries.add(target.id)
+            matched.append({"doc_id": doc.id, "filename": doc.filename, "entry_id": target.id, "ecriture_num": target.ecriture_num, "amount_ttc": ttc})
+    db.commit()
+    return {"matched_count": len(matched), "matches": matched}
+
+
+@router.post("/companies/{company_id}/v3/ged/upload-batch")
+async def api_upload_ged_batch(
+    company_id: int,
+    fiscal_year_id: Optional[int] = Query(None),
+    folder: str = Query("ANNUEL"),
+    category: str = Query("FACTURE"),
+    files: List[UploadFile] = File(...),
+    db: Session = Depends(get_db),
+):
+    docs_out = []
+    for f in files:
+        raw = await f.read()
+        doc = save_ged_document(
+            db,
+            company_id,
+            fiscal_year_id,
+            folder,
+            category,
+            f.filename or "document.pdf",
+            f.content_type or "application/pdf",
+            raw,
+            run_ocr=(category.upper() in ("FACTURE", "ACHATS", "VENTES")),
+        )
+        docs_out.append(_serialize_ged_doc(doc))
+    return {"uploaded_count": len(docs_out), "documents": docs_out}
+
+
+@router.post("/companies/{company_id}/v3/ged/book-batch")
+def api_book_ged_batch(
+    company_id: int,
+    payload: GedBatchBookReq,
+    x_zl_actor: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    return book_ged_documents_batch(
+        db=db,
+        company_id=company_id,
+        fiscal_year_id=payload.fiscal_year_id,
+        items=[it.model_dump() for it in payload.items],
+        actor_name=actor,
+    )
+
+
+@router.get("/companies/{company_id}/v3/ged/supplier-rules")
+def api_list_supplier_rules(company_id: int, db: Session = Depends(get_db)):
+    rules = (
+        db.query(SupplierOcrRule)
+        .filter(SupplierOcrRule.company_id == company_id)
+        .order_by(SupplierOcrRule.usage_count.desc(), SupplierOcrRule.updated_at.desc())
+        .all()
+    )
+    return [_serialize_supplier_rule(r) for r in rules]
+
+
+@router.put("/companies/{company_id}/v3/ged/supplier-rules")
+def api_upsert_supplier_rule(company_id: int, payload: SupplierOcrRuleReq, db: Session = Depends(get_db)):
+    rule = upsert_supplier_ocr_rule(
+        db=db,
+        company_id=company_id,
+        siren=payload.siren,
+        supplier_name=payload.supplier_name,
+        default_account_num=payload.default_account_num,
+        default_journal_code=payload.default_journal_code,
+        default_tva_rate=payload.default_tva_rate,
+        increment_usage=False,
+    )
+    return _serialize_supplier_rule(rule)
+
+
+@router.delete("/companies/{company_id}/v3/ged/supplier-rules/{rule_id}")
+def api_delete_supplier_rule(company_id: int, rule_id: int, db: Session = Depends(get_db)):
+    rule = (
+        db.query(SupplierOcrRule)
+        .filter(SupplierOcrRule.id == rule_id, SupplierOcrRule.company_id == company_id)
+        .first()
+    )
+    if not rule:
+        raise HTTPException(status_code=404, detail="Règle fournisseur introuvable.")
+    db.delete(rule)
+    db.commit()
+    return {"deleted": True, "id": rule_id}
+
+
+@router.get("/companies/{company_id}/v3/ged/{doc_id}/file")
+def api_download_ged_file(company_id: int, doc_id: int, db: Session = Depends(get_db)):
+    doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
+    if not doc or not Path(doc.file_path).exists():
+        raise HTTPException(status_code=404, detail="Fichier GED introuvable.")
+    return FileResponse(doc.file_path, media_type=doc.mime_type, filename=doc.filename)
+
+
+# === 4. EMPRUNTS / ICNE & ANALYTIQUE / BUDGETS ===
+class LoanCreateReq(BaseModel):
+    name: str
+    lender: str
+    principal: float
+    annual_rate: float
+    duration_months: int = 60
+    start_date: date
+    monthly_insurance: float = 0.0
+
+
+class AnalyticAllocReq(BaseModel):
+    fiscal_year_id: int
+    axis_name: str
+    tag_code: str
+    account_num: str
+    amount: float
+
+
+class BudgetCreateReq(BaseModel):
+    fiscal_year_id: int
+    account_num: str
+    label: str
+    analytic_tag: str = "GLOBAL"
+    annual_budget: float
+
+
+@router.get("/companies/{company_id}/v3/loans")
+def api_get_loans(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    return get_loans_overview(db, company_id, fiscal_year_id)
+
+
+@router.post("/companies/{company_id}/v3/loans")
+def api_create_loan(company_id: int, payload: LoanCreateReq, db: Session = Depends(get_db)):
+    loan = Loan(company_id=company_id, **payload.model_dump())
+    db.add(loan)
+    db.commit()
+    db.refresh(loan)
+    return {"id": loan.id, "name": loan.name}
+
+
+@router.post("/companies/{company_id}/v3/loans/{loan_id}/book-icne")
+def api_book_icne(company_id: int, loan_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    return book_loan_icne(db, company_id, loan_id, fiscal_year_id)
+
+
+@router.get("/companies/{company_id}/v3/analytics")
+def api_get_analytics(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    return get_analytics_and_budget(db, company_id, fiscal_year_id)
+
+
+@router.post("/companies/{company_id}/v3/analytics/allocations")
+def api_add_allocation(company_id: int, payload: AnalyticAllocReq, db: Session = Depends(get_db)):
+    a = AnalyticAllocation(company_id=company_id, **payload.model_dump())
+    db.add(a)
+    db.commit()
+    return {"id": a.id, "tag_code": a.tag_code}
+
+
+@router.post("/companies/{company_id}/v3/analytics/budgets")
+def api_add_budget(company_id: int, payload: BudgetCreateReq, db: Session = Depends(get_db)):
+    b = BudgetLine(company_id=company_id, **payload.model_dump())
+    db.add(b)
+    db.commit()
+    return {"id": b.id, "account_num": b.account_num}
+
+
+# === 5. CRM TIERS, FICHE CLIENT 360°, DEVIS -> FACTURE -> AVOIR & BALANCE ÂGÉE ===
+class ThirdPartyReq(BaseModel):
+    party_type: str = "CLIENT"
+    code_aux: str
+    name: str
+    siren: str = ""
+    siret: str = ""
+    tva_intracom: str = ""
+    address: str = ""
+    postal_code: str = ""
+    city: str = ""
+    country: str = "France"
+    contact_name: str = ""
+    email: str = ""
+    phone: str = ""
+    payment_terms_days: int = 30
+    payment_method: str = "VIREMENT"
+    credit_limit: float = 0.0
+    iban: str = ""
+    bic: str = ""
+    status: str = "ACTIF"
+    notes: str = ""
+    kyc_risk_level: str = "FAIBLE"
+
+
+class ThirdPartyUpdateReq(BaseModel):
+    party_type: Optional[str] = None
+    code_aux: Optional[str] = None
+    name: Optional[str] = None
+    siren: Optional[str] = None
+    siret: Optional[str] = None
+    tva_intracom: Optional[str] = None
+    address: Optional[str] = None
+    postal_code: Optional[str] = None
+    city: Optional[str] = None
+    country: Optional[str] = None
+    contact_name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    payment_terms_days: Optional[int] = None
+    payment_method: Optional[str] = None
+    credit_limit: Optional[float] = None
+    iban: Optional[str] = None
+    bic: Optional[str] = None
+    status: Optional[str] = None
+    notes: Optional[str] = None
+    kyc_risk_level: Optional[str] = None
+
+
+def _serialize_party(p: ThirdParty) -> dict:
+    return {
+        "id": p.id,
+        "company_id": p.company_id,
+        "party_type": p.party_type,
+        "code_aux": p.code_aux,
+        "name": p.name,
+        "siren": p.siren or "",
+        "siret": p.siret or "",
+        "tva_intracom": p.tva_intracom or "",
+        "address": p.address or "",
+        "postal_code": getattr(p, "postal_code", "") or "",
+        "city": getattr(p, "city", "") or "",
+        "country": getattr(p, "country", "France") or "France",
+        "contact_name": getattr(p, "contact_name", "") or "",
+        "email": p.email or "",
+        "phone": getattr(p, "phone", "") or "",
+        "payment_terms_days": p.payment_terms_days,
+        "payment_method": getattr(p, "payment_method", "VIREMENT") or "VIREMENT",
+        "credit_limit": float(getattr(p, "credit_limit", 0.0) or 0.0),
+        "iban": p.iban or "",
+        "bic": getattr(p, "bic", "") or "",
+        "status": getattr(p, "status", "ACTIF") or "ACTIF",
+        "notes": getattr(p, "notes", "") or "",
+        "kyc_risk_level": p.kyc_risk_level or "FAIBLE",
+    }
+
+
+class CommercialDocReq(BaseModel):
+    fiscal_year_id: int
+    third_party_id: int
+    doc_type: str = "DEVIS"
+    doc_number: str
+    issue_date: date
+    due_date: date
+    description: str
+    amount_ht: float
+    tva_rate: float = 20.0
+
+
+@router.get("/v3/insee/lookup")
+def api_insee_lookup(q: str = Query(...)):
+    return lookup_siren_insee(q)
+
+
+@router.get("/companies/{company_id}/v3/crm")
+def api_get_crm(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    parties = db.query(ThirdParty).filter(ThirdParty.company_id == company_id).order_by(ThirdParty.name.asc()).all()
+    docs = (
+        db.query(CommercialDoc)
+        .filter(CommercialDoc.company_id == company_id, CommercialDoc.fiscal_year_id == fiscal_year_id)
+        .order_by(CommercialDoc.issue_date.desc())
+        .all()
+    )
+    party_map = {p.id: p.name for p in parties}
+    aged = compute_aged_balance(db, company_id, fiscal_year_id)
+
+    # Agrégats rapides par tiers (CA facturé TTC + encours non payé)
+    docs_by_party: dict = {}
+    for d in docs:
+        docs_by_party.setdefault(d.third_party_id, []).append(d)
+
+    parties_out = []
+    for p in parties:
+        pdocs = docs_by_party.get(p.id, [])
+        invoiced = round(sum(d.amount_ttc for d in pdocs if d.doc_type in ("FACTURE", "AVOIR")), 2)
+        open_amt = round(
+            sum(d.amount_ttc for d in pdocs if d.doc_type == "FACTURE" and d.status not in ("PAYE", "CONVERTI")),
+            2,
+        )
+        parties_out.append({
+            **_serialize_party(p),
+            "docs_count": len(pdocs),
+            "total_invoiced_ttc": invoiced,
+            "open_balance_ttc": open_amt,
+        })
+
+    return {
+        "third_parties": parties_out,
+        "documents": [
+            {
+                "id": d.id,
+                "third_party_id": d.third_party_id,
+                "doc_type": d.doc_type,
+                "doc_number": d.doc_number,
+                "party_name": party_map.get(d.third_party_id, ""),
+                "issue_date": str(d.issue_date),
+                "due_date": str(d.due_date),
+                "status": d.status,
+                "description": d.description,
+                "amount_ht": d.amount_ht,
+                "amount_ttc": d.amount_ttc,
+                "reminder_count": d.reminder_count,
+            }
+            for d in docs
+        ],
+        "aged_balance": aged,
+    }
+
+
+@router.get("/companies/{company_id}/v3/crm/third-parties/{party_id}")
+def api_get_third_party_detail(
+    company_id: int,
+    party_id: int,
+    fiscal_year_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+):
+    from ..models import EntryLine, JournalEntry
+
+    party = db.query(ThirdParty).filter(ThirdParty.id == party_id, ThirdParty.company_id == company_id).first()
+    if not party:
+        raise HTTPException(status_code=404, detail="Fiche tiers introuvable.")
+
+    q_docs = db.query(CommercialDoc).filter(
+        CommercialDoc.company_id == company_id,
+        CommercialDoc.third_party_id == party_id,
+    )
+    if fiscal_year_id is not None:
+        q_docs = q_docs.filter(CommercialDoc.fiscal_year_id == fiscal_year_id)
+    docs = q_docs.order_by(CommercialDoc.issue_date.desc()).all()
+
+    total_ht = round(sum(d.amount_ht for d in docs if d.doc_type in ("FACTURE", "AVOIR")), 2)
+    total_ttc = round(sum(d.amount_ttc for d in docs if d.doc_type in ("FACTURE", "AVOIR")), 2)
+    total_paid = round(sum(d.amount_ttc for d in docs if d.doc_type == "FACTURE" and d.status == "PAYE"), 2)
+    total_open = round(
+        sum(d.amount_ttc for d in docs if d.doc_type == "FACTURE" and d.status not in ("PAYE", "CONVERTI")),
+        2,
+    )
+    overdue_count = sum(1 for d in docs if d.doc_type == "FACTURE" and d.status == "EN_RETARD")
+
+    # Mouvements comptables sur le compte auxiliaire du tiers (411 / 401)
+    q_mov = (
+        db.query(EntryLine, JournalEntry)
+        .join(JournalEntry)
+        .filter(JournalEntry.company_id == company_id)
+    )
+    if fiscal_year_id is not None:
+        q_mov = q_mov.filter(JournalEntry.fiscal_year_id == fiscal_year_id)
+    raw_movs = q_mov.order_by(JournalEntry.ecriture_date.desc()).all()
+    code_u = (party.code_aux or "").upper()
+    name_u = (party.name or "").upper()
+    movements = []
+    acc_debit = 0.0
+    acc_credit = 0.0
+    for line, entry in raw_movs:
+        if not (line.account_num.startswith("411") or line.account_num.startswith("401")):
+            continue
+        aux_match = code_u and (line.comp_aux_num or "").upper() == code_u
+        lib_match = name_u and (
+            name_u in (line.comp_aux_lib or "").upper() or name_u in (line.line_label or "").upper()
+        )
+        if aux_match or lib_match:
+            acc_debit += float(line.debit or 0.0)
+            acc_credit += float(line.credit or 0.0)
+            movements.append({
+                "line_id": line.id,
+                "date": str(entry.ecriture_date),
+                "journal_code": entry.journal_code,
+                "piece_ref": entry.piece_ref,
+                "account_num": line.account_num,
+                "comp_aux_num": line.comp_aux_num,
+                "label": line.line_label,
+                "debit": line.debit,
+                "credit": line.credit,
+                "ecriture_let": line.ecriture_let,
+            })
+
+    return {
+        "party": _serialize_party(party),
+        "kpis": {
+            "total_invoiced_ht": total_ht,
+            "total_invoiced_ttc": total_ttc,
+            "total_paid_ttc": total_paid,
+            "total_open_ttc": total_open,
+            "accounting_balance": round(acc_debit - acc_credit, 2),
+            "docs_count": len(docs),
+            "overdue_count": overdue_count,
+            "movements_count": len(movements),
+        },
+        "documents": [
+            {
+                "id": d.id,
+                "doc_type": d.doc_type,
+                "doc_number": d.doc_number,
+                "issue_date": str(d.issue_date),
+                "due_date": str(d.due_date),
+                "status": d.status,
+                "description": d.description,
+                "amount_ht": d.amount_ht,
+                "tva_rate": d.tva_rate,
+                "amount_ttc": d.amount_ttc,
+                "reminder_count": d.reminder_count,
+            }
+            for d in docs
+        ],
+        "accounting_movements": movements[:50],
+    }
+
+
+@router.post("/companies/{company_id}/v3/crm/third-parties")
+def api_create_party(company_id: int, payload: ThirdPartyReq, db: Session = Depends(get_db)):
+    p = ThirdParty(company_id=company_id, **payload.model_dump())
+    db.add(p)
+    db.commit()
+    db.refresh(p)
+    return _serialize_party(p)
+
+
+@router.put("/companies/{company_id}/v3/crm/third-parties/{party_id}")
+def api_update_party(company_id: int, party_id: int, payload: ThirdPartyUpdateReq, db: Session = Depends(get_db)):
+    party = db.query(ThirdParty).filter(ThirdParty.id == party_id, ThirdParty.company_id == company_id).first()
+    if not party:
+        raise HTTPException(status_code=404, detail="Fiche tiers introuvable.")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        if hasattr(party, k):
+            setattr(party, k, v)
+    db.commit()
+    db.refresh(party)
+    return _serialize_party(party)
+
+
+@router.delete("/companies/{company_id}/v3/crm/third-parties/{party_id}")
+def api_delete_party(company_id: int, party_id: int, db: Session = Depends(get_db)):
+    party = db.query(ThirdParty).filter(ThirdParty.id == party_id, ThirdParty.company_id == company_id).first()
+    if not party:
+        raise HTTPException(status_code=404, detail="Fiche tiers introuvable.")
+    linked = db.query(CommercialDoc).filter(CommercialDoc.third_party_id == party_id).count()
+    if linked > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Suppression impossible : {linked} document(s) commerciaux liés. Passez la fiche en statut ARCHIVE.",
+        )
+    db.delete(party)
+    db.commit()
+    return {"deleted": True, "id": party_id}
+
+
+@router.post("/companies/{company_id}/v3/crm/documents")
+def api_create_doc(company_id: int, payload: CommercialDocReq, db: Session = Depends(get_db)):
+    tva = round(payload.amount_ht * (payload.tva_rate / 100.0), 2)
+    ttc = round(payload.amount_ht + tva, 2)
+    d = CommercialDoc(company_id=company_id, amount_tva=tva, amount_ttc=ttc, **payload.model_dump())
+    db.add(d)
+    db.commit()
+    db.refresh(d)
+    return {"id": d.id, "doc_number": d.doc_number, "amount_ttc": d.amount_ttc}
+
+
+@router.post("/companies/{company_id}/v3/crm/documents/{doc_id}/convert")
+def api_convert_quote(company_id: int, doc_id: int, db: Session = Depends(get_db)):
+    return convert_quote_to_invoice(db, company_id, doc_id)
+
+
+@router.post("/companies/{company_id}/v3/crm/documents/{doc_id}/credit-note")
+def api_credit_note(company_id: int, doc_id: int, db: Session = Depends(get_db)):
+    return create_credit_note_from_invoice(db, company_id, doc_id)
+
+
+@router.post("/companies/{company_id}/v3/crm/documents/{doc_id}/remind")
+def api_remind_doc(company_id: int, doc_id: int, db: Session = Depends(get_db)):
+    d = db.query(CommercialDoc).filter(CommercialDoc.id == doc_id, CommercialDoc.company_id == company_id).first()
+    if not d:
+        raise HTTPException(status_code=404, detail="Document introuvable.")
+    d.reminder_count += 1
+    db.commit()
+    return {"id": d.id, "reminder_count": d.reminder_count, "message": f"Relance #{d.reminder_count} enregistrée pour {d.doc_number}."}
+
+
+# === 6. NDF / IK, MULTI-DEVISES (476/477), CONSOLIDATION & LAB / KYC ===
+class ExpenseReq(BaseModel):
+    fiscal_year_id: int
+    employee_name: str
+    report_date: date
+    expense_type: str  # IK, REPAS, HOTEL, PEAGE, TRANSPORT
+    description: str
+    km_distance: float = 0.0
+    vehicle_cv: int = 5
+    amount_ttc: float = 0.0
+    tva_recoverable: float = 0.0
+
+
+class FxOpReq(BaseModel):
+    fiscal_year_id: int
+    op_type: str = "CREANCE_CLIENT"
+    reference: str
+    counterparty: str
+    currency: str = "USD"
+    amount_fx: float
+    booking_rate: float
+    closing_rate: float
+
+
+class LabUpdateReq(BaseModel):
+    beneficial_owner: str
+    rbe_verified: bool = True
+    pep_exposed: bool = False
+    high_risk_country: bool = False
+    cash_intensive: bool = False
+    notes: str = ""
+
+
+@router.get("/companies/{company_id}/v3/governance")
+def api_get_governance(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    expenses = (
+        db.query(ExpenseReport)
+        .filter(ExpenseReport.company_id == company_id, ExpenseReport.fiscal_year_id == fiscal_year_id)
+        .order_by(ExpenseReport.report_date.desc())
+        .all()
+    )
+    fx = compute_fx_revaluation(db, company_id, fiscal_year_id)
+    conso = compute_group_consolidation(db, millesime=2025)
+    lab = get_or_create_lab(db, company_id)
+    return {
+        "expenses": [
+            {
+                "id": e.id,
+                "employee_name": e.employee_name,
+                "report_date": str(e.report_date),
+                "expense_type": e.expense_type,
+                "description": e.description,
+                "km_distance": e.km_distance,
+                "vehicle_cv": e.vehicle_cv,
+                "amount_ttc": e.amount_ttc,
+                "tva_recoverable": e.tva_recoverable,
+                "status": e.status,
+            }
+            for e in expenses
+        ],
+        "fx": fx,
+        "consolidation": conso,
+        "lab": {
+            "beneficial_owner": lab.beneficial_owner,
+            "rbe_verified": lab.rbe_verified,
+            "pep_exposed": lab.pep_exposed,
+            "high_risk_country": lab.high_risk_country,
+            "cash_intensive": lab.cash_intensive,
+            "vigilance_level": lab.vigilance_level,
+            "risk_score": lab.risk_score,
+            "notes": lab.notes,
+        },
+    }
+
+
+@router.post("/companies/{company_id}/v3/expenses")
+def api_add_expense(company_id: int, payload: ExpenseReq, db: Session = Depends(get_db)):
+    amt = compute_ik_amount(payload.km_distance, payload.vehicle_cv) if payload.expense_type == "IK" else payload.amount_ttc
+    tva = 0.0 if payload.expense_type == "IK" else payload.tva_recoverable
+    rep = ExpenseReport(
+        company_id=company_id,
+        fiscal_year_id=payload.fiscal_year_id,
+        employee_name=payload.employee_name,
+        report_date=payload.report_date,
+        expense_type=payload.expense_type,
+        description=payload.description,
+        km_distance=payload.km_distance,
+        vehicle_cv=payload.vehicle_cv,
+        amount_ttc=amt,
+        tva_recoverable=tva,
+    )
+    db.add(rep)
+    db.commit()
+    db.refresh(rep)
+    return {"id": rep.id, "amount_ttc": rep.amount_ttc}
+
+
+@router.post("/companies/{company_id}/v3/expenses/{rep_id}/book")
+def api_book_expense(company_id: int, rep_id: int, db: Session = Depends(get_db)):
+    return book_expense_report(db, company_id, rep_id)
+
+
+@router.post("/companies/{company_id}/v3/fx")
+def api_add_fx(company_id: int, payload: FxOpReq, db: Session = Depends(get_db)):
+    op = FxOperation(company_id=company_id, **payload.model_dump())
+    db.add(op)
+    db.commit()
+    return {"id": op.id, "reference": op.reference}
+
+
+@router.post("/companies/{company_id}/v3/fx/book-conversion")
+def api_book_fx(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    return book_fx_conversion_entries(db, company_id, fiscal_year_id)
+
+
+@router.put("/companies/{company_id}/v3/lab")
+def api_update_lab(company_id: int, payload: LabUpdateReq, db: Session = Depends(get_db)):
+    lab = get_or_create_lab(db, company_id)
+    lab.beneficial_owner = payload.beneficial_owner
+    lab.rbe_verified = payload.rbe_verified
+    lab.pep_exposed = payload.pep_exposed
+    lab.high_risk_country = payload.high_risk_country
+    lab.cash_intensive = payload.cash_intensive
+    lab.notes = payload.notes
+    score = 10 + (0 if lab.rbe_verified else 25) + (35 if lab.pep_exposed else 0) + (30 if lab.high_risk_country else 0) + (20 if lab.cash_intensive else 0)
+    lab.risk_score = min(100, score)
+    lab.vigilance_level = "RENFORCEE" if score >= 50 else ("NORMALE" if score >= 20 else "SIMPLIFIEE")
+    lab.updated_at = datetime.utcnow()
+    db.commit()
+    return {"risk_score": lab.risk_score, "vigilance_level": lab.vigilance_level}
+
+
+@router.get("/companies/{company_id}/v3/lab/pdf")
+def api_lab_pdf(company_id: int, db: Session = Depends(get_db)):
+    company = db.query(Company).filter(Company.id == company_id).first()
+    lab = get_or_create_lab(db, company_id)
+    pdf = build_table_pdf(
+        title="FICHE DE VIGILANCE LAB / KYC (NORME OEC)",
+        subtitle=f"Niveau de vigilance : {lab.vigilance_level} • Score de risque : {lab.risk_score} / 100",
+        company_header=f"{company.name} • SIREN {company.siren} • APE {company.ape_code}",
+        headers=["Critère LAB / TRACFIN", "Constatation"],
+        rows=[
+            ["Bénéficiaire(s) effectif(s) (RBE)", lab.beneficial_owner],
+            ["Vérification Registre RBE", "Vérifié ✓" if lab.rbe_verified else "Non vérifié"],
+            ["Personne Politiquement Exposée (PPE)", "OUI (Alerte)" if lab.pep_exposed else "Non"],
+            ["Exposition pays à risque GAFI", "OUI (Alerte)" if lab.high_risk_country else "Non"],
+            ["Activité à fort volume d'espèces", "OUI" if lab.cash_intensive else "Non"],
+            ["Observations du Cabinet", lab.notes],
+        ],
+    )
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="fiche-lab-{company.siren}.pdf"'})
+
+
+# === ENDPOINTS INTERACTIFS RÉVISION COMPTE PAR COMPTE, EMPRUNTS & CONSOLIDATION ===
+class AccountRevisionReq(BaseModel):
+    status: Optional[str] = None
+    note: Optional[str] = None
+    client_question: Optional[str] = None
+    client_answer: Optional[str] = None
+    reviewed_by: str = "Claire Moreau (EC)"
+
+
+class ReclassifyLineReq(BaseModel):
+    new_account_num: str
+
+
+class RevisionOdReq(BaseModel):
+    fiscal_year_id: int
+    od_type: str  # CCA, PCA, FNP, FAE, PROVISION, RECLASSEMENT
+    account_num: str
+    counterpart_account: str = "681500"
+    label: str
+    amount_ht: float
+    tva_rate: float = 0.0
+
+
+@router.get("/companies/{company_id}/v3/revision/accounts/{account_num}")
+def api_get_account_workpaper(
+    company_id: int,
+    account_num: str,
+    fiscal_year_id: int = Query(...),
+    comp_aux_num: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    return get_account_workpaper(db, company_id, fiscal_year_id, account_num, comp_aux_num=comp_aux_num)
+
+
+@router.patch("/companies/{company_id}/v3/revision/accounts/{account_num}")
+def api_patch_account_revision(
+    company_id: int,
+    account_num: str,
+    fiscal_year_id: int = Query(...),
+    comp_aux_num: Optional[str] = Query(None),
+    payload: AccountRevisionReq = ...,
+    db: Session = Depends(get_db),
+):
+    return update_account_revision_state(
+        db,
+        company_id,
+        fiscal_year_id,
+        account_num,
+        status=payload.status,
+        note=payload.note,
+        client_question=payload.client_question,
+        client_answer=payload.client_answer,
+        reviewed_by=payload.reviewed_by,
+        comp_aux_num=comp_aux_num,
+    )
+
+
+@router.post("/companies/{company_id}/v3/revision/lines/{line_id}/toggle-point")
+def api_toggle_point(company_id: int, line_id: int, db: Session = Depends(get_db)):
+    return toggle_line_pointage(db, company_id, line_id)
+
+
+@router.post("/companies/{company_id}/v3/revision/accounts/{account_num}/point-all")
+def api_point_all(
+    company_id: int,
+    account_num: str,
+    fiscal_year_id: int = Query(...),
+    pointed: bool = Query(True),
+    comp_aux_num: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    return point_all_account_lines(db, company_id, fiscal_year_id, account_num, pointed, comp_aux_num=comp_aux_num)
+
+
+@router.post("/companies/{company_id}/v3/revision/lines/{line_id}/reclassify")
+def api_reclassify_line(company_id: int, line_id: int, payload: ReclassifyLineReq, db: Session = Depends(get_db)):
+    return reclassify_single_line(db, company_id, line_id, payload.new_account_num)
+
+
+@router.post("/companies/{company_id}/v3/revision/od")
+def api_post_revision_od(company_id: int, payload: RevisionOdReq, db: Session = Depends(get_db)):
+    return post_revision_od_for_account(
+        db,
+        company_id,
+        payload.fiscal_year_id,
+        payload.od_type,
+        payload.account_num,
+        payload.counterpart_account,
+        payload.label,
+        payload.amount_ht,
+        payload.tva_rate,
+    )
+
+
+@router.get("/companies/{company_id}/v3/revision/cycles/{cycle_code}/pdf")
+def api_revision_cycle_pdf(company_id: int, cycle_code: str, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    company = db.query(Company).filter(Company.id == company_id).first()
+    dossier = get_revision_dossier(db, company_id, fiscal_year_id)
+    cyc = next((c for c in dossier["cycles"] if c["cycle_code"] == cycle_code), None)
+    if not cyc:
+        raise HTTPException(status_code=404, detail="Cycle introuvable.")
+    pdf = build_table_pdf(
+        title=f"FEUILLE MAÎTRESSE & GUIDE DE RÉVISION — {cyc['label']}",
+        subtitle=(
+            f"Exercice {dossier['millesime']} • Comptes révisés : {cyc['reviewed_accounts_count']}/{cyc['accounts_count']} "
+            f"• Guide OEC : {cyc['guide_completed_count']}/{cyc['guide_total_count']} points • Statut cycle : {cyc['status']}"
+        ),
+        company_header=f"{company.name} • SIREN {company.siren}",
+        headers=["Compte / Point", "Libellé / Diligence", "Solde N / Réponse", "Solde N-1", "Var. €", "Flux %", "Pointage", "Statut"],
+        rows=[
+            [
+                r["account_num"],
+                r["account_label"][:35],
+                _eur(r["solde_n"]),
+                _eur(r["solde_n1"]),
+                _eur(r["variation_eur"]),
+                f"{r['variation_pct']}%",
+                f"{r['lines_pointed']}/{r['lines_total']}",
+                r["revision_status"],
+            ]
+            for r in cyc["lead_sheet"]
+        ]
+        + [
+            [
+                f"GUIDE {g['code']}",
+                g["question"][:42],
+                g.get("answer", "NON_TRAITE"),
+                g.get("reference", "")[:18],
+                "",
+                "",
+                "",
+                g.get("comment", "")[:24],
+            ]
+            for g in cyc.get("guide_items", [])
+        ],
+        landscape_mode=True,
+    )
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="revision-cycle-{cycle_code}.pdf"'})
+
+
+@router.post("/companies/{company_id}/v3/loans/{loan_id}/book-installment")
+def api_book_installment(
+    company_id: int,
+    loan_id: int,
+    fiscal_year_id: int = Query(...),
+    installment_num: int = Query(1),
+    db: Session = Depends(get_db),
+):
+    return book_loan_installment(db, company_id, loan_id, fiscal_year_id, installment_num)
+
+
+@router.patch("/companies/{company_id}/v3/crm/documents/{doc_id}/pay")
+def api_mark_doc_paid(company_id: int, doc_id: int, db: Session = Depends(get_db)):
+    d = db.query(CommercialDoc).filter(CommercialDoc.id == doc_id, CommercialDoc.company_id == company_id).first()
+    if not d:
+        raise HTTPException(status_code=404, detail="Document introuvable.")
+    d.status = "PAYE"
+    db.commit()
+    return {"id": d.id, "doc_number": d.doc_number, "status": "PAYE"}
+
+
+@router.get("/v3/consolidation")
+def api_consolidation(millesime: int = Query(2025), intercompany_elim: float = Query(0.0), db: Session = Depends(get_db)):
+    return compute_group_consolidation(db, millesime=millesime, intercompany_elim=intercompany_elim)

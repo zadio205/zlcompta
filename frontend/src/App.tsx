@@ -1,0 +1,374 @@
+import React, { useEffect, useState } from 'react'
+import { Building2, Database, Plus, ShieldCheck, Sparkles, Upload } from 'lucide-react'
+import { api, setApiActor } from './api/client'
+import { AnomaliesReport, AnomalyItem, Company, FiscalYear, LocalUser, PageId, RevisionDeepLink } from './types'
+import { Sidebar } from './components/Sidebar'
+import { TopBar } from './components/TopBar'
+import { AnomaliesDrawer } from './components/AnomaliesDrawer'
+import { NewCompanyModal } from './components/NewCompanyModal'
+import { BackupRestoreModal } from './components/BackupRestoreModal'
+import { DashboardPage } from './pages/DashboardPage'
+import { PortefeuillePage } from './pages/PortefeuillePage'
+import { FicheClientPage } from './pages/FicheClientPage'
+import { TiersFacturationPage } from './pages/TiersFacturationPage'
+import { SaisiePage } from './pages/SaisiePage'
+import { GedOcrPage } from './pages/GedOcrPage'
+import { BanquePage } from './pages/BanquePage'
+import { ImmobilisationsPage } from './pages/ImmobilisationsPage'
+import { EmpruntsAnalytiquePage } from './pages/EmpruntsAnalytiquePage'
+import { ComptesPage } from './pages/ComptesPage'
+import { RevisionImportsPage } from './pages/RevisionImportsPage'
+import { CrmFacturationPage } from './pages/CrmFacturationPage'
+import { GouvernanceV3Page } from './pages/GouvernanceV3Page'
+import { EtatsFinanciersPage } from './pages/EtatsFinanciersPage'
+import { FiscalHubPage } from './pages/FiscalHubPage'
+import { PlaquettePage } from './pages/PlaquettePage'
+import { EdiTeletransmissionPage } from './pages/EdiTeletransmissionPage'
+import { AuditPafPage } from './pages/AuditPafPage'
+import { ContinuousClosePage } from './pages/ContinuousClosePage'
+import { CarbonCarePage } from './pages/CarbonCarePage'
+import { FacturXPage } from './pages/FacturXPage'
+
+export function App() {
+  const [companies, setCompanies] = useState<Company[]>([])
+  const [users, setUsers] = useState<LocalUser[]>([])
+  const [selectedUser, setSelectedUser] = useState<LocalUser | null>(null)
+  const [selectedCompany, setSelectedCompany] = useState<Company | null>(null)
+  const [selectedFy, setSelectedFy] = useState<FiscalYear | null>(null)
+  const [activePage, setActivePage] = useState<PageId>('dashboard')
+  const [showNewCompany, setShowNewCompany] = useState(false)
+  const [showBackups, setShowBackups] = useState(false)
+  const [showAnomalies, setShowAnomalies] = useState(false)
+  const [anomalies, setAnomalies] = useState<AnomaliesReport | null>(null)
+  const [anomaliesLoading, setAnomaliesLoading] = useState(false)
+  const [revisionDeepLink, setRevisionDeepLink] = useState<RevisionDeepLink | null>(null)
+  const [seedingDemo, setSeedingDemo] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [darkMode, setDarkMode] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode)
+  }, [darkMode])
+
+  const loadCompanies = (selectId?: number) => {
+    setError('')
+    Promise.all([api.listCompanies(), api.listUsers()])
+      .then(([list, uList]: [Company[], LocalUser[]]) => {
+        setCompanies(list)
+        setUsers(uList)
+        if (uList.length > 0 && !selectedUser) {
+          setSelectedUser(uList[0])
+          setApiActor(uList[0].full_name, uList[0].role)
+        }
+        if (list.length > 0) {
+          const target = selectId ? list.find((c) => c.id === selectId) || list[0] : list[0]
+          setSelectedCompany(target)
+          const fy2025 = target.fiscal_years.find((f) => f.millesime === 2025) || target.fiscal_years[0]
+          setSelectedFy(fy2025 || null)
+        } else {
+          setSelectedCompany(null)
+          setSelectedFy(null)
+        }
+      })
+      .catch((err) => setError(`Impossible de joindre le backend Python ZLCompta : ${err.message}`))
+      .finally(() => setLoading(false))
+  }
+
+  const handleQuickSeedDemo = async () => {
+    setSeedingDemo(true)
+    setError('')
+    try {
+      const res = await api.seedDemoCompanies()
+      const firstId = res.created?.[0]?.id
+      loadCompanies(firstId)
+    } catch (err: any) {
+      setError(err.message || 'Impossible de charger les dossiers de démonstration.')
+    } finally {
+      setSeedingDemo(false)
+    }
+  }
+
+  useEffect(() => {
+    loadCompanies()
+  }, [])
+
+  const loadAnomalies = (companyId?: number, fyId?: number) => {
+    const cid = companyId ?? selectedCompany?.id
+    const fid = fyId ?? selectedFy?.id
+    if (!cid || !fid) {
+      setAnomalies(null)
+      return
+    }
+    setAnomaliesLoading(true)
+    api
+      .getCompanyAnomalies(cid, fid)
+      .then((res) => setAnomalies(res))
+      .catch(() => {})
+      .finally(() => setAnomaliesLoading(false))
+  }
+
+  useEffect(() => {
+    loadAnomalies()
+  }, [selectedCompany?.id, selectedFy?.id, activePage])
+
+  const handleNavigateToAnomaly = (item: AnomalyItem) => {
+    setShowAnomalies(false)
+    if (item.target_page === 'revision') {
+      setRevisionDeepLink({
+        tab: (item.target_tab as RevisionDeepLink['tab']) || 'CONSOLE',
+        account: item.target_account,
+        aux: item.target_aux,
+        nonce: Date.now(),
+      })
+    }
+    setActivePage(item.target_page)
+  }
+
+  const handleSelectCompany = (c: Company) => {
+    setSelectedCompany(c)
+    const fy = c.fiscal_years.find((f) => f.millesime === 2025) || c.fiscal_years[0]
+    setSelectedFy(fy || null)
+  }
+
+  const handleSelectUser = (u: LocalUser) => {
+    setSelectedUser(u)
+    setApiActor(u.full_name, u.role)
+  }
+
+  return (
+    <div className="min-h-screen flex bg-[#fafbf8] dark:bg-forest-950 text-[#14291a] dark:text-[#edf5ea] transition-colors">
+      <Sidebar activePage={activePage} onNavigate={setActivePage} />
+
+      <div className="flex-1 flex flex-col min-w-0">
+        <TopBar
+          companies={companies}
+          selectedCompany={selectedCompany}
+          selectedFy={selectedFy}
+          users={users}
+          selectedUser={selectedUser}
+          anomalies={anomalies}
+          onOpenAnomalies={() => {
+            setShowAnomalies(true)
+            loadAnomalies()
+          }}
+          onSelectUser={handleSelectUser}
+          onSelectCompany={handleSelectCompany}
+          onSelectFy={setSelectedFy}
+          onOpenNewCompany={() => setShowNewCompany(true)}
+          onOpenFicheClient={() => setActivePage('fiche_client')}
+          onOpenBackups={() => setShowBackups(true)}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((d) => !d)}
+        />
+
+        <main
+          className={
+            activePage === 'revision'
+              ? 'flex-1 px-5 py-4 w-full'
+              : 'flex-1 p-6 max-w-[1440px] w-full mx-auto'
+          }
+        >
+          {error ? (
+            <div className="p-5 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-sm text-red-700 dark:text-red-300">
+              {error}
+            </div>
+          ) : selectedCompany && selectedFy ? (
+            <>
+              {activePage === 'portefeuille' && (
+                <PortefeuillePage
+                  companies={companies}
+                  activeCompanyId={selectedCompany.id}
+                  onOpenDossier={(c, page) => {
+                    handleSelectCompany(c)
+                    setActivePage(page || 'dashboard')
+                  }}
+                  onOpenNewCompany={() => setShowNewCompany(true)}
+                />
+              )}
+              {activePage === 'dashboard' && (
+                <DashboardPage company={selectedCompany} fy={selectedFy} onNavigate={setActivePage} />
+              )}
+              {activePage === 'fiche_client' && (
+                <FicheClientPage
+                  company={selectedCompany}
+                  fy={selectedFy}
+                  onReloadCompanies={() => loadCompanies(selectedCompany.id)}
+                />
+              )}
+              {activePage === 'tiers_facturation' && <TiersFacturationPage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'saisie' && <SaisiePage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'ged_ocr' && <GedOcrPage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'banque' && <BanquePage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'immobilisations' && <ImmobilisationsPage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'emprunts_ana' && <EmpruntsAnalytiquePage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'comptes' && <ComptesPage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'revision' && (
+                <RevisionImportsPage
+                  company={selectedCompany}
+                  fy={selectedFy}
+                  deepLink={revisionDeepLink}
+                />
+              )}
+              {activePage === 'crm' && <CrmFacturationPage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'gouvernance' && <GouvernanceV3Page company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'etats' && (
+                <EtatsFinanciersPage
+                  company={selectedCompany}
+                  fy={selectedFy}
+                  onReloadCompanies={() => loadCompanies(selectedCompany.id)}
+                />
+              )}
+              {activePage === 'fiscal_hub' && <FiscalHubPage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'plaquette' && (
+                <PlaquettePage
+                  company={selectedCompany}
+                  fy={selectedFy}
+                  onGoToEdi={() => setActivePage('edi')}
+                />
+              )}
+              {activePage === 'edi' && (
+                <EdiTeletransmissionPage
+                  company={selectedCompany}
+                  fy={selectedFy}
+                  onGoToPlaquette={() => setActivePage('plaquette')}
+                />
+              )}
+              {activePage === 'audit' && <AuditPafPage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'continuous' && <ContinuousClosePage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'carbon' && <CarbonCarePage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'facturx' && <FacturXPage company={selectedCompany} fy={selectedFy} />}
+            </>
+          ) : loading ? (
+            <div className="p-8 text-sm text-[#5c7361]">Initialisation de ZLCompta...</div>
+          ) : (
+            <div className="max-w-3xl mx-auto py-10 space-y-6">
+              <div className="rounded-3xl bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-800 p-8 shadow-sm space-y-6">
+                <div className="flex items-start gap-4">
+                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-pistache-400 via-pistache-500 to-pistache-700 flex items-center justify-center shadow-md shadow-pistache-500/25 shrink-0">
+                    <span className="font-bold text-white text-xl tracking-tight">ZL</span>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-pistache-100 dark:bg-pistache-500/15 text-[11px] font-semibold text-pistache-800 dark:text-pistache-300">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Édition Production • PCG 2025 (ANC 2022-06)
+                    </div>
+                    <h1 className="text-2xl font-bold tracking-tight text-[#14291a] dark:text-white">
+                      Bienvenue dans ZLCompta
+                    </h1>
+                    <p className="text-sm text-[#5c7361] dark:text-slate-300">
+                      Votre base locale est vierge et prête pour la production. Créez votre premier dossier client,
+                      restaurez une sauvegarde existante ou chargez des dossiers de démonstration pour explorer la suite.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <button
+                    type="button"
+                    onClick={() => setShowNewCompany(true)}
+                    className="text-left rounded-2xl p-5 bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-95 transition cursor-pointer flex flex-col justify-between gap-4 shadow-sm"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-white/15 dark:bg-forest-950/15 flex items-center justify-center">
+                      <Plus className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="font-bold text-sm">Créer mon premier dossier</div>
+                      <div className="text-xs opacity-80 mt-1">
+                        SAS, SARL, EURL, BNC ou SCI avec plan comptable PCG 2025 et exercice initial.
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowBackups(true)}
+                    className="text-left rounded-2xl p-5 bg-[#f6f9f2] dark:bg-forest-800 border border-[#dfe8d5] dark:border-forest-700 hover:border-pistache-400 transition cursor-pointer flex flex-col justify-between gap-4"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-pistache-100 dark:bg-pistache-500/15 text-pistache-700 dark:text-pistache-400 flex items-center justify-center">
+                      <Upload className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="font-bold text-sm text-[#14291a] dark:text-white">Restaurer une sauvegarde</div>
+                      <div className="text-xs text-[#5c7361] dark:text-slate-400 mt-1">
+                        Importez une archive complète (.zip) ou une base SQLite (.db) ZLCompta.
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={seedingDemo}
+                    onClick={handleQuickSeedDemo}
+                    className="text-left rounded-2xl p-5 bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-700 hover:border-pistache-400 transition cursor-pointer flex flex-col justify-between gap-4 disabled:opacity-60"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-pistache-100 dark:bg-pistache-500/15 text-pistache-700 dark:text-pistache-400 flex items-center justify-center">
+                      <Sparkles className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="font-bold text-sm text-[#14291a] dark:text-white">
+                        {seedingDemo ? 'Création en cours...' : 'Charger les dossiers démo'}
+                      </div>
+                      <div className="text-xs text-[#5c7361] dark:text-slate-400 mt-1">
+                        Ajoute SAS Atelier Pistache (RN) &amp; EURL Studio Verveine (RS) avec écritures.
+                      </div>
+                    </div>
+                  </button>
+                </div>
+
+                <div className="pt-2 border-t border-[#eef3e8] dark:border-forest-800 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5c7361] dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-pistache-600" />
+                    Multi-dossiers illimités • Liasses 2033 / 2050-2059 / 2065 / 2035 / 2072 • EDI &amp; FEC
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowBackups(true)}
+                    className="inline-flex items-center gap-1 font-semibold text-pistache-700 dark:text-pistache-400 hover:underline cursor-pointer"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    Gérer le stockage &amp; sauvegardes
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {showNewCompany && (
+        <NewCompanyModal
+          onClose={() => setShowNewCompany(false)}
+          onCreated={(c) => {
+            setShowNewCompany(false)
+            loadCompanies(c.id)
+          }}
+        />
+      )}
+
+      {showBackups && (
+        <BackupRestoreModal
+          onClose={() => setShowBackups(false)}
+          onDataChanged={(selectId) => {
+            loadCompanies(selectId)
+          }}
+        />
+      )}
+
+      {selectedCompany && selectedFy && (
+        <AnomaliesDrawer
+          open={showAnomalies}
+          report={anomalies}
+          loading={anomaliesLoading}
+          companyName={selectedCompany.name}
+          millesime={selectedFy.millesime}
+          onClose={() => setShowAnomalies(false)}
+          onRefresh={() => loadAnomalies()}
+          onNavigateToAnomaly={handleNavigateToAnomaly}
+        />
+      )}
+    </div>
+  )
+}
+
+export default App

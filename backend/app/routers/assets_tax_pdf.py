@@ -1,0 +1,339 @@
+"""
+Router consolidé ZLCompta v2 :
+- Utilisateurs locaux & Rôles PAF
+- Immobilisations (vue complète, cession PCG 2025, 5 éditions PDF dédiées)
+- Catalogue Fiscal Complet (2571..2573, 2069, 1329, 2501/2502, 2067, 2054..2059) + Éditions PDF
+- Éditions PDF États Financiers (Bilan, CR, Balance, Grand Livre, Liasse, TVA)
+- Factur-X Hybride PDF/A-3 (Téléchargement & Import PDF entrant)
+- Clôture d'exercice réelle, Affectation du résultat & À-Nouveaux N+1
+"""
+from datetime import date
+from typing import Optional
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+from ..database import get_db
+from ..models import Company, FacturXInvoice, FiscalYear, LocalUser, TaxFormAdjustment
+from ..schemas import FacturXImportXMLRequest
+from ..services.accounting import compute_financial_statements, compute_general_ledger, compute_trial_balance
+from ..services.assets import dispose_fixed_asset, get_assets_full_overview
+from ..services.closing import check_pre_closing, close_fiscal_year_and_open_next
+from ..services.edi import compute_liasse_fiscale, compute_tva_declaration
+from ..services.facturx import import_facturx_xml
+from ..services.pdf_engine import _eur, build_facturx_hybrid_pdf, build_table_pdf, extract_facturx_from_pdf
+from ..services.tax_forms import compute_all_tax_forms
+
+router = APIRouter(prefix="/api", tags=["ZLCompta v2 — PDF, Immo, Fiscalité Complète, Clôture & Rôles"])
+
+
+class AssetDisposalRequest(BaseModel):
+    fiscal_year_id: int
+    disposal_date: date
+    disposal_price: float = 0.0
+    disposal_type: str = "CESSION"
+
+
+class TaxAdjustmentUpdate(BaseModel):
+    reintegrations_fiscales: float = 0.0
+    deductions_fiscales: float = 0.0
+    deficits_anterieurs: float = 0.0
+    acomptes_is_verses: float = 0.0
+    depenses_cir_personnel: float = 0.0
+    depenses_cir_amort: float = 0.0
+    depenses_cii_pme: float = 0.0
+    dons_mecenat: float = 0.0
+    carry_back_rad: float = 0.0
+    effectif_moyen: int = 8
+    frais_reception: float = 0.0
+    cadeaux_clients: float = 0.0
+
+
+class CloseYearRequest(BaseModel):
+    reserve_legale_pct: float = 5.0
+    dividendes_amount: float = 0.0
+
+
+# --- Rôles Locaux ---
+@router.get("/users")
+def list_local_users(db: Session = Depends(get_db)):
+    users = db.query(LocalUser).order_by(LocalUser.id.asc()).all()
+    return [
+        {"id": u.id, "username": u.username, "full_name": u.full_name, "role": u.role, "email": u.email}
+        for u in users
+    ]
+
+
+# --- Immobilisations & 5 Éditions PDF ---
+@router.get("/companies/{company_id}/assets/full")
+def assets_overview(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    return get_assets_full_overview(db, company_id, fiscal_year_id)
+
+
+@router.post("/companies/{company_id}/assets/{asset_id}/dispose")
+def asset_dispose(company_id: int, asset_id: int, payload: AssetDisposalRequest, db: Session = Depends(get_db)):
+    return dispose_fixed_asset(
+        db, company_id, asset_id, payload.fiscal_year_id, payload.disposal_date, payload.disposal_price, payload.disposal_type
+    )
+
+
+@router.get("/companies/{company_id}/assets/pdf/{report_type}")
+def assets_pdf(
+    company_id: int,
+    report_type: str,  # dotations, rapprochement, inventaire, plan, cessions
+    fiscal_year_id: int = Query(...),
+    db: Session = Depends(get_db),
+):
+    company = db.query(Company).filter(Company.id == company_id).first()
+    data = get_assets_full_overview(db, company_id, fiscal_year_id)
+    hdr = f"{company.name} • SIREN {company.siren} • Millésime {data['millesime']}"
+
+    if report_type == "dotations":
+        pdf = build_table_pdf(
+            title="ÉTAT DES DOTATIONS AUX AMORTISSEMENTS",
+            subtitle=f"Exercice {data['millesime']} — Linéaire, Dégressif & Dérogatoire",
+            company_header=hdr,
+            headers=["Immobilisation", "Compte", "Méthode", "Brut", "Dot. Éco.", "Dot. Dérog.", "Cumul Fin", "VNC Fin"],
+            rows=[
+                [r["name"], r["asset_account"], r["method"], _eur(r["acquisition_value"]), _eur(r["dotation_economique"]), _eur(r["dotation_derogatoire"]), _eur(r["cumul_fin"]), _eur(r["vnc_fin"])]
+                for r in data["dotations"]
+            ],
+            landscape_mode=True,
+        )
+    elif report_type == "rapprochement":
+        pdf = build_table_pdf(
+            title="ÉTAT DE RAPPROCHEMENT IMMOBILISATIONS ↔ COMPTABILITÉ GÉNÉRALE",
+            subtitle=f"Contrôle des classes 20/21, 28 et 681 — Écarts détectés : {data['summary']['reconciliation_gaps']}",
+            company_header=hdr,
+            headers=["Catégorie", "Compte PCG", "Fichier Immobilisations", "Comptabilité Générale", "Écart", "Statut"],
+            rows=[
+                [r["type"], r["account_num"], _eur(r["montant_fichier_immo"]), _eur(r["montant_comptabilite"]), _eur(r["ecart"]), r["status"]]
+                for r in data["reconciliation"]
+            ],
+            landscape_mode=True,
+        )
+    elif report_type == "inventaire":
+        pdf = build_table_pdf(
+            title="INVENTAIRE DÉTAILLÉ DES IMMOBILISATIONS",
+            subtitle=f"Total Brut : {_eur(data['summary']['total_brut'])} • Total VNC : {_eur(data['summary']['total_vnc'])}",
+            company_header=hdr,
+            headers=["N° Inventaire", "Désignation", "Localisation", "Compte", "Acquis le", "Valeur Brute", "Cumul Amort.", "VNC"],
+            rows=[
+                [r["serial_number"], r["name"], r["location"], r["asset_account"], r["acquisition_date"], _eur(r["acquisition_value"]), _eur(r["cumul_amortissements"]), _eur(r["vnc"])]
+                for r in data["inventory"]
+            ],
+            landscape_mode=True,
+        )
+    elif report_type == "plan":
+        rows = []
+        for a in data["inventory"]:
+            for p in a["plan"]:
+                rows.append([a["name"], str(p["year"]), _eur(p["dotation_economique"]), _eur(p["dotation_fiscale"]), _eur(p["dotation_derogatoire"]), _eur(p["cumul_economique"]), _eur(p["vnc_fin"])])
+        pdf = build_table_pdf(
+            title="PLAN D'AMORTISSEMENT PLURIANNUEL DES IMMOBILISATIONS",
+            subtitle="Échéancier économique, fiscal et dérogatoire par bien",
+            company_header=hdr,
+            headers=["Immobilisation", "Année", "Dot. Éco.", "Dot. Fiscale", "Dot. Dérog.", "Cumul Éco.", "VNC Fin"],
+            rows=rows,
+            landscape_mode=True,
+        )
+    else:  # cessions
+        pdf = build_table_pdf(
+            title="TABLEAU DES CESSIONS & SORTIES D'IMMOBILISATIONS (PCG 2025 / 2059-A)",
+            subtitle="Qualification Plus/Moins-Values Court Terme & Long Terme",
+            company_header=hdr,
+            headers=["Immobilisation", "Type", "Date Sortie", "Brut", "Amort.", "VNC (657)", "Prix (757)", "PV / MV", "2059-A"],
+            rows=[
+                [r["name"], r["disposal_type"], r["disposal_date"], _eur(r["acquisition_value"]), _eur(r["cumul_amortissements"]), _eur(r["vnc_cession"]), _eur(r["disposal_price"]), _eur(r["plus_moins_value"]), r["qualification_2059a"]]
+                for r in data["disposals"]
+            ],
+            landscape_mode=True,
+        )
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="immo-{report_type}-{data["millesime"]}.pdf"'})
+
+
+# --- Catalogue Fiscal Complet & PDF ---
+@router.get("/companies/{company_id}/tax-forms")
+def get_tax_forms(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    return compute_all_tax_forms(db, company_id, fiscal_year_id)
+
+
+@router.put("/companies/{company_id}/tax-forms/adjustments")
+def update_tax_adjustments(company_id: int, fiscal_year_id: int = Query(...), payload: TaxAdjustmentUpdate = ..., db: Session = Depends(get_db)):
+    adj = (
+        db.query(TaxFormAdjustment)
+        .filter(TaxFormAdjustment.company_id == company_id, TaxFormAdjustment.fiscal_year_id == fiscal_year_id)
+        .first()
+    )
+    if not adj:
+        adj = TaxFormAdjustment(company_id=company_id, fiscal_year_id=fiscal_year_id)
+        db.add(adj)
+    for k, v in payload.model_dump().items():
+        setattr(adj, k, v)
+    db.commit()
+    return compute_all_tax_forms(db, company_id, fiscal_year_id)
+
+
+@router.get("/companies/{company_id}/tax-forms/{form_code}/pdf")
+def download_tax_form_pdf(company_id: int, form_code: str, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    company = db.query(Company).filter(Company.id == company_id).first()
+    data = compute_all_tax_forms(db, company_id, fiscal_year_id)
+    form = next((f for f in data["forms"] if f["code"].lower() == form_code.lower()), None)
+    if not form:
+        raise HTTPException(status_code=404, detail=f"Formulaire {form_code} introuvable.")
+    pdf = build_table_pdf(
+        title=f"FORMULAIRE DGFiP {form['code']} — {form['title']}",
+        subtitle=f"Millésime {data['millesime']} • Filière {form['edi_channel']}",
+        company_header=f"{company.name} • SIREN {company.siren} • Régime {company.tax_regime}",
+        headers=["Code Rubrique", "Désignation", "Montant / Valeur"],
+        rows=[[l["code"], l["label"], _eur(l["value"])] for l in form["lines"]],
+    )
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{form["code"]}-{data["millesime"]}.pdf"'})
+
+
+# --- Éditions PDF Comptables (Bilan, CR, Balance, Grand Livre, Liasse, TVA) ---
+@router.get("/companies/{company_id}/statements/pdf/{doc_type}")
+def download_statement_pdf(
+    company_id: int,
+    doc_type: str,  # bilan, cr, balance, grand-livre, liasse, tva
+    fiscal_year_id: int = Query(...),
+    db: Session = Depends(get_db),
+):
+    company = db.query(Company).filter(Company.id == company_id).first()
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id).first()
+    hdr = f"{company.name} • SIREN {company.siren} • {fy.label} (Millésime {fy.millesime})"
+
+    if doc_type == "bilan":
+        stmts = compute_financial_statements(db, company_id, fiscal_year_id)
+        a, p = stmts["bilan"]["actif"], stmts["bilan"]["passif"]
+        rows = [
+            ["ACTIF IMMOBILISÉ", _eur(a["total_actif_immobilise"]), "CAPITAUX PROPRES", _eur(p["total_capitaux_propres"])],
+            ["  Immobilisations incorporelles", _eur(a["immobilisations_incorporelles"]["net"]), "  Capital social", _eur(p["capital_social"])],
+            ["  Immobilisations corporelles", _eur(a["immobilisations_corporelles"]["net"]), "  Réserves & RAN", _eur(p["reserves"] + p["report_a_nouveau"])],
+            ["ACTIF CIRCULANT", _eur(a["total_actif_circulant"]), "  Résultat de l'exercice", _eur(p["resultat_exercice"])],
+            ["  Créances clients", _eur(a["creances_clients"]), "PROVISIONS & DETTES", _eur(p["provisions_risques_charges"] + p["total_dettes"])],
+            ["  Créances fiscales / CCA", _eur(a["creances_fiscales_sociales"] + a["charges_constatees_avance"]), "  Dettes financières", _eur(p["dettes_financieres"])],
+            ["  Disponibilités", _eur(a["disponibilites"]), "  Dettes fournisseurs/fisc./soc.", _eur(p["dettes_fournisseurs"] + p["dettes_fiscales"] + p["dettes_sociales"])],
+            ["TOTAL GÉNÉRAL ACTIF", _eur(a["total_actif"]), "TOTAL GÉNÉRAL PASSIF", _eur(p["total_passif"])],
+        ]
+        pdf = build_table_pdf("BILAN COMPTABLE AVANT RÉPARTITION (PCG 2025)", f"Norme {fy.pcg_version}", hdr, ["Actif", "Net N", "Passif", "Net N"], rows, landscape_mode=True)
+    elif doc_type == "cr":
+        stmts = compute_financial_statements(db, company_id, fiscal_year_id)
+        cr = stmts["compte_de_resultat"]
+        rows = [
+            ["Chiffre d'affaires net", _eur(cr["chiffre_affaires"])],
+            ["Total produits d'exploitation", _eur(cr["total_produits_exploitation"])],
+            ["Achats consommés & charges externes", _eur(-cr["achats_consommes"] - cr["autres_achats_charges_externes"])],
+            ["Impôts, taxes et charges de personnel", _eur(-cr["impots_taxes"] - cr["charges_personnel"])],
+            ["Dotations aux amortissements", _eur(-cr["dotations_amortissements"])],
+            ["RÉSULTAT D'EXPLOITATION", _eur(cr["resultat_exploitation"])],
+            ["Résultat financier", _eur(cr["resultat_financier"])],
+            ["Résultat exceptionnel (majeur & inhabituel)", _eur(cr["resultat_exceptionnel"])],
+            ["Impôt sur les bénéfices (IS)", _eur(-cr["impot_sur_benefices"])],
+            ["RÉSULTAT NET DE L'EXERCICE", _eur(cr["resultat_net"])],
+        ]
+        pdf = build_table_pdf("COMPTE DE RÉSULTAT EN LISTE (ANC 2022-06)", f"Norme {fy.pcg_version}", hdr, ["Rubrique", "Montant N"], rows)
+    elif doc_type == "balance":
+        rows_b = compute_trial_balance(db, company_id, fiscal_year_id)
+        pdf = build_table_pdf(
+            "BALANCE GÉNÉRALE DES COMPTES",
+            f"{len(rows_b)} comptes mouvementés",
+            hdr,
+            ["Compte", "Libellé", "Débit", "Crédit", "Solde Déb.", "Solde Créd."],
+            [[r["account_num"], r["account_label"][:42], _eur(r["debit"]), _eur(r["credit"]), _eur(r["solde_debiteur"]), _eur(r["solde_crediteur"])] for r in rows_b],
+            landscape_mode=True,
+        )
+    elif doc_type == "grand-livre":
+        gl = compute_general_ledger(db, company_id, fiscal_year_id)
+        rows_gl = []
+        for acc in gl:
+            for m in acc["movements"]:
+                rows_gl.append([acc["account_num"], m["ecriture_date"], m["piece_ref"], m["line_label"][:40], _eur(m["debit"]), _eur(m["credit"]), _eur(m["solde_cumule"])])
+        pdf = build_table_pdf("GRAND LIVRE GÉNÉRAL", f"{len(rows_gl)} lignes comptables", hdr, ["Compte", "Date", "Pièce", "Libellé", "Débit", "Crédit", "Cumul"], rows_gl, landscape_mode=True)
+    elif doc_type == "liasse":
+        liasse = compute_liasse_fiscale(db, company_id, fiscal_year_id)
+        rows_l = []
+        for t in liasse["tables"]:
+            for c in t["codes"]:
+                rows_l.append([t["form"], c["code"], c["label"], _eur(c["value"])])
+        pdf = build_table_pdf(f"LIASSE FISCALE {liasse['form_set']}", f"Millésime {fy.millesime}", hdr, ["Tableau", "Code", "Rubrique", "Montant"], rows_l)
+    else:
+        tva = compute_tva_declaration(db, company_id, fiscal_year_id)
+        pdf = build_table_pdf(f"DÉCLARATION DE TVA — {tva['form']}", f"Millésime {fy.millesime}", hdr, ["Ligne", "Désignation", "Montant"], [[l["code"], l["label"], _eur(l["amount"])] for l in tva["lines"]])
+
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{doc_type}-{fy.millesime}.pdf"'})
+
+
+# --- Factur-X Hybride PDF/A-3 Réel (Export & Import PDF) ---
+@router.get("/companies/{company_id}/facturx/{invoice_id}/pdf")
+def download_facturx_hybrid_pdf(company_id: int, invoice_id: int, db: Session = Depends(get_db)):
+    company = db.query(Company).filter(Company.id == company_id).first()
+    inv = db.query(FacturXInvoice).filter(FacturXInvoice.id == invoice_id, FacturXInvoice.company_id == company_id).first()
+    if not inv:
+        raise HTTPException(status_code=404, detail="Facture Factur-X introuvable.")
+    pdf_bytes = build_facturx_hybrid_pdf(
+        company_name=company.name,
+        company_siren=company.siren,
+        invoice_number=inv.invoice_number,
+        issue_date=str(inv.issue_date),
+        due_date=str(inv.due_date),
+        counterparty_name=inv.counterparty_name,
+        counterparty_siren=inv.counterparty_siren,
+        operation_category=inv.operation_category,
+        amount_ht=inv.amount_ht,
+        tva_rate=inv.tva_rate,
+        amount_tva=inv.amount_tva,
+        amount_ttc=inv.amount_ttc,
+        xml_payload=inv.xml_payload,
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{inv.invoice_number}-facturx.pdf"'},
+    )
+
+
+@router.post("/companies/{company_id}/facturx/import-pdf")
+async def import_facturx_pdf(
+    company_id: int,
+    fiscal_year_id: int = Query(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    pdf_bytes = await file.read()
+    try:
+        xml_name, xml_str = extract_facturx_from_pdf(pdf_bytes)
+        inv = import_facturx_xml(
+            db,
+            company_id,
+            FacturXImportXMLRequest(fiscal_year_id=fiscal_year_id, xml_content=xml_str, direction="ENTRANTE", auto_book=True),
+        )
+        return {"extracted_xml_filename": xml_name, "id": inv.id, "invoice_number": inv.invoice_number, "amount_ttc": inv.amount_ttc}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Import PDF Factur-X échoué : {exc}")
+
+
+# --- Clôture d'exercice réelle & À-Nouveaux N+1 ---
+@router.get("/companies/{company_id}/fiscal-years/{fiscal_year_id}/pre-close")
+def get_pre_close(company_id: int, fiscal_year_id: int, db: Session = Depends(get_db)):
+    return check_pre_closing(db, company_id, fiscal_year_id)
+
+
+@router.post("/companies/{company_id}/fiscal-years/{fiscal_year_id}/close")
+def post_close_year(
+    company_id: int,
+    fiscal_year_id: int,
+    payload: CloseYearRequest,
+    x_zl_actor: str = Header(default="Claire Moreau (EC)", alias="X-ZL-Actor"),
+    x_zl_role: str = Header(default="EXPERT_COMPTABLE", alias="X-ZL-Role"),
+    db: Session = Depends(get_db),
+):
+    return close_fiscal_year_and_open_next(
+        db,
+        company_id,
+        fiscal_year_id,
+        reserve_legale_pct=payload.reserve_legale_pct,
+        dividendes_amount=payload.dividendes_amount,
+        actor_name=x_zl_actor,
+        actor_role=x_zl_role,
+    )

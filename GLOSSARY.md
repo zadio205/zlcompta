@@ -1,0 +1,57 @@
+# ZLCompta — Glossaire du Domaine Comptable & Fiscal
+
+Vocabulaire canonique de la suite comptable et fiscale française **ZLCompta** (PCG 2025 ANC 2022-06, EDI DGFiP, FEC, Immobilisations, Factur-X et modules d'audit).
+
+## Entités & Périodes
+
+**Dossier**:
+Une entité juridique française tenue dans ZLCompta, identifiée de manière unique par son SIREN, son régime fiscal (Réel Normal ou Réel Simplifié) et son régime d'imposition (IS ou IR-BIC).
+_Avoid_: Entreprise, société, tenant, client
+
+**Exercice**:
+Une période comptable bornée par une date d'ouverture et une date de clôture, rattachée à un **Dossier** et gouvernée par un **Millésime**.
+_Avoid_: Année fiscale, période
+
+**Millésime**:
+Une version annuelle des normes comptables et fiscales françaises (2024, 2025 PCG ANC 2022-06, 2026 Factur-X) définissant les taux d'impôts, les comptes autorisés et les maquettes CERFA/EDIFACT applicables à un **Exercice**.
+_Avoid_: Version, campagne, année
+
+## Saisie & Intangibilité
+
+**Pièce Justificative**:
+Un document comptable source (facture Factur-X, relevé bancaire, bordereau fiscal) qui justifie une ou plusieurs **Écritures Comptables**.
+_Avoid_: Document, justificatif, fichier
+
+**Écriture Comptable**:
+Un enregistrement équilibré (Débit = Crédit) composé d'au moins deux lignes imputées sur des comptes du Plan Comptable Général dans un journal d'un **Exercice**.
+_Avoid_: Transaction, mouvement, ligne
+
+**Écriture Ouverte**:
+Une **Écriture Comptable** enregistrée et modifiable librement jusqu'à validation ou clôture de période, affichée directement dans les journaux sans mention ni badge « brouillon/brouillard ».
+_Avoid_: Brouillon, brouillard, draft
+
+**Écriture Validée**:
+Une **Écriture Comptable** définitivement figée, immuable, dotée d'une `ValidDate` conforme au **FEC** et scellée cryptographiquement dans la **Chaîne PAF**.
+_Avoid_: Écriture fermée, écriture archivée
+
+**Chaîne PAF**:
+Le registre cryptographique chaîné en SHA-256 garantissant la Piste d'Audit Fiable et l'intangibilité mathématique des **Écritures Validées**, des **Transmissions EDI** et des **Pièces Justificatives** scellées.
+_Avoid_: Blockchain, log d'audit, historique
+
+## États, Fiscalité & Immobilisations
+
+**FEC**:
+Le Fichier des Écritures Comptables normalisé à 18 colonnes conforme à l'article A.47 A-1 du Livre des Procédures Fiscales, généré pour un **Exercice** d'un **Dossier**.
+_Avoid_: Export comptable, fichier fiscal
+
+**Liasse & Formulaire Fiscal**:
+Un imprimé réglementaire DGFiP (2050–2059, 2033-A..G, 2571-SD, 2572-SD, 2573-SD, 2069-RCI/A/M, CA3/CA12, 1329, 2501, 2067) calculé à partir de la balance d'un **Exercice** selon son **Millésime** et éditable en PDF ou télétransmis en **Transmission EDI**.
+_Avoid_: Déclaration, tableau fiscal, rapport
+
+**Transmission EDI**:
+Un flux EDIFACT D00B généré selon les cahiers des charges EDIFICAS/DGFiP (`EDI-TDFC`, `EDI-TVA`, `EDI-PAIEMENT`) accompagné de ses accusés `CONTRL` et `AUTACK`.
+_Avoid_: Envoi fiscal, fichier EDI
+
+**Immobilisation**:
+Un actif durable suivi individuellement avec son plan d'amortissement (linéaire, dégressif ou dérogatoire), ses dotations, ses cessions et son rapprochement avec la comptabilité générale.
+_Avoid_: Actif fixe, matériel, bien

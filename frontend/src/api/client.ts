@@ -1,0 +1,727 @@
+const API_BASE =
+  (import.meta as any).env?.VITE_API_URL ||
+  ((import.meta as any).env?.PROD ? '/api' : 'http://127.0.0.1:8000/api')
+
+let currentActor = { name: 'Claire Moreau (Expert-Comptable)', role: 'EXPERT_COMPTABLE' }
+
+export function setApiActor(name: string, role: string) {
+  currentActor = { name, role }
+}
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const isFormData = options?.body instanceof FormData
+  const headers: Record<string, string> = {
+    'X-ZL-Actor': currentActor.name,
+    'X-ZL-Role': currentActor.role,
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+    ...((options?.headers as Record<string, string>) || {}),
+  }
+  const res = await fetch(`${API_BASE}${path}`, { ...options, headers })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }))
+    throw new Error(err.detail || `Erreur HTTP ${res.status}`)
+  }
+  return res.json()
+}
+
+export const api = {
+  // Users / Roles
+  listUsers: () => request<any[]>('/users'),
+
+  // Companies & Millesimes
+  listCompanies: () => request<any[]>('/companies'),
+  getCompanyProfile: (companyId: number) => request<any>(`/companies/${companyId}`),
+  updateCompanyProfile: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  createFiscalYear: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/fiscal-years`, { method: 'POST', body: JSON.stringify(data) }),
+  createCompany: (data: any) => request<any>('/companies', { method: 'POST', body: JSON.stringify(data) }),
+  listMillesimes: () => request<any[]>('/companies/millesimes/catalog'),
+
+  // Accounting
+  listAccounts: (companyId: number) => request<any[]>(`/companies/${companyId}/accounts`),
+  createAccount: (companyId: number, data: { number: string; label: string; category?: string; tva_default_rate?: number }) =>
+    request<any>(`/companies/${companyId}/accounts`, { method: 'POST', body: JSON.stringify(data) }),
+  listJournals: (companyId: number) => request<any[]>(`/companies/${companyId}/journals`),
+  listEntries: (companyId: number, fyId: number, journalCode?: string) =>
+    request<any[]>(
+      `/companies/${companyId}/entries?fiscal_year_id=${fyId}${journalCode ? `&journal_code=${journalCode}` : ''}`
+    ),
+  createEntry: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/entries`, { method: 'POST', body: JSON.stringify(data) }),
+  updateEntry: (companyId: number, entryId: number, data: any) =>
+    request<any>(`/companies/${companyId}/entries/${entryId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteEntry: (companyId: number, entryId: number) =>
+    request<any>(`/companies/${companyId}/entries/${entryId}`, { method: 'DELETE' }),
+  createGuidedEntry: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/entries/guided`, { method: 'POST', body: JSON.stringify(data) }),
+  validateEntry: (companyId: number, entryId: number) =>
+    request<any>(`/companies/${companyId}/entries/${entryId}/validate`, { method: 'POST' }),
+  extourneEntry: (companyId: number, entryId: number, extourneDate: string, validateImmediately = false) =>
+    request<any>(`/companies/${companyId}/entries/${entryId}/extourne`, {
+      method: 'POST',
+      body: JSON.stringify({ extourne_date: extourneDate, validate_immediately: validateImmediately }),
+    }),
+  validateEntriesBatch: (companyId: number, entryIds: number[]) =>
+    request<any>(`/companies/${companyId}/entries/validate-batch`, {
+      method: 'POST',
+      body: JSON.stringify({ entry_ids: entryIds }),
+    }),
+  validateAllDrafts: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/entries/validate-all?fiscal_year_id=${fyId}`, { method: 'POST' }),
+  applyLettrage: (companyId: number, lineIds: number[], letterCode?: string) =>
+    request<any>(`/companies/${companyId}/lettrage`, {
+      method: 'POST',
+      body: JSON.stringify({ line_ids: lineIds, letter_code: letterCode }),
+    }),
+  getTrialBalance: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/trial-balance?fiscal_year_id=${fyId}`),
+  getGeneralLedger: (companyId: number, fyId: number, prefix?: string) =>
+    request<any[]>(
+      `/companies/${companyId}/general-ledger?fiscal_year_id=${fyId}${prefix ? `&account_prefix=${prefix}` : ''}`
+    ),
+
+  // Financial Statements, PDFs, FEC & Closing
+  getStatements: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/financial-statements?fiscal_year_id=${fyId}`),
+  getStatementPdfUrl: (companyId: number, fyId: number, docType: string) =>
+    `${API_BASE}/companies/${companyId}/statements/pdf/${docType}?fiscal_year_id=${fyId}`,
+  validateFec: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/fec/validate?fiscal_year_id=${fyId}`),
+  getFecDownloadUrl: (companyId: number, fyId: number) =>
+    `${API_BASE}/companies/${companyId}/fec/download?fiscal_year_id=${fyId}`,
+  getPreClose: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/fiscal-years/${fyId}/pre-close`),
+  closeFiscalYear: (companyId: number, fyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/fiscal-years/${fyId}/close`, { method: 'POST', body: JSON.stringify(data) }),
+
+  // Assets & 5 PDFs
+  getAssetsFull: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/assets/full?fiscal_year_id=${fyId}`),
+  createAsset: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/continuous/assets`, { method: 'POST', body: JSON.stringify(data) }),
+  disposeAsset: (companyId: number, assetId: number, data: any) =>
+    request<any>(`/companies/${companyId}/assets/${assetId}/dispose`, { method: 'POST', body: JSON.stringify(data) }),
+  getAssetPdfUrl: (companyId: number, fyId: number, reportType: string) =>
+    `${API_BASE}/companies/${companyId}/assets/pdf/${reportType}?fiscal_year_id=${fyId}`,
+
+  // Banking (Powens & EBICS jedeclare)
+  getBankingState: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/banking/state?fiscal_year_id=${fyId}`),
+  syncBankConnection: (companyId: number, connId: number) =>
+    request<any>(`/companies/${companyId}/banking/connections/${connId}/sync`, { method: 'POST' }),
+  bookBankTx: (companyId: number, txId: number, fyId: number, targetAccount?: string) =>
+    request<any>(
+      `/companies/${companyId}/banking/transactions/${txId}/book?fiscal_year_id=${fyId}${targetAccount ? `&target_account=${targetAccount}` : ''}`,
+      { method: 'POST' }
+    ),
+  importBankStatement: (companyId: number, formatType: string, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<any>(`/companies/${companyId}/banking/import-statement?format_type=${formatType}`, {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  getBankReconciliationPdfUrl: (companyId: number, fyId: number) =>
+    `${API_BASE}/companies/${companyId}/banking/reconciliation/pdf?fiscal_year_id=${fyId}`,
+
+  // EDI & Full Tax Forms
+  getLiasse: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/edi/liasse?fiscal_year_id=${fyId}`),
+  getTva: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/edi/tva?fiscal_year_id=${fyId}`),
+  getTaxForms: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/tax-forms?fiscal_year_id=${fyId}`),
+  updateTaxAdjustments: (companyId: number, fyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/tax-forms/adjustments?fiscal_year_id=${fyId}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  getTaxFormPdfUrl: (companyId: number, fyId: number, formCode: string) =>
+    `${API_BASE}/companies/${companyId}/tax-forms/${formCode}/pdf?fiscal_year_id=${fyId}`,
+  listEdiTransmissions: (companyId: number) => request<any[]>(`/companies/${companyId}/edi/transmissions`),
+  generateEdi: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/edi/generate`, { method: 'POST', body: JSON.stringify(data) }),
+
+  // Passerelle EDI-TDFC découplée (/api/edi/*)
+  previewEdiLiasse: (data: {
+    company_id: number
+    fiscal_year_id: number
+    millesime?: number
+    regime?: string
+    tax_system?: string
+    sci_complete?: boolean
+    zone_overrides?: Record<string, Record<string, number | string>>
+  }) => request<any>('/edi/preview', { method: 'POST', body: JSON.stringify(data) }),
+  validateEdiGateway: (data: {
+    company_id?: number
+    fiscal_year_id?: number
+    millesime?: number
+    regime?: string
+    tax_system?: string
+    sci_complete?: boolean
+    zone_overrides?: Record<string, Record<string, number | string>>
+    pivot?: any
+    provider_mode?: string
+  }) => request<any>('/edi/validate', { method: 'POST', body: JSON.stringify(data) }),
+  submitEdiGateway: (data: {
+    company_id: number
+    fiscal_year_id?: number
+    millesime?: number
+    regime?: string
+    tax_system?: string
+    sci_complete?: boolean
+    zone_overrides?: Record<string, Record<string, number | string>>
+    pivot?: any
+    provider_mode?: string
+    simulate_outcome?: 'ACCEPTED' | 'REJECTED' | 'SUBMITTED'
+  }) => request<any>('/edi/submit', { method: 'POST', body: JSON.stringify(data) }),
+  listEdiGatewayTransmissions: (companyId: number) =>
+    request<any[]>(`/edi/transmissions?company_id=${companyId}`),
+  refreshEdiTransmissionStatus: (transmissionId: number) =>
+    request<any>(`/edi/transmissions/${transmissionId}/status`),
+  getEdiReceiptUrl: (transmissionId: number) =>
+    `${API_BASE}/edi/transmissions/${transmissionId}/receipt`,
+
+  // Module EDIFICAS (jedeclare.com / Net-Déclaration — EDI-TDFC & EDI-TVA)
+  getEdificasConfig: (companyId?: number) =>
+    request<any>(`/edi-edificas/config${companyId ? `?company_id=${companyId}` : ''}`),
+  saveEdificasConfig: (data: any) =>
+    request<any>('/edi-edificas/config', { method: 'PUT', body: JSON.stringify(data) }),
+  validateEdificas: (data: {
+    company_id: number
+    fiscal_year_id: number
+    flow_type: 'TDFC' | 'TVA'
+    millesime?: number
+    selected_forms?: string[]
+    period_label?: string
+  }) => request<any>('/edi-edificas/validate', { method: 'POST', body: JSON.stringify(data) }),
+  buildEdificas: (data: {
+    company_id: number
+    fiscal_year_id: number
+    flow_type: 'TDFC' | 'TVA'
+    millesime?: number
+    selected_forms?: string[]
+    period_label?: string
+    partner_override?: string
+  }) => request<any>('/edi-edificas/build', { method: 'POST', body: JSON.stringify(data) }),
+  sendEdificas: (data: {
+    company_id: number
+    fiscal_year_id: number
+    flow_type: 'TDFC' | 'TVA'
+    millesime?: number
+    selected_forms?: string[]
+    period_label?: string
+    partner_override?: string
+    transmission_id?: number
+  }) => request<any>('/edi-edificas/send', { method: 'POST', body: JSON.stringify(data) }),
+  listEdificasTransmissions: (companyId: number, flowType?: 'TDFC' | 'TVA') =>
+    request<any[]>(
+      `/edi-edificas/transmissions?company_id=${companyId}${flowType ? `&flow_type=${flowType}` : ''}`
+    ),
+  getEdificasDownloadUrl: (txId: number) => `${API_BASE}/edi-edificas/transmissions/${txId}/download`,
+  syncEdificasAck: (txId: number, simulateOutcome?: 'ACS' | 'ARS') =>
+    request<any>(`/edi-edificas/transmissions/${txId}/sync-ack`, {
+      method: 'POST',
+      body: JSON.stringify(simulateOutcome ? { simulate_outcome: simulateOutcome } : {}),
+    }),
+  verifyEdificasReturn: (file: File, transmissionId?: number) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<any>(
+      `/edi-edificas/verify-return${transmissionId ? `?transmission_id=${transmissionId}` : ''}`,
+      { method: 'POST', body: fd }
+    )
+  },
+  getEdificasSpec2027: () => request<any>('/edi-edificas/spec-2027'),
+  getEdiZoneBreakdown: (params: {
+    company_id: number
+    fiscal_year_id: number
+    form_code: string
+    zone_code: string
+    millesime?: number
+    regime?: string
+    tax_system?: string
+  }) => {
+    const qs = new URLSearchParams({
+      company_id: String(params.company_id),
+      fiscal_year_id: String(params.fiscal_year_id),
+      form_code: params.form_code,
+      zone_code: params.zone_code,
+    })
+    if (params.millesime) qs.set('millesime', String(params.millesime))
+    if (params.regime) qs.set('regime', params.regime)
+    if (params.tax_system) qs.set('tax_system', params.tax_system)
+    return request<any>(`/edi/zone-breakdown?${qs.toString()}`)
+  },
+  saveEdiOverride: (data: {
+    company_id: number
+    fiscal_year_id: number
+    millesime?: number
+    form_code: string
+    zone_code: string
+    override_value: number | string
+    reason: string
+    regime?: string
+    tax_system?: string
+    sci_complete?: boolean
+  }) => request<any>('/edi/overrides', { method: 'PUT', body: JSON.stringify(data) }),
+  deleteEdiOverride: (params: {
+    company_id: number
+    fiscal_year_id: number
+    form_code: string
+    zone_code: string
+    millesime?: number
+    regime?: string
+    tax_system?: string
+    sci_complete?: boolean
+  }) => {
+    const qs = new URLSearchParams({
+      company_id: String(params.company_id),
+      fiscal_year_id: String(params.fiscal_year_id),
+      form_code: params.form_code,
+      zone_code: params.zone_code,
+    })
+    if (params.millesime) qs.set('millesime', String(params.millesime))
+    if (params.regime) qs.set('regime', params.regime)
+    if (params.tax_system) qs.set('tax_system', params.tax_system)
+    if (params.sci_complete) qs.set('sci_complete', 'true')
+    return request<any>(`/edi/overrides?${qs.toString()}`, { method: 'DELETE' })
+  },
+
+  // Plaquette & Formulaires CERFA + Mise à jour Millésimes
+  getPlaquetteCatalog: (companyId: number, fyId: number, millesime?: number) =>
+    request<any>(
+      `/companies/${companyId}/plaquette/catalog?fiscal_year_id=${fyId}${millesime ? `&millesime=${millesime}` : ''}`
+    ),
+  getPlaquettePdfUrl: (
+    companyId: number,
+    fyId: number,
+    codes: string[],
+    disposition: 'inline' | 'attachment' = 'inline',
+    millesime?: number
+  ) =>
+    `${API_BASE}/companies/${companyId}/plaquette/pdf?fiscal_year_id=${fyId}&codes=${encodeURIComponent(codes.join(','))}&disposition=${disposition}${millesime ? `&millesime=${millesime}` : ''}`,
+  sendPlaquetteEdiTdfc: (companyId: number, fyId: number, selectedCodes: string[]) =>
+    request<any>(`/companies/${companyId}/plaquette/send-edi-tdfc`, {
+      method: 'POST',
+      body: JSON.stringify({ fiscal_year_id: fyId, selected_codes: selectedCodes }),
+    }),
+  listMillesimesV2: () => request<any[]>('/millesimes'),
+  cloneMillesime: (data: any) => request<any>('/millesimes/clone', { method: 'POST', body: JSON.stringify(data) }),
+  updateMillesime: (year: number, data: any) =>
+    request<any>(`/millesimes/${year}`, { method: 'PUT', body: JSON.stringify(data) }),
+  importMillesimeFile: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<any>('/millesimes/import', { method: 'POST', body: fd })
+  },
+  getMillesimeExportUrl: (year: number) => `${API_BASE}/millesimes/${year}/export`,
+
+  // Innovations
+  getForensic: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/forensic?fiscal_year_id=${fyId}`),
+  getPafChain: (companyId: number) => request<any>(`/companies/${companyId}/paf-chain`),
+  getContinuous: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/continuous?fiscal_year_id=${fyId}`),
+  runDepreciation: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/continuous/run-depreciation?fiscal_year_id=${fyId}`, { method: 'POST' }),
+  createCutoff: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/continuous/cutoff`, { method: 'POST', body: JSON.stringify(data) }),
+  getCarbonCare: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/carbon-care?fiscal_year_id=${fyId}`),
+  addCareItem: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/carbon-care/items`, { method: 'POST', body: JSON.stringify(data) }),
+  listFacturX: (companyId: number) => request<any[]>(`/companies/${companyId}/facturx`),
+  createFacturX: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/facturx`, { method: 'POST', body: JSON.stringify(data) }),
+  importFacturXXml: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/facturx/import-xml`, { method: 'POST', body: JSON.stringify(data) }),
+  importFacturXPdf: (companyId: number, fyId: number, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<any>(`/companies/${companyId}/facturx/import-pdf?fiscal_year_id=${fyId}`, {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  getFacturXPdfUrl: (companyId: number, invoiceId: number) =>
+    `${API_BASE}/companies/${companyId}/facturx/${invoiceId}/pdf`,
+  updateFacturXStatus: (companyId: number, invoiceId: number, status: string) =>
+    request<any>(`/companies/${companyId}/facturx/${invoiceId}/status?status=${status}`, { method: 'PATCH' }),
+
+  // === ZLCompta v3 Suite ===
+  getRevision: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/revision?fiscal_year_id=${fyId}`),
+  patchRevisionCycle: (companyId: number, cycleId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/revision/cycles/${cycleId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  getAccountWorkpaper: (companyId: number, fyId: number, accountNum: string, compAuxNum?: string | null) =>
+    request<any>(
+      `/companies/${companyId}/v3/revision/accounts/${accountNum}?fiscal_year_id=${fyId}${compAuxNum ? `&comp_aux_num=${encodeURIComponent(compAuxNum)}` : ''}`
+    ),
+  patchAccountRevision: (companyId: number, fyId: number, accountNum: string, data: any, compAuxNum?: string | null) =>
+    request<any>(
+      `/companies/${companyId}/v3/revision/accounts/${accountNum}?fiscal_year_id=${fyId}${compAuxNum ? `&comp_aux_num=${encodeURIComponent(compAuxNum)}` : ''}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      }
+    ),
+  toggleLinePointage: (companyId: number, lineId: number) =>
+    request<any>(`/companies/${companyId}/v3/revision/lines/${lineId}/toggle-point`, { method: 'POST' }),
+  pointAllAccountLines: (companyId: number, fyId: number, accountNum: string, pointed = true, compAuxNum?: string | null) =>
+    request<any>(
+      `/companies/${companyId}/v3/revision/accounts/${accountNum}/point-all?fiscal_year_id=${fyId}&pointed=${pointed}${compAuxNum ? `&comp_aux_num=${encodeURIComponent(compAuxNum)}` : ''}`,
+      {
+        method: 'POST',
+      }
+    ),
+  reclassifyLine: (companyId: number, lineId: number, newAccountNum: string) =>
+    request<any>(`/companies/${companyId}/v3/revision/lines/${lineId}/reclassify`, {
+      method: 'POST',
+      body: JSON.stringify({ new_account_num: newAccountNum }),
+    }),
+  postRevisionOd: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/revision/od`, { method: 'POST', body: JSON.stringify(data) }),
+  getTvaCadrage: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/revision/tva/cadrage?fiscal_year_id=${fyId}`),
+  generateTvaOd: (
+    companyId: number,
+    data: { fiscal_year_id: number; mode: 'CA3' | 'REGULARISATION'; period_label?: string; od_date?: string }
+  ) =>
+    request<any>(`/companies/${companyId}/v3/revision/tva/generate-od`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  getRevisionCyclePdfUrl: (companyId: number, fyId: number, cycleCode: string) =>
+    `${API_BASE}/companies/${companyId}/v3/revision/cycles/${cycleCode}/pdf?fiscal_year_id=${fyId}`,
+  bookLoanInstallment: (companyId: number, loanId: number, fyId: number, installmentNum: number) =>
+    request<any>(`/companies/${companyId}/v3/loans/${loanId}/book-installment?fiscal_year_id=${fyId}&installment_num=${installmentNum}`, {
+      method: 'POST',
+    }),
+  markDocPaid: (companyId: number, docId: number) =>
+    request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/pay`, { method: 'PATCH' }),
+  getConsolidation: (millesime: number, intercompanyElim: number) =>
+    request<any>(`/v3/consolidation?millesime=${millesime}&intercompany_elim=${intercompanyElim}`),
+  importFec: (companyId: number, fyId: number, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<any>(`/companies/${companyId}/v3/import-fec?fiscal_year_id=${fyId}`, { method: 'POST', body: fd })
+  },
+  importPayroll: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/import-payroll`, { method: 'POST', body: JSON.stringify(data) }),
+  autoLettrage: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/auto-lettrage?fiscal_year_id=${fyId}`, { method: 'POST' }),
+  massReclassify: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/mass-reclassify`, { method: 'POST', body: JSON.stringify(data) }),
+
+  listGed: (companyId: number, folder?: string) =>
+    request<any[]>(`/companies/${companyId}/v3/ged${folder ? `?folder=${folder}` : ''}`),
+  uploadGed: (companyId: number, fyId: number, folder: string, category: string, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<any>(`/companies/${companyId}/v3/ged/upload?fiscal_year_id=${fyId}&folder=${folder}&category=${category}`, {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  uploadGedBatch: (companyId: number, fyId: number, folder: string, category: string, files: File[]) => {
+    const fd = new FormData()
+    for (const f of files) fd.append('files', f)
+    return request<any>(`/companies/${companyId}/v3/ged/upload-batch?fiscal_year_id=${fyId}&folder=${folder}&category=${category}`, {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  bookGedBatch: (companyId: number, data: { fiscal_year_id: number; items: any[] }) =>
+    request<any>(`/companies/${companyId}/v3/ged/book-batch`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  listSupplierOcrRules: (companyId: number) =>
+    request<any[]>(`/companies/${companyId}/v3/ged/supplier-rules`),
+  upsertSupplierOcrRule: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/ged/supplier-rules`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  deleteSupplierOcrRule: (companyId: number, ruleId: number) =>
+    request<any>(`/companies/${companyId}/v3/ged/supplier-rules/${ruleId}`, {
+      method: 'DELETE',
+    }),
+  updateGedDoc: (companyId: number, docId: number, data: { category?: string; folder?: string; status?: string; ocr_data?: any }) =>
+    request<any>(`/companies/${companyId}/v3/ged/${docId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+  attachGedDoc: (companyId: number, docId: number, entryId: number) =>
+    request<any>(`/companies/${companyId}/v3/ged/${docId}/attach`, {
+      method: 'POST',
+      body: JSON.stringify({ entry_id: entryId }),
+    }),
+  detachGedDoc: (companyId: number, docId: number) =>
+    request<any>(`/companies/${companyId}/v3/ged/${docId}/detach`, { method: 'POST' }),
+  deleteGedDoc: (companyId: number, docId: number) =>
+    request<any>(`/companies/${companyId}/v3/ged/${docId}`, { method: 'DELETE' }),
+  autoMatchGed: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/ged/auto-match?fiscal_year_id=${fyId}`, { method: 'POST' }),
+  getGedFileUrl: (companyId: number, docId: number) => `${API_BASE}/companies/${companyId}/v3/ged/${docId}/file`,
+
+  getLoans: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/loans?fiscal_year_id=${fyId}`),
+  createLoan: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/loans`, { method: 'POST', body: JSON.stringify(data) }),
+  bookLoanIcne: (companyId: number, loanId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/loans/${loanId}/book-icne?fiscal_year_id=${fyId}`, { method: 'POST' }),
+  getAnalytics: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/analytics?fiscal_year_id=${fyId}`),
+  addAnalyticAlloc: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/analytics/allocations`, { method: 'POST', body: JSON.stringify(data) }),
+  addBudget: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/analytics/budgets`, { method: 'POST', body: JSON.stringify(data) }),
+
+  inseeLookup: (q: string) => request<any>(`/v3/insee/lookup?q=${encodeURIComponent(q)}`),
+  getCrm: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/crm?fiscal_year_id=${fyId}`),
+  getThirdPartyDetail: (companyId: number, partyId: number, fyId?: number) =>
+    request<any>(
+      `/companies/${companyId}/v3/crm/third-parties/${partyId}${fyId ? `?fiscal_year_id=${fyId}` : ''}`
+    ),
+  updateThirdParty: (companyId: number, partyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/crm/third-parties/${partyId}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  deleteThirdParty: (companyId: number, partyId: number) =>
+    request<any>(`/companies/${companyId}/v3/crm/third-parties/${partyId}`, {
+      method: 'DELETE',
+    }),
+  createThirdParty: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/crm/third-parties`, { method: 'POST', body: JSON.stringify(data) }),
+  createCommercialDoc: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/crm/documents`, { method: 'POST', body: JSON.stringify(data) }),
+  convertQuote: (companyId: number, docId: number) =>
+    request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/convert`, { method: 'POST' }),
+  createCreditNote: (companyId: number, docId: number) =>
+    request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/credit-note`, { method: 'POST' }),
+  remindDoc: (companyId: number, docId: number) =>
+    request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/remind`, { method: 'POST' }),
+
+  getGovernance: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/governance?fiscal_year_id=${fyId}`),
+  addExpense: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/expenses`, { method: 'POST', body: JSON.stringify(data) }),
+  bookExpense: (companyId: number, repId: number) =>
+    request<any>(`/companies/${companyId}/v3/expenses/${repId}/book`, { method: 'POST' }),
+  addFx: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/fx`, { method: 'POST', body: JSON.stringify(data) }),
+  bookFxConversion: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/fx/book-conversion?fiscal_year_id=${fyId}`, { method: 'POST' }),
+  updateLab: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/lab`, { method: 'PUT', body: JSON.stringify(data) }),
+  getLabPdfUrl: (companyId: number) => `${API_BASE}/companies/${companyId}/v3/lab/pdf`,
+
+  // Système, Production & Sauvegardes
+  getSystemInfo: () => request<any>('/system/info'),
+  seedDemoCompanies: () => request<any>('/system/seed-demo', { method: 'POST' }),
+  createLocalBackup: () => request<any>('/system/backup/create-local', { method: 'POST' }),
+  getBackupDownloadUrl: (format: 'zip' | 'db' = 'zip') => `${API_BASE}/system/backup/download?format=${format}`,
+  getLocalBackupDownloadUrl: (filename: string) =>
+    `${API_BASE}/system/backups/${encodeURIComponent(filename)}`,
+  restoreBackup: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<any>('/system/backup/restore', { method: 'POST', body: fd })
+  },
+  resetDatabase: () => request<any>('/system/reset', { method: 'POST' }),
+
+  // === Module CRM Cabinet (MZC-Expert) ===
+  getCrmDashboard: (companyId: number, params: { fiscal_year_id?: number; date_from?: string; date_to?: string; responsable_id?: number; inactive_days?: number } = {}) => {
+    const qs = new URLSearchParams()
+    if (params.fiscal_year_id) qs.set('fiscal_year_id', String(params.fiscal_year_id))
+    if (params.date_from) qs.set('date_from', params.date_from)
+    if (params.date_to) qs.set('date_to', params.date_to)
+    if (params.responsable_id) qs.set('responsable_id', String(params.responsable_id))
+    if (params.inactive_days) qs.set('inactive_days', String(params.inactive_days))
+    const s = qs.toString()
+    return request<any>(`/companies/${companyId}/crm/dashboard${s ? `?${s}` : ''}`)
+  },
+  listCrmProspects: (companyId: number, params: { search?: string; statut?: string; qualification?: string; responsable_id?: number } = {}) => {
+    const qs = new URLSearchParams()
+    if (params.search) qs.set('search', params.search)
+    if (params.statut) qs.set('statut', params.statut)
+    if (params.qualification) qs.set('qualification', params.qualification)
+    if (params.responsable_id) qs.set('responsable_id', String(params.responsable_id))
+    const s = qs.toString()
+    return request<any[]>(`/companies/${companyId}/crm/prospects${s ? `?${s}` : ''}`)
+  },
+  createCrmProspect: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/crm/prospects`, { method: 'POST', body: JSON.stringify(data) }),
+  updateCrmProspect: (companyId: number, prospectId: number, data: any) =>
+    request<any>(`/companies/${companyId}/crm/prospects/${prospectId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteCrmProspect: (companyId: number, prospectId: number) =>
+    request<any>(`/companies/${companyId}/crm/prospects/${prospectId}`, { method: 'DELETE' }),
+  getCrmProspectCandidates: (companyId: number, prospectId: number) =>
+    request<any>(`/companies/${companyId}/crm/prospects/${prospectId}/candidates`),
+  convertCrmProspect: (companyId: number, prospectId: number, existingThirdPartyId?: number | null) =>
+    request<any>(`/companies/${companyId}/crm/prospects/${prospectId}/convert`, {
+      method: 'POST',
+      body: JSON.stringify({ existing_third_party_id: existingThirdPartyId || null }),
+    }),
+  anonymizeCrmProspect: (companyId: number, prospectId: number) =>
+    request<any>(`/companies/${companyId}/crm/prospects/${prospectId}/anonymize`, { method: 'POST' }),
+  importCrmProspects: (companyId: number, file: File, defaultUserId?: number) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<any>(
+      `/companies/${companyId}/crm/prospects/import${defaultUserId ? `?default_user_id=${defaultUserId}` : ''}`,
+      { method: 'POST', body: fd }
+    )
+  },
+
+  getCrmPipeline: (companyId: number, responsableId?: number) =>
+    request<any>(`/companies/${companyId}/crm/pipeline${responsableId ? `?responsable_id=${responsableId}` : ''}`),
+  saveCrmStages: (companyId: number, stages: any[]) =>
+    request<any>(`/companies/${companyId}/crm/pipeline/stages`, { method: 'PUT', body: JSON.stringify({ stages }) }),
+  deleteCrmStage: (companyId: number, stageId: number) =>
+    request<any>(`/companies/${companyId}/crm/pipeline/stages/${stageId}`, { method: 'DELETE' }),
+  listCrmOpportunities: (companyId: number, prospectId?: number) =>
+    request<any[]>(`/companies/${companyId}/crm/opportunities${prospectId ? `?prospect_id=${prospectId}` : ''}`),
+  createCrmOpportunity: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/crm/opportunities`, { method: 'POST', body: JSON.stringify(data) }),
+  moveCrmOpportunity: (companyId: number, oppId: number, stageId: number) =>
+    request<any>(`/companies/${companyId}/crm/opportunities/${oppId}/move`, {
+      method: 'POST',
+      body: JSON.stringify({ stage_id: stageId }),
+    }),
+  deleteCrmOpportunity: (companyId: number, oppId: number) =>
+    request<any>(`/companies/${companyId}/crm/opportunities/${oppId}`, { method: 'DELETE' }),
+
+  listCrmPropositions: (companyId: number, params: { prospect_id?: number; third_party_id?: number } = {}) => {
+    const qs = new URLSearchParams()
+    if (params.prospect_id) qs.set('prospect_id', String(params.prospect_id))
+    if (params.third_party_id) qs.set('third_party_id', String(params.third_party_id))
+    const s = qs.toString()
+    return request<any[]>(`/companies/${companyId}/crm/propositions${s ? `?${s}` : ''}`)
+  },
+  createCrmProposition: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/crm/propositions`, { method: 'POST', body: JSON.stringify(data) }),
+  updateCrmProposition: (companyId: number, propId: number, data: any) =>
+    request<any>(`/companies/${companyId}/crm/propositions/${propId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  decideCrmProposition: (companyId: number, propId: number, accepted: boolean, motifRefus = '') =>
+    request<any>(`/companies/${companyId}/crm/propositions/${propId}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ accepted, motif_refus: motifRefus }),
+    }),
+  getCrmPropositionPdfUrl: (companyId: number, propId: number) =>
+    `${API_BASE}/companies/${companyId}/crm/propositions/${propId}/pdf`,
+  convertCrmPropositionToDoc: (companyId: number, propId: number, fiscalYearId: number, docType: 'DEVIS' | 'FACTURE' = 'FACTURE') =>
+    request<any>(`/companies/${companyId}/crm/propositions/${propId}/to-doc`, {
+      method: 'POST',
+      body: JSON.stringify({ fiscal_year_id: fiscalYearId, doc_type: docType }),
+    }),
+  deleteCrmProposition: (companyId: number, propId: number) =>
+    request<any>(`/companies/${companyId}/crm/propositions/${propId}`, { method: 'DELETE' }),
+
+  getCrmActivities: (companyId: number, params: { prospect_id?: number; third_party_id?: number; user_id?: number } = {}) => {
+    const qs = new URLSearchParams()
+    if (params.prospect_id) qs.set('prospect_id', String(params.prospect_id))
+    if (params.third_party_id) qs.set('third_party_id', String(params.third_party_id))
+    if (params.user_id) qs.set('user_id', String(params.user_id))
+    const s = qs.toString()
+    return request<any>(`/companies/${companyId}/crm/activities${s ? `?${s}` : ''}`)
+  },
+  createCrmActivity: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/crm/activities`, { method: 'POST', body: JSON.stringify(data) }),
+  deleteCrmActivity: (companyId: number, actId: number) =>
+    request<any>(`/companies/${companyId}/crm/activities/${actId}`, { method: 'DELETE' }),
+  createCrmTask: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/crm/tasks`, { method: 'POST', body: JSON.stringify(data) }),
+  patchCrmTask: (companyId: number, taskId: number, data: any) =>
+    request<any>(`/companies/${companyId}/crm/tasks/${taskId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  deleteCrmTask: (companyId: number, taskId: number) =>
+    request<any>(`/companies/${companyId}/crm/tasks/${taskId}`, { method: 'DELETE' }),
+  createCrmReclamation: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/crm/reclamations`, { method: 'POST', body: JSON.stringify(data) }),
+  patchCrmReclamation: (companyId: number, recId: number, data: any) =>
+    request<any>(`/companies/${companyId}/crm/reclamations/${recId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  deleteCrmReclamation: (companyId: number, recId: number) =>
+    request<any>(`/companies/${companyId}/crm/reclamations/${recId}`, { method: 'DELETE' }),
+
+  getCrmAutomations: (companyId: number) => request<any>(`/companies/${companyId}/crm/automations`),
+  createCrmAutomationRule: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/crm/automations/rules`, { method: 'POST', body: JSON.stringify(data) }),
+  updateCrmAutomationRule: (companyId: number, ruleId: number, data: any) =>
+    request<any>(`/companies/${companyId}/crm/automations/rules/${ruleId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  toggleCrmAutomationRule: (companyId: number, ruleId: number, actif: boolean) =>
+    request<any>(`/companies/${companyId}/crm/automations/rules/${ruleId}/toggle`, {
+      method: 'PATCH',
+      body: JSON.stringify({ actif }),
+    }),
+  deleteCrmAutomationRule: (companyId: number, ruleId: number) =>
+    request<any>(`/companies/${companyId}/crm/automations/rules/${ruleId}`, { method: 'DELETE' }),
+  decideCrmAutomationExecution: (companyId: number, execId: number, accepted: boolean, objet = '', texte = '') =>
+    request<any>(`/companies/${companyId}/crm/automations/executions/${execId}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ accepted, objet, texte }),
+    }),
+
+  getCrmAssistantRisks: (companyId: number, fiscalYearId?: number) =>
+    request<any>(`/companies/${companyId}/crm/assistant/risks${fiscalYearId ? `?fiscal_year_id=${fiscalYearId}` : ''}`),
+  sendCrmAssistantReminder: (companyId: number, data: { doc_id: number; destinataire?: string; objet: string; message: string }) =>
+    request<any>(`/companies/${companyId}/crm/assistant/send-reminder`, { method: 'POST', body: JSON.stringify(data) }),
+
+  // === Upgrades Pennylane & MyUnisoft ===
+  getCabinetPortfolio: () => request<any>('/companies/cabinet/portfolio'),
+
+  // Banque : Règles CRUD + Batch + Apply
+  listBankRules: (companyId: number) => request<any[]>(`/companies/${companyId}/banking/rules`),
+  createBankRule: (companyId: number, data: { keyword: string; target_account: string; tva_rate?: number; label_override?: string }) =>
+    request<any>(`/companies/${companyId}/banking/rules`, { method: 'POST', body: JSON.stringify(data) }),
+  updateBankRule: (companyId: number, ruleId: number, data: { keyword: string; target_account: string; tva_rate?: number; label_override?: string }) =>
+    request<any>(`/companies/${companyId}/banking/rules/${ruleId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteBankRule: (companyId: number, ruleId: number) =>
+    request<any>(`/companies/${companyId}/banking/rules/${ruleId}`, { method: 'DELETE' }),
+  applyBankRules: (companyId: number) =>
+    request<any>(`/companies/${companyId}/banking/rules/apply`, { method: 'POST' }),
+  bookBankBatch: (companyId: number, data: { fiscal_year_id: number; items: Array<{ tx_id: number; target_account?: string; matched_doc_id?: number }> }) =>
+    request<any>(`/companies/${companyId}/banking/transactions/book-batch`, { method: 'POST', body: JSON.stringify(data) }),
+
+  // Comptabilité : Délettrage + Balance auxiliaire & âgée
+  applyUnlettrage: (companyId: number, data: { line_ids?: number[]; letter_code?: string }) =>
+    request<any>(`/companies/${companyId}/unlettrage`, { method: 'POST', body: JSON.stringify(data) }),
+  getAuxiliaryBalance: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/auxiliary-balance?fiscal_year_id=${fyId}`),
+
+  // Révision & TVA Pro : Périodique, Verrouillage, Seuils, Cut-off Prorata + Extourne N+1, Créances douteuses, PDF complet
+  getRevisionSettings: (companyId: number) => request<any>(`/companies/${companyId}/v3/revision/settings`),
+  saveRevisionSettings: (companyId: number, data: { materiality_amount: number; materiality_pct_ca: number }) =>
+    request<any>(`/companies/${companyId}/v3/revision/settings`, { method: 'PUT', body: JSON.stringify(data) }),
+  getPeriodicTva: (companyId: number, fyId: number, periodCode = 'ANNUEL', exigibilite = 'DEBITS') =>
+    request<any>(
+      `/companies/${companyId}/v3/revision/tva/periodic?fiscal_year_id=${fyId}&period_code=${encodeURIComponent(periodCode)}&exigibilite=${encodeURIComponent(exigibilite)}`
+    ),
+  lockTvaPeriod: (companyId: number, data: { fiscal_year_id: number; period_code: string; exigibilite: string }) =>
+    request<any>(`/companies/${companyId}/v3/revision/tva/lock-period`, { method: 'POST', body: JSON.stringify(data) }),
+  unlockTvaPeriod: (companyId: number, lockId: number) =>
+    request<any>(`/companies/${companyId}/v3/revision/tva/lock-period/${lockId}`, { method: 'DELETE' }),
+  postCutoffProrata: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/revision/cutoff-prorata`, { method: 'POST', body: JSON.stringify(data) }),
+  postDoubtfulReceivable: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/revision/doubtful-receivable`, { method: 'POST', body: JSON.stringify(data) }),
+  getFullRevisionDossierPdfUrl: (companyId: number, fyId: number) =>
+    `${API_BASE}/companies/${companyId}/v3/revision/dossier-pdf?fiscal_year_id=${fyId}`,
+  getCompanyAnomalies: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/anomalies?fiscal_year_id=${fyId}`),
+}
+
+export function fmtEur(val: number | undefined | null): string {
+  const n = val ?? 0
+  return new Intl.NumberFormat('fr-FR', {
+    style: 'currency',
+    currency: 'EUR',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(n)
+}

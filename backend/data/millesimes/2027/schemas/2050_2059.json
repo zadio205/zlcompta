@@ -1,0 +1,1118 @@
+{
+  "millesime": 2027,
+  "pack": "2050_2059",
+  "anc_2022_06_active": true,
+  "forms": {
+    "2050-SD": {
+      "layout": "BILAN_3_COLS",
+      "columns": [
+        "BRUT",
+        "AMORT_PROV",
+        "NET"
+      ],
+      "summary_zone": "CO",
+      "summary_prefix": "Actif Net",
+      "fields": [
+        {
+          "zone_code": "AB",
+          "row_key": "RN_INC",
+          "column": "BRUT",
+          "label": "Concessions, brevets, logiciels et droits similaires",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "20"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "AC",
+          "row_key": "RN_INC",
+          "column": "AMORT_PROV",
+          "label": "Amort. & prov. concessions, brevets, logiciels",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "280",
+                "290"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "AB_NET",
+          "row_key": "RN_INC",
+          "column": "NET",
+          "label": "Immobilisations incorporelles (Net)",
+          "type": "COMPUTED",
+          "formula": "AB - AC"
+        },
+        {
+          "zone_code": "AT",
+          "row_key": "RN_CORP",
+          "column": "BRUT",
+          "label": "Installations techniques, matériel et autres immo. corporelles",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "21",
+                "22",
+                "23"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "AU",
+          "row_key": "RN_CORP",
+          "column": "AMORT_PROV",
+          "label": "Amort. & prov. immobilisations corporelles",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "281",
+                "291"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "AT_NET",
+          "row_key": "RN_CORP",
+          "column": "NET",
+          "label": "Immobilisations corporelles (Net)",
+          "type": "COMPUTED",
+          "formula": "AT - AU"
+        },
+        {
+          "zone_code": "BH",
+          "row_key": "RN_FIN",
+          "column": "BRUT",
+          "label": "Immobilisations financières (participations, dépôts)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "26",
+                "27"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "BI",
+          "row_key": "RN_FIN",
+          "column": "AMORT_PROV",
+          "label": "Provisions immobilisations financières",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "296",
+                "297"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "BH_NET",
+          "row_key": "RN_FIN",
+          "column": "NET",
+          "label": "Immobilisations financières (Net)",
+          "type": "COMPUTED",
+          "formula": "BH - BI"
+        },
+        {
+          "zone_code": "BJ",
+          "row_key": "RN_TOT_IMMO",
+          "column": "BRUT",
+          "label": "TOTAL II — ACTIF IMMOBILISÉ",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "AB + AT + BH"
+        },
+        {
+          "zone_code": "BK",
+          "row_key": "RN_TOT_IMMO",
+          "column": "AMORT_PROV",
+          "label": "TOTAL II — AMORTISSEMENTS & PROVISIONS",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "AC + AU + BI"
+        },
+        {
+          "zone_code": "BJ_NET",
+          "row_key": "RN_TOT_IMMO",
+          "column": "NET",
+          "label": "TOTAL II — ACTIF IMMOBILISÉ (Net)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "BJ - BK"
+        },
+        {
+          "zone_code": "BL",
+          "row_key": "RN_STK",
+          "column": "BRUT",
+          "label": "Stocks et en-cours",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "3"
+              ],
+              "exclude_prefixes": [
+                "39"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "BM",
+          "row_key": "RN_STK",
+          "column": "AMORT_PROV",
+          "label": "Provisions pour dépréciation des stocks",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "39"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "BL_NET",
+          "row_key": "RN_STK",
+          "column": "NET",
+          "label": "Stocks (Net)",
+          "type": "COMPUTED",
+          "formula": "BL - BM"
+        },
+        {
+          "zone_code": "BX",
+          "row_key": "RN_CLI",
+          "column": "BRUT",
+          "label": "Clients et comptes rattachés",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "41"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "BY",
+          "row_key": "RN_CLI",
+          "column": "AMORT_PROV",
+          "label": "Provisions pour dépréciation clients",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "491"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "BX_NET",
+          "row_key": "RN_CLI",
+          "column": "NET",
+          "label": "Clients (Net)",
+          "type": "COMPUTED",
+          "formula": "BX - BY"
+        },
+        {
+          "zone_code": "BZ",
+          "row_key": "RN_AUT",
+          "column": "BRUT",
+          "label": "Autres créances (fiscales, sociales et diverses)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "4456",
+                "44586"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            },
+            {
+              "prefixes": [
+                "442",
+                "444",
+                "4455",
+                "4457",
+                "44587",
+                "447",
+                "448"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            },
+            {
+              "prefixes": [
+                "42",
+                "43"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            },
+            {
+              "prefixes": [
+                "40"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            },
+            {
+              "prefixes": [
+                "45",
+                "46",
+                "471",
+                "472",
+                "58"
+              ],
+              "exclude_prefixes": [
+                "455"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "CA",
+          "row_key": "RN_AUT",
+          "column": "AMORT_PROV",
+          "label": "Provisions autres créances",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "495",
+                "496"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "BZ_NET",
+          "row_key": "RN_AUT",
+          "column": "NET",
+          "label": "Autres créances (Net)",
+          "type": "COMPUTED",
+          "formula": "BZ - CA"
+        },
+        {
+          "zone_code": "CF",
+          "row_key": "RN_DISPO",
+          "column": "BRUT",
+          "label": "Disponibilités (Banques & Caisse)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "50",
+                "51",
+                "53"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "CG",
+          "row_key": "RN_DISPO",
+          "column": "AMORT_PROV",
+          "label": "Provisions VMP",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "59"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "CF_NET",
+          "row_key": "RN_DISPO",
+          "column": "NET",
+          "label": "Disponibilités (Net)",
+          "type": "COMPUTED",
+          "formula": "CF - CG"
+        },
+        {
+          "zone_code": "CH",
+          "row_key": "RN_CCA",
+          "column": "BRUT",
+          "label": "Charges constatées d'avance & Écarts de conversion actif",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "486"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            },
+            {
+              "prefixes": [
+                "476"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "CI",
+          "row_key": "RN_CCA",
+          "column": "AMORT_PROV",
+          "label": "Amort./Prov. CCA",
+          "type": "NUMERIC",
+          "pcg_rules": []
+        },
+        {
+          "zone_code": "CH_NET",
+          "row_key": "RN_CCA",
+          "column": "NET",
+          "label": "CCA (Net)",
+          "type": "COMPUTED",
+          "formula": "CH - CI"
+        },
+        {
+          "zone_code": "CJ",
+          "row_key": "RN_TOT_CIRC",
+          "column": "BRUT",
+          "label": "TOTAL III — ACTIF CIRCULANT",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "BL + BX + BZ + CF + CH"
+        },
+        {
+          "zone_code": "CK",
+          "row_key": "RN_TOT_CIRC",
+          "column": "AMORT_PROV",
+          "label": "TOTAL III — PROVISIONS ACTIF CIRCULANT",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "BM + BY + CA + CG + CI"
+        },
+        {
+          "zone_code": "CJ_NET",
+          "row_key": "RN_TOT_CIRC",
+          "column": "NET",
+          "label": "TOTAL III — ACTIF CIRCULANT (Net)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "CJ - CK"
+        },
+        {
+          "zone_code": "CO_BRUT",
+          "row_key": "RN_TOT_ACTIF",
+          "column": "BRUT",
+          "label": "TOTAL GÉNÉRAL ACTIF (I à VI)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "BJ + CJ"
+        },
+        {
+          "zone_code": "1A",
+          "row_key": "RN_TOT_ACTIF",
+          "column": "AMORT_PROV",
+          "label": "TOTAL GÉNÉRAL AMORT. & PROV.",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "BK + CK"
+        },
+        {
+          "zone_code": "CO",
+          "row_key": "RN_TOT_ACTIF",
+          "column": "NET",
+          "label": "TOTAL GÉNÉRAL ACTIF (Net)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "CO_BRUT - 1A"
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2050-EQ-BILAN",
+          "label": "Équilibre Bilan Réel Normal : Total Actif (2050:CO) = Total Passif (2051:EE)",
+          "expression": "abs(CO - 2051-SD:EE) <= 0.05",
+          "blocking": true
+        }
+      ]
+    },
+    "2051-SD": {
+      "layout": "STANDARD_N_N1",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "EE",
+      "summary_prefix": "Passif",
+      "fields": [
+        {
+          "zone_code": "DA",
+          "column": "MONTANT",
+          "label": "Capital social ou individuel",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "101",
+                "104",
+                "105",
+                "108"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "DD",
+          "column": "MONTANT",
+          "label": "Réserve légale et autres réserves",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "106"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "DH",
+          "column": "MONTANT",
+          "label": "Report à nouveau",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "11",
+                "12"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "DI",
+          "column": "MONTANT",
+          "label": "RÉSULTAT DE L'EXERCICE (bénéfice ou perte)",
+          "type": "COMPUTED",
+          "formula": "2053-SD:HN"
+        },
+        {
+          "zone_code": "DK",
+          "column": "MONTANT",
+          "label": "Subventions d'investissement & Provisions réglementées",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "13",
+                "14"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "DL",
+          "column": "MONTANT",
+          "label": "TOTAL I — CAPITAUX PROPRES",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "DA + DD + DH + DI + DK"
+        },
+        {
+          "zone_code": "DR",
+          "column": "MONTANT",
+          "label": "TOTAL III — Provisions pour risques et charges",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "15"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "DU",
+          "column": "MONTANT",
+          "label": "Emprunts et dettes financières (y c. concours bancaires)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "16",
+                "17",
+                "455"
+              ],
+              "side": "CREDIT"
+            },
+            {
+              "prefixes": [
+                "50",
+                "51",
+                "53"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "DX",
+          "column": "MONTANT",
+          "label": "Dettes fournisseurs et comptes rattachés",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "40"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "DY",
+          "column": "MONTANT",
+          "label": "Dettes fiscales, sociales et autres dettes",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "42",
+                "43"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            },
+            {
+              "prefixes": [
+                "442",
+                "444",
+                "4455",
+                "4457",
+                "44587",
+                "447",
+                "448"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            },
+            {
+              "prefixes": [
+                "4456",
+                "44586"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            },
+            {
+              "prefixes": [
+                "41"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            },
+            {
+              "prefixes": [
+                "45",
+                "46",
+                "471",
+                "472",
+                "58"
+              ],
+              "exclude_prefixes": [
+                "455"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "EB",
+          "column": "MONTANT",
+          "label": "Produits constatés d'avance & Écarts de conversion passif",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "487"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            },
+            {
+              "prefixes": [
+                "477"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "EC",
+          "column": "MONTANT",
+          "label": "TOTAL IV — DETTES",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "DU + DX + DY + EB"
+        },
+        {
+          "zone_code": "EE",
+          "column": "MONTANT",
+          "label": "TOTAL GÉNÉRAL PASSIF (I à V)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "DL + DR + EC"
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2051-CONC-RES",
+          "label": "Concordance Résultat Bilan (2051:DI) = Compte de Résultat (2053:HN)",
+          "expression": "abs(DI - 2053-SD:HN) <= 0.05",
+          "blocking": true
+        }
+      ]
+    },
+    "2052-SD": {
+      "layout": "STANDARD_N_N1",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "GG",
+      "summary_prefix": "REX",
+      "fields": [
+        {
+          "zone_code": "FL",
+          "column": "MONTANT",
+          "label": "Chiffre d'affaires net (Production vendue biens & services)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "70"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "FO",
+          "column": "MONTANT",
+          "label": "Subventions d'exploitation",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "74"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "FQ",
+          "column": "MONTANT",
+          "label": "Autres produits d'exploitation (y c. 757 PCG 2025)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "75",
+                "781"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "FR",
+          "column": "MONTANT",
+          "label": "TOTAL DES PRODUITS D'EXPLOITATION (I)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "FL + FO + FQ"
+        },
+        {
+          "zone_code": "FS",
+          "column": "MONTANT",
+          "label": "Achats consommés & approvisionnements",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "60"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "FW",
+          "column": "MONTANT",
+          "label": "Autres achats et charges externes",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "61",
+                "62"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "FX",
+          "column": "MONTANT",
+          "label": "Impôts, taxes et versements assimilés",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "63"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "FY",
+          "column": "MONTANT",
+          "label": "Salaires, traitements et charges sociales",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "64"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "GA",
+          "column": "MONTANT",
+          "label": "Dotations aux amortissements et provisions d'exploitation",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "681"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "GE",
+          "column": "MONTANT",
+          "label": "Autres charges d'exploitation (y c. 657 PCG 2025)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "65"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "GF",
+          "column": "MONTANT",
+          "label": "TOTAL DES CHARGES D'EXPLOITATION (II)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "FS + FW + FX + FY + GA + GE"
+        },
+        {
+          "zone_code": "GG",
+          "column": "MONTANT",
+          "label": "1 — RÉSULTAT D'EXPLOITATION (I - II)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "FR - GF"
+        },
+        {
+          "zone_code": "GP",
+          "column": "MONTANT",
+          "label": "Total des produits financiers (V)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "76",
+                "786"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "GU",
+          "column": "MONTANT",
+          "label": "Total des charges financières (VI)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "66",
+                "686"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "GV",
+          "column": "MONTANT",
+          "label": "2 — RÉSULTAT FINANCIER (V - VI)",
+          "type": "COMPUTED",
+          "formula": "GP - GU"
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2052-REX",
+          "label": "Cohérence Résultat d'exploitation 2052 (GG = FR - GF)",
+          "expression": "abs(GG - (FR - GF)) <= 0.05",
+          "blocking": true
+        }
+      ]
+    },
+    "2053-SD": {
+      "layout": "STANDARD_N_N1",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "HN",
+      "summary_prefix": "Résultat Net",
+      "fields": [
+        {
+          "zone_code": "GW",
+          "column": "MONTANT",
+          "label": "3 — RÉSULTAT COURANT AVANT IMPÔTS",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "2052-SD:GG + 2052-SD:GV"
+        },
+        {
+          "zone_code": "HD",
+          "column": "MONTANT",
+          "label": "Total des produits exceptionnels (VII — strict ANC 2022-06)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "77",
+                "787"
+              ],
+              "exclude_prefixes": [
+                "775"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "HH",
+          "column": "MONTANT",
+          "label": "Total des charges exceptionnelles (VIII — strict ANC 2022-06)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "67",
+                "687"
+              ],
+              "exclude_prefixes": [
+                "675"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "HI",
+          "column": "MONTANT",
+          "label": "4 — RÉSULTAT EXCEPTIONNEL (VII - VIII)",
+          "type": "COMPUTED",
+          "formula": "HD - HH"
+        },
+        {
+          "zone_code": "HK",
+          "column": "MONTANT",
+          "label": "Impôts sur les bénéfices (X)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "69"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "HN",
+          "column": "MONTANT",
+          "label": "5 — BÉNÉFICE OU PERTE (Total produits - Total charges)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "GW + HI - HK"
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2053-NET",
+          "label": "Cohérence Résultat Net 2053 (HN = GW + HI - HK)",
+          "expression": "abs(HN - (GW + HI - HK)) <= 0.05",
+          "blocking": true
+        }
+      ]
+    },
+    "2058-A-SD": {
+      "layout": "STANDARD",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "XN",
+      "summary_prefix": "Résultat Fiscal",
+      "fields": [
+        {
+          "zone_code": "WA",
+          "column": "MONTANT",
+          "label": "Bénéfice comptable de l'exercice",
+          "type": "COMPUTED",
+          "formula": "max(0, 2053-SD:HN)"
+        },
+        {
+          "zone_code": "WS",
+          "column": "MONTANT",
+          "label": "Perte comptable de l'exercice",
+          "type": "COMPUTED",
+          "formula": "max(0, -2053-SD:HN)"
+        },
+        {
+          "zone_code": "WI",
+          "column": "MONTANT",
+          "label": "Réintégration Impôt sur les sociétés (69x)",
+          "type": "COMPUTED",
+          "formula": "2053-SD:HK"
+        },
+        {
+          "zone_code": "WQ",
+          "column": "MONTANT",
+          "label": "Autres réintégrations extracomptables",
+          "type": "NUMERIC",
+          "source": "ADJ.reintegrations_fiscales",
+          "pcg_rules": []
+        },
+        {
+          "zone_code": "XG",
+          "column": "MONTANT",
+          "label": "Total des déductions extracomptables",
+          "type": "NUMERIC",
+          "source": "ADJ.deductions_fiscales",
+          "pcg_rules": []
+        },
+        {
+          "zone_code": "XI",
+          "column": "MONTANT",
+          "label": "Résultat fiscal avant imputation des déficits antérieurs",
+          "type": "COMPUTED",
+          "formula": "WA - WS + WI + WQ - XG"
+        },
+        {
+          "zone_code": "XL_ANT",
+          "column": "MONTANT",
+          "label": "Stock de déficits antérieurs",
+          "type": "NUMERIC",
+          "source": "ADJ.deficits_anterieurs",
+          "pcg_rules": [],
+          "internal": true
+        },
+        {
+          "zone_code": "XL",
+          "column": "MONTANT",
+          "label": "Déficits antérieurs imputés sur l'exercice",
+          "type": "COMPUTED",
+          "formula": "min(XL_ANT, max(0, XI))"
+        },
+        {
+          "zone_code": "XN",
+          "column": "MONTANT",
+          "label": "RÉSULTAT FISCAL — BÉNÉFICE IMPOSABLE",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "max(0, XI - XL)"
+        },
+        {
+          "zone_code": "XO",
+          "column": "MONTANT",
+          "label": "RÉSULTAT FISCAL — DÉFICIT DE L'EXERCICE",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "max(0, -XI)"
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2058A-COHERENCE",
+          "label": "Cohérence Détermination du Résultat Fiscal 2058-A (XN - XO = XI - XL)",
+          "expression": "abs((XN - XO) - (XI - XL)) <= 0.05",
+          "blocking": true
+        }
+      ]
+    }
+  }
+}

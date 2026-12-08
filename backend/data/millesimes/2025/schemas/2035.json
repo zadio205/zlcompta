@@ -1,0 +1,547 @@
+{
+  "millesime": 2025,
+  "pack": "2035",
+  "anc_2022_06_active": true,
+  "forms": {
+    "2035-SD": {
+      "layout": "STANDARD",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "RES_BNC",
+      "summary_prefix": "Résultat BNC",
+      "fields": [
+        {
+          "zone_code": "DENOM",
+          "column": "TEXT",
+          "label": "Nom / Dénomination du professionnel libéral",
+          "type": "TEXT",
+          "source": "COMPANY.name"
+        },
+        {
+          "zone_code": "SIREN",
+          "column": "TEXT",
+          "label": "Numéro SIREN",
+          "type": "TEXT",
+          "source": "COMPANY.siren"
+        },
+        {
+          "zone_code": "IMMO_BRUT",
+          "column": "MONTANT",
+          "label": "Immobilisations affectées à l'exercice (Valeur d'origine brute)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "20",
+                "21",
+                "23",
+                "26",
+                "27"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "AMORT_CUM",
+          "column": "MONTANT",
+          "label": "Amortissements cumulés pratiqués (280/281)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "280",
+                "281"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "AMORT_EXO",
+          "column": "MONTANT",
+          "label": "Dotation aux amortissements de l'exercice (681)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "681"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "RES_BNC",
+          "column": "MONTANT",
+          "label": "RÉSULTAT FISCAL BNC NET (Bénéfice + / Déficit -)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "2035-B-SD:CP - 2035-B-SD:CR"
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2035-CONC-RES",
+          "label": "Concordance Résultat 2035-SD = 2035-B-SD (CP - CR)",
+          "expression": "abs(RES_BNC - (2035-B-SD:CP - 2035-B-SD:CR)) <= 0.05",
+          "blocking": true
+        }
+      ]
+    },
+    "2035-A-SD": {
+      "layout": "STANDARD_N_N1",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "AG",
+      "summary_prefix": "Recettes BNC",
+      "fields": [
+        {
+          "zone_code": "AA",
+          "column": "MONTANT",
+          "label": "Recettes encaissées y compris remboursements de frais (70x)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "70"
+              ],
+              "exclude_prefixes": [
+                "709"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "AB",
+          "column": "MONTANT",
+          "label": "Débours payés pour le compte des clients",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "467"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "AC",
+          "column": "MONTANT",
+          "label": "Honoraires rétrocédés (709)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "709"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "AD",
+          "column": "MONTANT",
+          "label": "Montant net des recettes (AA - AB - AC)",
+          "type": "COMPUTED",
+          "formula": "AA - AB - AC"
+        },
+        {
+          "zone_code": "AE",
+          "column": "MONTANT",
+          "label": "Produits financiers (76x)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "76",
+                "786"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "AF",
+          "column": "MONTANT",
+          "label": "Gains divers et autres produits (74/75/781)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "74",
+                "75",
+                "781"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "AG",
+          "column": "MONTANT",
+          "label": "TOTAL DES RECETTES PROFESSIONNELLES",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "AD + AE + AF"
+        },
+        {
+          "zone_code": "BA",
+          "column": "MONTANT",
+          "label": "Achats consommés (60x)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "60"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "BB",
+          "column": "MONTANT",
+          "label": "Frais de personnel — Salaires et charges sociales salariés",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "641",
+                "645"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "BC",
+          "column": "MONTANT",
+          "label": "Impôts et taxes professionnels (CFE, taxe pro, etc.)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "63"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "BD",
+          "column": "MONTANT",
+          "label": "Loyers, charges locatives et crédit-bail (613/614)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "613",
+                "614"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "BE",
+          "column": "MONTANT",
+          "label": "Travaux, fournitures et services extérieurs (entretien, assurances, honoraires)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "61",
+                "62"
+              ],
+              "exclude_prefixes": [
+                "613",
+                "614",
+                "624",
+                "625"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "BF",
+          "column": "MONTANT",
+          "label": "Transports et déplacements (624/625)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "624",
+                "625"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "BG",
+          "column": "MONTANT",
+          "label": "Charges sociales personnelles obligatoires & Madelin (646/647/648)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "646",
+                "647",
+                "648"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "BH",
+          "column": "MONTANT",
+          "label": "Frais financiers (66x)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "66",
+                "686"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "BJ",
+          "column": "MONTANT",
+          "label": "Autres frais divers de gestion (65x)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "65"
+              ],
+              "exclude_prefixes": [
+                "657"
+              ],
+              "side": "DEBIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "BK",
+          "column": "MONTANT",
+          "label": "TOTAL DES DÉPENSES PROFESSIONNELLES",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "BA + BB + BC + BD + BE + BF + BG + BH + BJ"
+        },
+        {
+          "zone_code": "CA",
+          "column": "MONTANT",
+          "label": "EXCÉDENT (AG - BK si positif)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "max(0, AG - BK)"
+        },
+        {
+          "zone_code": "CB",
+          "column": "MONTANT",
+          "label": "INSUFFISANCE (BK - AG si positif)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "max(0, BK - AG)"
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2035A-COHERENCE",
+          "label": "Cohérence Excédent/Insuffisance 2035-A (CA - CB = AG - BK)",
+          "expression": "abs((CA - CB) - (AG - BK)) <= 0.05",
+          "blocking": true
+        }
+      ]
+    },
+    "2035-B-SD": {
+      "layout": "STANDARD",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "CP",
+      "summary_prefix": "Bénéfice BNC",
+      "fields": [
+        {
+          "zone_code": "CE",
+          "column": "MONTANT",
+          "label": "Excédent reporté de l'annexe 2035-A",
+          "type": "COMPUTED",
+          "formula": "2035-A-SD:CA"
+        },
+        {
+          "zone_code": "CC",
+          "column": "MONTANT",
+          "label": "Plus-values à court terme (757 PCG 2025)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "757"
+              ],
+              "side": "CREDIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "CD",
+          "column": "MONTANT",
+          "label": "Divers à réintégrer (réintégrations extracomptables)",
+          "type": "NUMERIC",
+          "source": "ADJ.reintegrations_fiscales",
+          "pcg_rules": []
+        },
+        {
+          "zone_code": "CF",
+          "column": "MONTANT",
+          "label": "TOTAL I (CE + CC + CD)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "CE + CC + CD"
+        },
+        {
+          "zone_code": "CG",
+          "column": "MONTANT",
+          "label": "Insuffisance reportée de l'annexe 2035-A",
+          "type": "COMPUTED",
+          "formula": "2035-A-SD:CB"
+        },
+        {
+          "zone_code": "CH",
+          "column": "MONTANT",
+          "label": "Dotations aux amortissements (681)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "681"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "CI",
+          "column": "MONTANT",
+          "label": "Moins-values à court terme (657 PCG 2025)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "657"
+              ],
+              "side": "DEBIT",
+              "clamp_positive": true
+            }
+          ]
+        },
+        {
+          "zone_code": "CJ",
+          "column": "MONTANT",
+          "label": "Divers à déduire (déductions extracomptables)",
+          "type": "NUMERIC",
+          "source": "ADJ.deductions_fiscales",
+          "pcg_rules": []
+        },
+        {
+          "zone_code": "CK",
+          "column": "MONTANT",
+          "label": "TOTAL II (CG + CH + CI + CJ)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "CG + CH + CI + CJ"
+        },
+        {
+          "zone_code": "CP",
+          "column": "MONTANT",
+          "label": "BÉNÉFICE FISCAL BNC (CF - CK)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "max(0, CF - CK)"
+        },
+        {
+          "zone_code": "CR",
+          "column": "MONTANT",
+          "label": "DÉFICIT FISCAL BNC (CK - CF)",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "max(0, CK - CF)"
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2035B-RES-COHERENCE",
+          "label": "Cohérence Résultat Fiscal BNC 2035-B (CP - CR = CF - CK)",
+          "expression": "abs((CP - CR) - (CF - CK)) <= 0.05",
+          "blocking": true
+        }
+      ]
+    },
+    "2035-E-SD": {
+      "layout": "STANDARD",
+      "columns": [
+        "MONTANT"
+      ],
+      "summary_zone": "EZ",
+      "summary_prefix": "VA BNC",
+      "fields": [
+        {
+          "zone_code": "EX",
+          "column": "MONTANT",
+          "label": "Recettes nettes de référence CVAE (2035-A:AD)",
+          "type": "COMPUTED",
+          "formula": "2035-A-SD:AD"
+        },
+        {
+          "zone_code": "EY",
+          "column": "MONTANT",
+          "label": "Consommations de biens et services en provenance de tiers",
+          "type": "COMPUTED",
+          "formula": "2035-A-SD:BA + 2035-A-SD:BD + 2035-A-SD:BE + 2035-A-SD:BF"
+        },
+        {
+          "zone_code": "EZ",
+          "column": "MONTANT",
+          "label": "VALEUR AJOUTÉE PRODUITE BNC",
+          "type": "COMPUTED",
+          "is_total": true,
+          "formula": "EX - EY"
+        },
+        {
+          "zone_code": "ETP",
+          "column": "MONTANT",
+          "label": "Effectif moyen salarié (ETP)",
+          "type": "NUMERIC",
+          "source": "ADJ.effectif_moyen",
+          "pcg_rules": []
+        }
+      ],
+      "validation_rules": [
+        {
+          "code": "2035E-VA-COHERENCE",
+          "label": "Cohérence Valeur Ajoutée BNC 2035-E (EZ = EX - EY)",
+          "expression": "abs(EZ - (EX - EY)) <= 0.05",
+          "blocking": true
+        }
+      ]
+    }
+  }
+}

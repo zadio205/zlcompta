@@ -1,0 +1,482 @@
+export interface FiscalYear {
+  id: number
+  company_id: number
+  label: string
+  millesime: number
+  start_date: string
+  end_date: string
+  is_closed: boolean
+  pcg_version: string
+}
+
+export interface CompanyAssociate {
+  name: string
+  role: string
+  shares_pct: number
+  shares_count: number
+  capital_amount: number
+}
+
+export interface Company {
+  id: number
+  name: string
+  siren: string
+  siret: string
+  tva_intracom?: string
+  ape_code: string
+  legal_form: string
+  tax_regime: string
+  tax_system: string
+  tva_regime: string
+  address: string
+  city: string
+  postal_code: string
+  capital_social: number
+  iban: string
+  bic: string
+  rof_is?: string
+  rof_tva?: string
+  rof_cvae?: string
+  rcs_city?: string
+  creation_date?: string | null
+  activity_description?: string
+  director_name?: string
+  director_email?: string
+  director_phone?: string
+  associates_json?: string
+  associates?: CompanyAssociate[]
+  sie_name?: string
+  mission_type?: string
+  mission_fee_annual?: number
+  kyc_status?: string
+  internal_notes?: string
+  fiscal_years: FiscalYear[]
+}
+
+export interface Account {
+  id: number
+  number: string
+  label: string
+  account_class: number
+  category: string
+  is_auxiliary: boolean
+  pcg_2025_status: string
+  ifrs_code?: string
+  ifrs_label?: string
+  co2_factor_kg_per_eur: number
+  tva_default_rate?: number
+}
+
+export interface Journal {
+  id: number
+  code: string
+  label: string
+  journal_type: string
+}
+
+export interface EntryLine {
+  id: number
+  account_num: string
+  account_label: string
+  comp_aux_num: string
+  comp_aux_lib: string
+  line_label: string
+  debit: number
+  credit: number
+  ecriture_let: string
+  date_let?: string
+  tva_rate?: number
+}
+
+export interface JournalEntry {
+  id: number
+  company_id: number
+  fiscal_year_id: number
+  journal_code: string
+  journal_label: string
+  ecriture_num: string
+  ecriture_date: string
+  piece_ref: string
+  piece_date: string
+  label: string
+  status: string
+  valid_date?: string
+  source: string
+  paf_hash?: string
+  lines: EntryLine[]
+}
+
+export interface TrialBalanceRow {
+  account_num: string
+  account_label: string
+  account_class: number
+  category: string
+  ifrs_code?: string
+  ifrs_label?: string
+  debit: number
+  credit: number
+  solde_debiteur: number
+  solde_crediteur: number
+  solde_net: number
+  solde_n1?: number
+  variation_eur?: number
+  variation_pct?: number | null
+  anomaly?: string | null
+}
+
+export interface EdiTransmission {
+  id: number
+  company_id?: number
+  fiscal_year_id?: number | null
+  millesime: number
+  procedure: string
+  form_type?: string | null
+  form_code: string
+  period_label?: string
+  status: string
+  provider_name?: string
+  external_tracking_id?: string | null
+  dgfip_ack_ref?: string | null
+  rejection_reasons?: { code?: string; message?: string; field?: string }[]
+  pivot_json?: any
+  interchange_ref?: string
+  edifact_payload?: string
+  contrl_ack?: string
+  autack_signature?: string
+  amount_due?: number
+  submitted_at?: string | null
+  created_at: string
+  updated_at?: string | null
+}
+
+export interface EdiFieldUi {
+  zone_code: string
+  column: string
+  row_key?: string | null
+  label: string
+  type: 'NUMERIC' | 'TEXT' | 'COMPUTED'
+  formula?: string | null
+  is_total: boolean
+  internal: boolean
+  base_value: number | string
+  effective_value: number | string
+  is_overridden: boolean
+  override_reason?: string | null
+  override_updated_by?: string | null
+  override_updated_at?: string | null
+}
+
+export interface EdiValidationItem {
+  form?: string
+  code: string
+  label?: string
+  message?: string
+  detail?: string
+  field?: string
+  expression?: string
+  blocking?: boolean
+  severity?: 'ERROR' | 'WARNING'
+  ok?: boolean
+}
+
+export interface EdiFormUi {
+  form_code: string
+  title: string
+  cerfa_ref?: string | null
+  edifact_code?: string
+  layout: string
+  summary_value: string
+  fields: EdiFieldUi[]
+  validation_results: EdiValidationItem[]
+}
+
+export interface EdiWorkspacePreview {
+  provider: string
+  millesime: number
+  regime: string
+  tax_system: string
+  form_type: string
+  packs_loaded: string[]
+  is_valid: boolean
+  overrides_count?: number
+  validation_results: EdiValidationItem[]
+  blocking_errors: EdiValidationItem[]
+  forms_ui: EdiFormUi[]
+  pivot: any
+}
+
+export interface LiasseZoneBreakdown {
+  form_code: string
+  zone_code: string
+  column: string
+  label: string
+  type: 'NUMERIC' | 'TEXT' | 'COMPUTED'
+  formula?: string | null
+  source?: string | null
+  is_total: boolean
+  anc_2022_06_active: boolean
+  millesime: number
+  base_value: number | string
+  effective_value: number | string
+  is_overridden: boolean
+  override?: {
+    id: number
+    override_value: string
+    reason: string
+    updated_by: string
+    updated_at?: string | null
+  } | null
+  pcg_breakdown: {
+    total: number
+    rules: Array<{
+      prefixes: string[]
+      exclude_prefixes: string[]
+      side: string
+      clamp_positive: boolean
+      multiplier: number
+      raw_sum: number
+      effective_sum: number
+      clamped_to_zero: boolean
+    }>
+    accounts: Array<{
+      account_num: string
+      account_label: string
+      debit: number
+      credit: number
+      solde_net: number
+      raw_contribution: number
+      contribution: number
+      side: string
+      prefixes: string[]
+      multiplier: number
+      clamped_out: boolean
+    }>
+  }
+  source_zones: Array<{
+    form_code: string
+    zone_code: string
+    label: string
+    base_value: number
+    effective_value: number
+    is_overridden: boolean
+  }>
+  recent_movements: Array<{
+    entry_id: number
+    ecriture_num: string
+    ecriture_date: string
+    journal_code: string
+    account_num: string
+    account_label: string
+    piece_ref: string
+    label: string
+    debit: number
+    credit: number
+  }>
+}
+
+export interface SupplierOcrRule {
+  id: number
+  company_id: number
+  siren: string
+  supplier_name: string
+  default_account_num: string
+  default_journal_code: string
+  default_tva_rate: number
+  usage_count: number
+  updated_at?: string | null
+}
+
+export interface EdiConfigDto {
+  id: number | null
+  scope: 'DOSSIER' | 'CABINET' | 'DEFAULT'
+  company_id: number | null
+  partner: 'JEDECLARE' | 'NET_DECLARATION'
+  environment: 'SANDBOX' | 'PRODUCTION'
+  endpoint_url: string
+  login: string
+  has_password: boolean
+  sender_siret: string
+  partner_number: string
+  default_rof_tdfc: string
+  default_rof_tva: string
+  editor_name?: string
+  software_name?: string
+  software_version?: string
+  software_revision?: string
+  attestation_tdfc?: string
+  attestation_tva?: string
+  test_indicator?: boolean
+  updated_at?: string | null
+}
+
+export interface EdificasCheckItem {
+  code: string
+  form: string
+  zone: string
+  label: string
+  blocking: boolean
+  severity: 'ERROR' | 'WARNING'
+  ok: boolean
+  detail: string
+}
+
+export interface EdificasValidationReport {
+  flow_type: 'TDFC' | 'TVA'
+  is_valid: boolean
+  blocking_errors: Array<{
+    code: string
+    severity: 'ERROR'
+    form: string
+    zone: string
+    label: string
+    message: string
+  }>
+  warnings: Array<{
+    code: string
+    severity: 'WARNING'
+    form: string
+    zone: string
+    label: string
+    message: string
+  }>
+  checks: EdificasCheckItem[]
+  summary: {
+    total_checks: number
+    passed_checks: number
+    errors_count: number
+    warnings_count: number
+    millesime?: number
+    regime?: string
+    tax_system?: string
+    forms_count?: number
+    forms_included?: string[]
+    period_label?: string
+    tva_collectee?: number
+    tva_deductible?: number
+    tva_nette?: number
+  }
+  config?: EdiConfigDto
+}
+
+export interface EdificasAckItem {
+  type: 'ADS' | 'ACS' | 'ARS'
+  status: 'ENVOYE_ADS' | 'ACCEPTE_ACS' | 'REJETE_ARS'
+  code: string
+  message: string
+  timestamp: string
+  dgfip_ref?: string | null
+  rejection_reasons?: string[]
+}
+
+export interface EdificasTransmission {
+  id: number
+  company_id: number
+  fiscal_year_id?: number | null
+  millesime: number
+  procedure: string
+  flow_type: 'TDFC' | 'TVA'
+  partner: 'JEDECLARE' | 'NET_DECLARATION' | string
+  form_type?: string | null
+  form_code: string
+  period_label: string
+  status: 'BROUILLON' | 'ENVOYE_ADS' | 'ACCEPTE_ACS' | 'REJETE_ARS' | string
+  external_tracking_id?: string | null
+  interchange_ref: string
+  edi_filename: string
+  edi_sha256?: string | null
+  edi_size_bytes: number
+  edi_content?: string
+  dgfip_message: string
+  dgfip_ack_ref?: string | null
+  ack_history: EdificasAckItem[]
+  rejection_reasons: string[]
+  amount_due: number
+  submitted_at?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface FacturXInvoice {
+  id: number
+  direction: string
+  invoice_number: string
+  issue_date: string
+  due_date: string
+  counterparty_name: string
+  counterparty_siren: string
+  operation_category: string
+  tva_on_debits: boolean
+  amount_ht: number
+  tva_rate: number
+  amount_tva: number
+  amount_ttc: number
+  profile: string
+  lifecycle_status: string
+  e_reporting_required: boolean
+  xml_payload: string
+  linked_entry_id?: number
+}
+
+export interface LocalUser {
+  id: number
+  username: string
+  full_name: string
+  role: 'EXPERT_COMPTABLE' | 'COLLABORATEUR' | 'DIRIGEANT'
+  email: string
+}
+
+export type PageId =
+  | 'portefeuille'
+  | 'dashboard'
+  | 'fiche_client'
+  | 'tiers_facturation'
+  | 'saisie'
+  | 'ged_ocr'
+  | 'banque'
+  | 'immobilisations'
+  | 'comptes'
+  | 'revision'
+  | 'emprunts_ana'
+  | 'crm'
+  | 'etats'
+  | 'fiscal_hub'
+  | 'plaquette'
+  | 'edi'
+  | 'gouvernance'
+  | 'audit'
+  | 'continuous'
+  | 'carbon'
+  | 'facturx'
+
+export interface AnomalyItem {
+  id: string
+  severity: 'BLOCKING' | 'WARNING'
+  category: 'COMPTABILITE' | 'TVA' | 'FISCAL_EDI' | 'REVISION' | 'PRODUCTION'
+  code: string
+  title: string
+  detail: string
+  amount: number | null
+  action_label: string
+  target_page: PageId
+  target_tab: string | null
+  target_account: string | null
+  target_aux: string | null
+}
+
+export interface AnomaliesReport {
+  company_id: number
+  fiscal_year_id: number
+  blocking_count: number
+  warning_count: number
+  total_count: number
+  status: 'BLOQUANT' | 'ATTENTION' | 'CONFORME'
+  categories: Record<string, number>
+  items: AnomalyItem[]
+}
+
+export interface RevisionDeepLink {
+  tab?: 'CONSOLE' | 'INVENTAIRE' | 'TVA' | 'IMPORTS'
+  account?: string | null
+  aux?: string | null
+  nonce: number
+}

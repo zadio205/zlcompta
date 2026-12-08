@@ -1,0 +1,203 @@
+from datetime import date
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+from ..database import get_db
+from ..models import Account, Journal, JournalEntry
+from ..schemas import (
+    AccountCreate,
+    AccountOut,
+    GuidedInvoiceCreate,
+    JournalEntryCreate,
+    JournalEntryOut,
+    JournalOut,
+    LettrageRequest,
+)
+from ..services.accounting import (
+    apply_lettrage,
+    compute_auxiliary_and_aged_balance,
+    compute_general_ledger,
+    compute_trial_balance,
+    create_guided_invoice_entry,
+    create_journal_entry,
+    delete_open_entry,
+    extourne_entry,
+    unlettrage_lines,
+    update_open_entry,
+    validate_entry,
+)
+
+router = APIRouter(prefix="/api/companies/{company_id}", tags=["Comptabilité & Saisie"])
+
+
+@router.get("/accounts", response_model=List[AccountOut])
+def list_accounts(company_id: int, db: Session = Depends(get_db)):
+    return (
+        db.query(Account)
+        .filter(Account.company_id == company_id)
+        .order_by(Account.number.asc())
+        .all()
+    )
+
+
+@router.post("/accounts", response_model=AccountOut)
+def create_account(company_id: int, payload: AccountCreate, db: Session = Depends(get_db)):
+    existing = (
+        db.query(Account)
+        .filter(Account.company_id == company_id, Account.number == payload.number)
+        .first()
+    )
+    if existing:
+        raise HTTPException(status_code=400, detail="Ce numéro de compte existe déjà.")
+    acc_class = int(payload.number[0]) if payload.number and payload.number[0].isdigit() else 6
+    acc = Account(
+        company_id=company_id,
+        number=payload.number,
+        label=payload.label,
+        account_class=acc_class,
+        category=payload.category,
+        ifrs_code=payload.ifrs_code,
+        ifrs_label=payload.ifrs_label,
+        co2_factor_kg_per_eur=payload.co2_factor_kg_per_eur,
+        tva_default_rate=payload.tva_default_rate,
+    )
+    db.add(acc)
+    db.commit()
+    db.refresh(acc)
+    return acc
+
+
+@router.get("/journals", response_model=List[JournalOut])
+def list_journals(company_id: int, db: Session = Depends(get_db)):
+    return db.query(Journal).filter(Journal.company_id == company_id).all()
+
+
+@router.get("/entries", response_model=List[JournalEntryOut])
+def list_entries(
+    company_id: int,
+    fiscal_year_id: int = Query(...),
+    journal_code: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    q = db.query(JournalEntry).filter(
+        JournalEntry.company_id == company_id,
+        JournalEntry.fiscal_year_id == fiscal_year_id,
+    )
+    if journal_code:
+        q = q.filter(JournalEntry.journal_code == journal_code)
+    return q.order_by(JournalEntry.ecriture_date.desc(), JournalEntry.id.desc()).all()
+
+
+@router.post("/entries", response_model=JournalEntryOut)
+def post_entry(company_id: int, payload: JournalEntryCreate, db: Session = Depends(get_db)):
+    return create_journal_entry(db, company_id, payload)
+
+
+@router.put("/entries/{entry_id}", response_model=JournalEntryOut)
+def put_entry(company_id: int, entry_id: int, payload: JournalEntryCreate, db: Session = Depends(get_db)):
+    return update_open_entry(db, company_id, entry_id, payload)
+
+
+@router.delete("/entries/{entry_id}")
+def del_entry(company_id: int, entry_id: int, db: Session = Depends(get_db)):
+    return delete_open_entry(db, company_id, entry_id)
+
+
+@router.post("/entries/guided", response_model=JournalEntryOut)
+def post_guided_entry(company_id: int, payload: GuidedInvoiceCreate, db: Session = Depends(get_db)):
+    return create_guided_invoice_entry(db, company_id, payload)
+
+
+class ExtourneReq(BaseModel):
+    extourne_date: date
+    validate_immediately: bool = False
+
+
+class ValidateBatchReq(BaseModel):
+    entry_ids: List[int]
+
+
+@router.post("/entries/{entry_id}/validate", response_model=JournalEntryOut)
+def post_validate_entry(company_id: int, entry_id: int, db: Session = Depends(get_db)):
+    return validate_entry(db, company_id, entry_id)
+
+
+@router.post("/entries/{entry_id}/extourne", response_model=JournalEntryOut)
+def post_extourne_entry(company_id: int, entry_id: int, payload: ExtourneReq, db: Session = Depends(get_db)):
+    return extourne_entry(db, company_id, entry_id, payload.extourne_date, payload.validate_immediately)
+
+
+@router.post("/entries/validate-batch")
+def post_validate_batch(company_id: int, payload: ValidateBatchReq, db: Session = Depends(get_db)):
+    validated = 0
+    for eid in payload.entry_ids:
+        entry = (
+            db.query(JournalEntry)
+            .filter(JournalEntry.id == eid, JournalEntry.company_id == company_id, JournalEntry.status != "VALIDE")
+            .first()
+        )
+        if entry:
+            validate_entry(db, company_id, entry.id)
+            validated += 1
+    return {"validated_count": validated}
+
+
+@router.post("/entries/validate-all")
+def validate_all_drafts(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    drafts = (
+        db.query(JournalEntry)
+        .filter(
+            JournalEntry.company_id == company_id,
+            JournalEntry.fiscal_year_id == fiscal_year_id,
+            JournalEntry.status != "VALIDE",
+        )
+        .all()
+    )
+    for d in drafts:
+        validate_entry(db, company_id, d.id)
+    return {"validated_count": len(drafts)}
+
+
+@router.post("/lettrage")
+def post_lettrage(company_id: int, payload: LettrageRequest, db: Session = Depends(get_db)):
+    return apply_lettrage(db, company_id, payload.line_ids, payload.letter_code)
+
+
+class UnlettrageReq(BaseModel):
+    line_ids: Optional[List[int]] = None
+    letter_code: Optional[str] = None
+
+
+@router.post("/unlettrage")
+def post_unlettrage(company_id: int, payload: UnlettrageReq, db: Session = Depends(get_db)):
+    return unlettrage_lines(db, company_id, payload.line_ids, payload.letter_code)
+
+
+@router.get("/auxiliary-balance")
+def get_auxiliary_balance(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    return compute_auxiliary_and_aged_balance(db, company_id, fiscal_year_id)
+
+
+@router.get("/trial-balance")
+def get_trial_balance(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    rows = compute_trial_balance(db, company_id, fiscal_year_id)
+    anomalies = [r for r in rows if r.get("anomaly")]
+    return {
+        "rows": rows,
+        "total_debit": round(sum(r["debit"] for r in rows), 2),
+        "total_credit": round(sum(r["credit"] for r in rows), 2),
+        "total_solde_debiteur": round(sum(r["solde_debiteur"] for r in rows), 2),
+        "total_solde_crediteur": round(sum(r["solde_crediteur"] for r in rows), 2),
+        "anomalies_count": len(anomalies),
+    }
+
+
+@router.get("/general-ledger")
+def get_general_ledger(
+    company_id: int,
+    fiscal_year_id: int = Query(...),
+    account_prefix: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    return compute_general_ledger(db, company_id, fiscal_year_id, account_prefix)

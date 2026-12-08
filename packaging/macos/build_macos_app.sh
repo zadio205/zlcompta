@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+APP_NAME="ZLCompta"
+APP_VERSION="3.0.0"
+ARCH="$(uname -m)"
+
+BUILD_DIR="$ROOT_DIR/build"
+DIST_DIR="$ROOT_DIR/dist"
+APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
+DMG_PATH="$DIST_DIR/${APP_NAME}-${APP_VERSION}-macOS-${ARCH}.dmg"
+PYINSTALLER_DIST="$BUILD_DIR/pyinstaller-dist/zlcompta-backend"
+
+SKIP_PYINSTALLER=0
+for arg in "$@"; do
+  if [[ "$arg" == "--skip-pyinstaller" ]]; then
+    SKIP_PYINSTALLER=1
+  fi
+done
+
+echo "==> [1/6] Build production du frontend React/Vite..."
+npm run build --prefix "$ROOT_DIR/frontend"
+
+if [[ "$SKIP_PYINSTALLER" -eq 0 ]] || [[ ! -x "$PYINSTALLER_DIST/zlcompta-backend" ]]; then
+  echo "==> [2/6] Empaquetage autonome du backend Python (PyInstaller)..."
+  PYINSTALLER_CONFIG_DIR="${PYINSTALLER_CONFIG_DIR:-/tmp/pyinstaller-cache}" \
+  "$ROOT_DIR/backend/.venv/bin/pyinstaller" \
+    --noconfirm \
+    --clean \
+    --distpath "$BUILD_DIR/pyinstaller-dist" \
+    --workpath "$BUILD_DIR/pyinstaller-work" \
+    "$ROOT_DIR/packaging/macos/zlcompta-backend.spec"
+else
+  echo "==> [2/6] Réutilisation du bundle PyInstaller existant."
+fi
+
+echo "==> [3/6] Assemblage de ${APP_NAME}.app..."
+rm -rf "$APP_BUNDLE"
+mkdir -p "$APP_BUNDLE/Contents/MacOS"
+mkdir -p "$APP_BUNDLE/Contents/Resources/frontend"
+mkdir -p "$APP_BUNDLE/Contents/Resources/backend"
+mkdir -p "$APP_BUNDLE/Contents/Resources/bundled_data/millesimes"
+
+cp "$ROOT_DIR/packaging/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+
+echo "==> [4/6] Génération de l'icône AppIcon.icns et compilation de l'enveloppe native Swift..."
+"$ROOT_DIR/backend/.venv/bin/python" \
+  "$ROOT_DIR/packaging/macos/generate_icon.py" \
+  "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+
+mkdir -p /tmp/swift-module-cache
+swiftc -O \
+  -target "${ARCH}-apple-macos13.0" \
+  -module-cache-path /tmp/swift-module-cache \
+  -framework Cocoa \
+  -framework WebKit \
+  "$ROOT_DIR/packaging/macos/ZLComptaApp.swift" \
+  -o "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
+chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
+
+# Copier frontend compilé, backend autonome et millésimes JSON de référence
+cp -R "$ROOT_DIR/frontend/dist/"* "$APP_BUNDLE/Contents/Resources/frontend/"
+cp -R "$PYINSTALLER_DIST/"* "$APP_BUNDLE/Contents/Resources/backend/"
+chmod +x "$APP_BUNDLE/Contents/Resources/backend/zlcompta-backend"
+
+if [[ -d "$ROOT_DIR/backend/data/millesimes" ]]; then
+  cp -R "$ROOT_DIR/backend/data/millesimes/"* "$APP_BUNDLE/Contents/Resources/bundled_data/millesimes/"
+fi
+if [[ -d "$ROOT_DIR/backend/data/edi" ]]; then
+  mkdir -p "$APP_BUNDLE/Contents/Resources/bundled_data/edi"
+  cp -R "$ROOT_DIR/backend/data/edi/"* "$APP_BUNDLE/Contents/Resources/bundled_data/edi/"
+fi
+
+echo "==> [5/6] Signature ad-hoc du bundle macOS..."
+codesign --force --deep --sign - "$APP_BUNDLE"
+
+echo "==> [6/6] Création de l'installateur DMG : $DMG_PATH"
+DMG_STAGING="$BUILD_DIR/dmg-staging"
+rm -rf "$DMG_STAGING" "$DMG_PATH"
+mkdir -p "$DMG_STAGING"
+cp -R "$APP_BUNDLE" "$DMG_STAGING/${APP_NAME}.app"
+ln -s /Applications "$DMG_STAGING/Applications"
+cp "$ROOT_DIR/packaging/macos/README_INSTALL.txt" "$DMG_STAGING/LISEZ-MOI.txt"
+
+hdiutil create \
+  -volname "${APP_NAME} ${APP_VERSION}" \
+  -srcfolder "$DMG_STAGING" \
+  -ov \
+  -format UDZO \
+  "$DMG_PATH"
+
+rm -rf "$DMG_STAGING"
+
+echo ""
+echo "============================================================"
+echo "Build terminé avec succès !"
+echo "  Application : $APP_BUNDLE"
+echo "  Installateur: $DMG_PATH"
+echo "============================================================"
