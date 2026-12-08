@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   LayoutDashboard,
   PenLine,
@@ -22,12 +22,26 @@ import {
   Receipt,
   PanelLeftClose,
   PanelLeftOpen,
+  Settings,
+  ChevronsUpDown,
+  Check,
 } from 'lucide-react'
-import { PageId } from '../types'
+import { LocalUser, PageId } from '../types'
+import { getCleanDisplayName, getUserInitials } from './ProfileSettingsModal'
 
 interface SidebarProps {
   activePage: PageId
   onNavigate: (page: PageId) => void
+  users: LocalUser[]
+  selectedUser: LocalUser | null
+  onSelectUser: (u: LocalUser) => void
+  onOpenProfileSettings: () => void
+}
+
+const ROLE_LABELS: Record<string, string> = {
+  EXPERT_COMPTABLE: 'Expert-Comptable',
+  COLLABORATEUR: 'Collaborateur',
+  DIRIGEANT: 'Dirigeant',
 }
 
 const SECTIONS: { title: string; items: { id: PageId; label: string; icon: React.ReactNode }[] }[] = [
@@ -38,6 +52,7 @@ const SECTIONS: { title: string; items: { id: PageId; label: string; icon: React
       { id: 'dashboard', label: 'Cockpit Financier', icon: <LayoutDashboard className="w-4 h-4 shrink-0" /> },
       { id: 'fiche_client', label: 'Fiche Client (Dossier)', icon: <Building2 className="w-4 h-4 shrink-0" /> },
       { id: 'crm', label: 'CRM Cabinet & Pipeline', icon: <Users className="w-4 h-4 shrink-0" /> },
+      { id: 'tiers_facturation', label: 'Tiers, Factures & Âgée', icon: <Receipt className="w-4 h-4 shrink-0" /> },
     ],
   },
   {
@@ -46,7 +61,6 @@ const SECTIONS: { title: string; items: { id: PageId; label: string; icon: React
       { id: 'saisie', label: 'Saisie & Journaux', icon: <PenLine className="w-4 h-4 shrink-0" /> },
       { id: 'ged_ocr', label: 'OCR Factures & GED', icon: <ScanLine className="w-4 h-4 shrink-0" /> },
       { id: 'banque', label: 'Banque & Règles', icon: <Landmark className="w-4 h-4 shrink-0" /> },
-      { id: 'tiers_facturation', label: 'Tiers, Factures & Âgée', icon: <Receipt className="w-4 h-4 shrink-0" /> },
       { id: 'comptes', label: 'Balance N/N-1 & Grand Livre', icon: <BookOpen className="w-4 h-4 shrink-0" /> },
       { id: 'immobilisations', label: 'Immobilisations & 5 PDF', icon: <Boxes className="w-4 h-4 shrink-0" /> },
       { id: 'emprunts_ana', label: 'Emprunts, Analytique & Budget', icon: <PieChart className="w-4 h-4 shrink-0" /> },
@@ -58,7 +72,7 @@ const SECTIONS: { title: string; items: { id: PageId; label: string; icon: React
       { id: 'revision', label: 'Révision, TVA & Cut-Off', icon: <ClipboardCheck className="w-4 h-4 shrink-0" /> },
       { id: 'etats', label: 'Bilan, CR, Clôture & FEC', icon: <FileSpreadsheet className="w-4 h-4 shrink-0" /> },
       { id: 'fiscal_hub', label: 'Liasse, Plaquette & EDI', icon: <FileCheck2 className="w-4 h-4 shrink-0" /> },
-      { id: 'facturx', label: 'Factur-X PDF/A-3 (2026)', icon: <FileCode2 className="w-4 h-4 shrink-0" /> },
+      { id: 'facturx', label: 'Factur-X PDF/A-3', icon: <FileCode2 className="w-4 h-4 shrink-0" /> },
     ],
   },
   {
@@ -74,7 +88,34 @@ const SECTIONS: { title: string; items: { id: PageId; label: string; icon: React
 
 const STORAGE_KEY = 'zl_sidebar_collapsed'
 
-export const Sidebar: React.FC<SidebarProps> = ({ activePage, onNavigate }) => {
+const UserAvatar: React.FC<{ user: LocalUser; size?: 'sm' | 'md' }> = ({ user, size = 'md' }) => {
+  const dim = size === 'sm' ? 'w-7 h-7 text-[10px]' : 'w-9 h-9 text-xs'
+  if (user.avatar_url) {
+    return (
+      <img
+        src={user.avatar_url}
+        alt={user.full_name}
+        className={`${dim} rounded-full object-cover border border-pistache-400/70 shrink-0`}
+      />
+    )
+  }
+  return (
+    <div
+      className={`${dim} rounded-full bg-gradient-to-br from-pistache-400 via-pistache-500 to-pistache-700 text-white font-bold flex items-center justify-center shrink-0 shadow-2xs`}
+    >
+      {getUserInitials(user.full_name)}
+    </div>
+  )
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  activePage,
+  onNavigate,
+  users,
+  selectedUser,
+  onSelectUser,
+  onOpenProfileSettings,
+}) => {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(STORAGE_KEY) === '1'
@@ -82,6 +123,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, onNavigate }) => {
       return false
     }
   })
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false)
+  const profileBoxRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!profileMenuOpen) return
+    const handleOutside = (e: MouseEvent) => {
+      if (profileBoxRef.current && !profileBoxRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutside)
+    return () => document.removeEventListener('mousedown', handleOutside)
+  }, [profileMenuOpen])
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -99,7 +153,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, onNavigate }) => {
     <aside
       className={`${
         collapsed ? 'w-[72px]' : 'w-64'
-      } shrink-0 border-r border-[#e6ece0] dark:border-forest-800 bg-white dark:bg-forest-900 flex flex-col justify-between min-h-screen sticky top-0 h-screen transition-all duration-200 ease-in-out`}
+      } shrink-0 border-r border-[#e6ece0] dark:border-forest-800 bg-white dark:bg-forest-900 flex flex-col justify-between min-h-screen sticky top-0 h-screen transition-all duration-200 ease-in-out z-40`}
     >
       {/* En-tête fixe avec logo + bouton rétracter/déplier */}
       <div
@@ -185,6 +239,125 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage, onNavigate }) => {
         </nav>
       </div>
 
+      {/* Pied de sidebar : Profil utilisateur, changement de rôle & paramètres photo */}
+      {selectedUser && (
+        <div
+          ref={profileBoxRef}
+          className="relative shrink-0 p-2.5 border-t border-[#e6ece0] dark:border-forest-800 bg-[#fafcf8] dark:bg-forest-900"
+        >
+          {/* Popover menu vers le haut */}
+          {profileMenuOpen && (
+            <div
+              className={`absolute bottom-full mb-2 ${
+                collapsed ? 'left-2 w-64' : 'left-2.5 right-2.5'
+              } bg-white dark:bg-forest-900 border border-[#dce6d2] dark:border-forest-700 rounded-2xl shadow-xl overflow-hidden z-50 text-xs`}
+            >
+              <div className="p-3 bg-[#f6f9f2] dark:bg-forest-800/70 border-b border-[#e6ece0] dark:border-forest-700 flex items-center gap-2.5">
+                <UserAvatar user={selectedUser} size="md" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-[#14291a] dark:text-white truncate">
+                    {getCleanDisplayName(selectedUser.full_name)}
+                  </div>
+                  <div className="text-[10px] text-[#5c7361] dark:text-slate-400 truncate">
+                    {selectedUser.email}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-1.5 border-b border-[#eef3e8] dark:border-forest-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileMenuOpen(false)
+                    onOpenProfileSettings()
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-50 dark:hover:bg-forest-800 cursor-pointer transition"
+                >
+                  <Settings className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
+                  <span>Paramètres du profil &amp; Photo</span>
+                </button>
+              </div>
+
+              {users.length > 0 && (
+                <div className="p-1.5 max-h-48 overflow-y-auto">
+                  <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#7a8f7e]">
+                    Changer de profil
+                  </div>
+                  {users.map((u) => {
+                    const isCurrent = u.id === selectedUser.id
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectUser(u)
+                          setProfileMenuOpen(false)
+                        }}
+                        className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-left cursor-pointer transition ${
+                          isCurrent
+                            ? 'bg-pistache-50 dark:bg-pistache-500/15 text-[#14291a] dark:text-pistache-200 font-semibold'
+                            : 'text-[#445949] dark:text-slate-300 hover:bg-[#f4f7f0] dark:hover:bg-forest-800'
+                        }`}
+                      >
+                        <UserAvatar user={u} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate leading-tight">{getCleanDisplayName(u.full_name)}</div>
+                          <div className="text-[10px] text-[#7a8f7e] truncate">
+                            {ROLE_LABELS[u.role] || u.role}
+                          </div>
+                        </div>
+                        {isCurrent && <Check className="w-3.5 h-3.5 text-pistache-600 shrink-0" />}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Bouton principal Profil en bas de sidebar */}
+          <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-1.5'}`}>
+            <button
+              type="button"
+              onClick={() => setProfileMenuOpen((o) => !o)}
+              title={`${getCleanDisplayName(selectedUser.full_name)} (${ROLE_LABELS[selectedUser.role] || selectedUser.role}) — Cliquer pour changer de profil ou modifier`}
+              className={`flex-1 min-w-0 flex items-center ${
+                collapsed ? 'justify-center p-1' : 'gap-2.5 p-2'
+              } rounded-xl hover:bg-[#eef3e8] dark:hover:bg-forest-800 transition cursor-pointer text-left`}
+            >
+              <UserAvatar user={selectedUser} size="md" />
+              {!collapsed && (
+                <>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold text-[#14291a] dark:text-white truncate leading-tight">
+                      {getCleanDisplayName(selectedUser.full_name)}
+                    </div>
+                    <div className="text-[10px] font-medium text-[#5c7361] dark:text-pistache-200/70 truncate mt-0.5">
+                      {ROLE_LABELS[selectedUser.role] || selectedUser.role}
+                    </div>
+                  </div>
+                  <ChevronsUpDown className="w-3.5 h-3.5 text-[#7a8f7e] shrink-0" />
+                </>
+              )}
+            </button>
+
+            {!collapsed && (
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileMenuOpen(false)
+                  onOpenProfileSettings()
+                }}
+                title="Paramètres du profil & photo"
+                aria-label="Paramètres du profil"
+                className="p-2 rounded-xl text-[#5c7361] dark:text-slate-400 hover:text-[#14291a] dark:hover:text-white hover:bg-[#eef3e8] dark:hover:bg-forest-800 transition cursor-pointer shrink-0"
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </aside>
   )
 }

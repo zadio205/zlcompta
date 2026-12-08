@@ -1,0 +1,123 @@
+import Foundation
+import Vision
+import PDFKit
+import AppKit
+
+// ZLCompta Native macOS Vision OCR CLI (100% gratuit, hors-ligne, Neural Engine, fr-FR)
+// Usage: zlcompta-vision-ocr <input_file_path> [max_pages]
+// Outputs JSON: {"engine":"apple_vision_macos","pages":N,"confidence":0.95,"text":"..."}
+
+func recognizeCGImage(_ cgImage: CGImage) -> (String, Float) {
+    var lines: [String] = []
+    var totalConf: Float = 0.0
+    var count: Int = 0
+
+    let request = VNRecognizeTextRequest { req, _ in
+        guard let observations = req.results as? [VNRecognizedTextObservation] else { return }
+        // Sort top-to-bottom, left-to-right for cleaner French invoice reading order
+        let sorted = observations.sorted { a, b in
+            let ay = a.boundingBox.origin.y
+            let by = b.boundingBox.origin.y
+            if abs(ay - by) > 0.012 {
+                return ay > by
+            }
+            return a.boundingBox.origin.x < b.boundingBox.origin.x
+        }
+        for obs in sorted {
+            if let top = obs.topCandidates(1).first {
+                lines.append(top.string)
+                totalConf += top.confidence
+                count += 1
+            }
+        }
+    }
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = true
+    request.recognitionLanguages = ["fr-FR", "en-US"]
+
+    let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+    do {
+        try handler.perform([request])
+    } catch {
+        fputs("VISION_ERR: \(error)\n", stderr)
+    }
+    let avg = count > 0 ? (totalConf / Float(count)) : 0.0
+    return (lines.joined(separator: "\n"), avg)
+}
+
+func renderPDFPage(_ page: PDFPage, scale: CGFloat = 2.0) -> CGImage? {
+    let bounds = page.bounds(for: .mediaBox)
+    let width = max(1, Int(bounds.width * scale))
+    let height = max(1, Int(bounds.height * scale))
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    guard let ctx = CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { return nil }
+
+    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    ctx.scaleBy(x: scale, y: scale)
+    ctx.translateBy(x: -bounds.origin.x, y: -bounds.origin.y)
+    page.draw(with: .mediaBox, to: ctx)
+    return ctx.makeImage()
+}
+
+let args = CommandLine.arguments
+if args.count < 2 {
+    fputs("{\"error\":\"missing_path\"}\n", stderr)
+    exit(1)
+}
+
+let filePath = args[1]
+let maxPages = args.count >= 3 ? (Int(args[2]) ?? 5) : 5
+let url = URL(fileURLWithPath: filePath)
+let ext = url.pathExtension.lowercased()
+
+var allText: [String] = []
+var confSum: Float = 0.0
+var pagesProcessed = 0
+
+if ext == "pdf" {
+    if let pdfDoc = PDFDocument(url: url) {
+        let total = min(pdfDoc.pageCount, maxPages)
+        for i in 0..<total {
+            if let page = pdfDoc.page(at: i), let cg = renderPDFPage(page, scale: 2.0) {
+                let (txt, conf) = recognizeCGImage(cg)
+                if !txt.isEmpty { allText.append(txt) }
+                confSum += conf
+                pagesProcessed += 1
+            }
+        }
+    }
+} else {
+    if let nsImg = NSImage(contentsOf: url) {
+        var rect = CGRect(origin: .zero, size: nsImg.size)
+        if let cg = nsImg.cgImage(forProposedRect: &rect, context: nil, hints: nil) {
+            let (txt, conf) = recognizeCGImage(cg)
+            if !txt.isEmpty { allText.append(txt) }
+            confSum += conf
+            pagesProcessed = 1
+        }
+    }
+}
+
+let avgConf = pagesProcessed > 0 ? (confSum / Float(pagesProcessed)) : 0.0
+let payload: [String: Any] = [
+    "engine": "apple_vision_macos",
+    "pages": pagesProcessed,
+    "confidence": Double(round(avgConf * 1000) / 1000),
+    "text": allText.joined(separator: "\n\n")
+]
+
+if let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
+   let jsonStr = String(data: jsonData, encoding: .utf8) {
+    print(jsonStr)
+} else {
+    print("{\"engine\":\"apple_vision_macos\",\"pages\":0,\"confidence\":0,\"text\":\"\"}")
+}

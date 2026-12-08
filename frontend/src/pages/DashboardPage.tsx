@@ -76,9 +76,6 @@ export const DashboardPage: React.FC<Props> = ({ company, fy, onNavigate }) => {
             <h1 className="text-2xl md:text-3xl font-bold tracking-tight">
               Cockpit Comptable & Intelligence Financière
             </h1>
-            <p className="text-sm text-pistache-100/75 mt-1">
-              Comptabilité continue conforme PCG 2025 (ANC 2022-06), prête pour EDI-TDFC, EDI-TVA, FEC & Factur-X 2026.
-            </p>
           </div>
           <div className="flex items-center gap-3">
             <button
@@ -86,12 +83,6 @@ export const DashboardPage: React.FC<Props> = ({ company, fy, onNavigate }) => {
               className="px-4 py-2.5 rounded-xl bg-pistache-400 hover:bg-pistache-300 text-forest-950 font-semibold text-sm transition cursor-pointer shadow-sm"
             >
               + Saisir une écriture
-            </button>
-            <button
-              onClick={() => onNavigate('edi')}
-              className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 font-semibold text-sm transition cursor-pointer"
-            >
-              Télédéclarer EDI
             </button>
           </div>
         </div>

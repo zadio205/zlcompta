@@ -54,14 +54,98 @@ class CloseYearRequest(BaseModel):
     dividendes_amount: float = 0.0
 
 
-# --- Rôles Locaux ---
+# --- Rôles Locaux & Paramètres de Profil (avec photo de profil) ---
+class LocalUserUpdateRequest(BaseModel):
+    full_name: Optional[str] = None
+    role: Optional[str] = None
+    email: Optional[str] = None
+    avatar_url: Optional[str] = None
+
+
+class LocalUserCreateRequest(BaseModel):
+    full_name: str
+    role: str = "COLLABORATEUR"
+    email: str = ""
+    avatar_url: str = ""
+
+
+def _serialize_local_user(u: LocalUser) -> dict:
+    return {
+        "id": u.id,
+        "username": u.username,
+        "full_name": u.full_name,
+        "role": u.role,
+        "email": u.email,
+        "avatar_url": getattr(u, "avatar_url", "") or "",
+    }
+
+
 @router.get("/users")
 def list_local_users(db: Session = Depends(get_db)):
-    users = db.query(LocalUser).order_by(LocalUser.id.asc()).all()
-    return [
-        {"id": u.id, "username": u.username, "full_name": u.full_name, "role": u.role, "email": u.email}
-        for u in users
-    ]
+    users = db.query(LocalUser).filter(LocalUser.is_active == True).order_by(LocalUser.id.asc()).all()  # noqa: E712
+    return [_serialize_local_user(u) for u in users]
+
+
+@router.put("/users/{user_id}")
+def update_local_user(user_id: int, payload: LocalUserUpdateRequest, db: Session = Depends(get_db)):
+    u = db.query(LocalUser).filter(LocalUser.id == user_id).first()
+    if not u:
+        raise HTTPException(status_code=404, detail="Profil utilisateur introuvable.")
+    if payload.full_name is not None:
+        clean_name = payload.full_name.strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Le nom complet ne peut pas être vide.")
+        u.full_name = clean_name[:120]
+    if payload.role is not None:
+        role_up = payload.role.strip().upper()
+        if role_up not in ("EXPERT_COMPTABLE", "COLLABORATEUR", "DIRIGEANT"):
+            raise HTTPException(status_code=400, detail="Rôle invalide (EXPERT_COMPTABLE, COLLABORATEUR ou DIRIGEANT).")
+        u.role = role_up
+    if payload.email is not None:
+        u.email = payload.email.strip()[:150]
+    if payload.avatar_url is not None:
+        av = payload.avatar_url.strip()
+        if av and not av.startswith("data:image/"):
+            raise HTTPException(status_code=400, detail="Format de photo de profil invalide (image requise).")
+        if len(av) > 1_500_000:
+            raise HTTPException(status_code=400, detail="Photo de profil trop volumineuse (max 1 Mo après compression).")
+        u.avatar_url = av
+    db.commit()
+    db.refresh(u)
+    return _serialize_local_user(u)
+
+
+@router.post("/users")
+def create_local_user(payload: LocalUserCreateRequest, db: Session = Depends(get_db)):
+    import re
+    import uuid
+
+    clean_name = payload.full_name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Le nom complet est obligatoire.")
+    role_up = payload.role.strip().upper()
+    if role_up not in ("EXPERT_COMPTABLE", "COLLABORATEUR", "DIRIGEANT"):
+        raise HTTPException(status_code=400, detail="Rôle invalide.")
+    av = (payload.avatar_url or "").strip()
+    if av and not av.startswith("data:image/"):
+        raise HTTPException(status_code=400, detail="Format de photo de profil invalide.")
+    if len(av) > 1_500_000:
+        raise HTTPException(status_code=400, detail="Photo de profil trop volumineuse.")
+
+    slug = re.sub(r"[^a-z0-9]+", ".", clean_name.lower()).strip(".")[:35] or "membre"
+    username = f"{slug}.{uuid.uuid4().hex[:4]}"
+    u = LocalUser(
+        username=username,
+        full_name=clean_name[:120],
+        role=role_up,
+        email=(payload.email or f"{slug}@cabinet-zl.fr").strip()[:150],
+        avatar_url=av,
+        is_active=True,
+    )
+    db.add(u)
+    db.commit()
+    db.refresh(u)
+    return _serialize_local_user(u)
 
 
 # --- Immobilisations & 5 Éditions PDF ---

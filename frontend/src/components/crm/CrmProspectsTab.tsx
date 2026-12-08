@@ -121,14 +121,21 @@ export const CrmProspectsTab: React.FC<Props> = ({ company, users, onNotify, onE
     if (!q) return
     try {
       const res = await api.inseeLookup(q)
+      if (!res?.found) {
+        onError(res?.error || 'Aucune entreprise officielle trouvée dans la base INSEE / RNE.')
+        return
+      }
       setEditing((prev: any) => ({
         ...prev,
         raison_sociale: res.name || prev.raison_sociale,
         siren: res.siren || prev.siren,
         siret: res.siret || prev.siret,
         adresse: res.address || prev.adresse,
+        code_postal: res.postal_code || prev.code_postal,
+        ville: res.city || prev.ville,
+        code_naf: res.ape_code || prev.code_naf,
       }))
-      onNotify(`Enrichissement INSEE réussi : ${res.name}`)
+      onNotify(`Données officielles INSEE / RNE chargées : ${res.name} ✓`)
     } catch (e: any) {
       onError(e.message)
     }

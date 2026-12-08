@@ -7,6 +7,8 @@ import { TopBar } from './components/TopBar'
 import { AnomaliesDrawer } from './components/AnomaliesDrawer'
 import { NewCompanyModal } from './components/NewCompanyModal'
 import { BackupRestoreModal } from './components/BackupRestoreModal'
+import { ProfileSettingsModal } from './components/ProfileSettingsModal'
+import { AiAgentDrawer } from './components/AiAgentDrawer'
 import { DashboardPage } from './pages/DashboardPage'
 import { PortefeuillePage } from './pages/PortefeuillePage'
 import { FicheClientPage } from './pages/FicheClientPage'
@@ -39,6 +41,8 @@ export function App() {
   const [showNewCompany, setShowNewCompany] = useState(false)
   const [newCompanyMode, setNewCompanyMode] = useState<'MANUAL' | 'FEC'>('MANUAL')
   const [showBackups, setShowBackups] = useState(false)
+  const [showProfileSettings, setShowProfileSettings] = useState(false)
+  const [showAiAgent, setShowAiAgent] = useState(false)
   const [showAnomalies, setShowAnomalies] = useState(false)
   const [anomalies, setAnomalies] = useState<AnomaliesReport | null>(null)
   const [anomaliesLoading, setAnomaliesLoading] = useState(false)
@@ -139,21 +143,25 @@ export function App() {
 
   return (
     <div className="min-h-screen flex bg-[#fafbf8] dark:bg-forest-950 text-[#14291a] dark:text-[#edf5ea] transition-colors">
-      <Sidebar activePage={activePage} onNavigate={setActivePage} />
+      <Sidebar
+        activePage={activePage}
+        onNavigate={setActivePage}
+        users={users}
+        selectedUser={selectedUser}
+        onSelectUser={handleSelectUser}
+        onOpenProfileSettings={() => setShowProfileSettings(true)}
+      />
 
       <div className="flex-1 flex flex-col min-w-0">
         <TopBar
           companies={companies}
           selectedCompany={selectedCompany}
           selectedFy={selectedFy}
-          users={users}
-          selectedUser={selectedUser}
           anomalies={anomalies}
           onOpenAnomalies={() => {
             setShowAnomalies(true)
             loadAnomalies()
           }}
-          onSelectUser={handleSelectUser}
           onSelectCompany={handleSelectCompany}
           onSelectFy={setSelectedFy}
           onOpenNewCompany={() => {
@@ -161,6 +169,7 @@ export function App() {
             setShowNewCompany(true)
           }}
           onOpenBackups={() => setShowBackups(true)}
+          onOpenAiAgent={() => setShowAiAgent(true)}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
         />
@@ -378,6 +387,29 @@ export function App() {
           onNavigateToAnomaly={handleNavigateToAnomaly}
         />
       )}
+      <ProfileSettingsModal
+        open={showProfileSettings}
+        user={selectedUser}
+        onClose={() => setShowProfileSettings(false)}
+        onSaved={(savedUser, isNew) => {
+          setUsers((prev) =>
+            isNew ? [...prev, savedUser] : prev.map((u) => (u.id === savedUser.id ? savedUser : u))
+          )
+          handleSelectUser(savedUser)
+        }}
+      />
+      <AiAgentDrawer
+        open={showAiAgent}
+        company={selectedCompany}
+        fy={selectedFy}
+        activePage={activePage}
+        onClose={() => setShowAiAgent(false)}
+        onNavigate={(p) => setActivePage(p)}
+        onRefreshData={() => {
+          loadAnomalies()
+          if (selectedCompany) loadCompanies(selectedCompany.id)
+        }}
+      />
     </div>
   )
 }

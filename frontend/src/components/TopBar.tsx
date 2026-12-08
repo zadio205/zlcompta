@@ -2,6 +2,7 @@ import React from 'react'
 import {
   AlertOctagon,
   AlertTriangle,
+  Bot,
   Building2,
   Calendar,
   CheckCircle2,
@@ -10,23 +11,20 @@ import {
   Plus,
   Sun,
   ShieldCheck,
-  UserCheck,
 } from 'lucide-react'
-import { AnomaliesReport, Company, FiscalYear, LocalUser } from '../types'
+import { AnomaliesReport, Company, FiscalYear } from '../types'
 
 interface TopBarProps {
   companies: Company[]
   selectedCompany: Company | null
   selectedFy: FiscalYear | null
-  users: LocalUser[]
-  selectedUser: LocalUser | null
   anomalies: AnomaliesReport | null
   onOpenAnomalies: () => void
-  onSelectUser: (u: LocalUser) => void
   onSelectCompany: (company: Company) => void
   onSelectFy: (fy: FiscalYear) => void
   onOpenNewCompany: () => void
   onOpenBackups: () => void
+  onOpenAiAgent: () => void
   darkMode: boolean
   onToggleDarkMode: () => void
 }
@@ -35,15 +33,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   companies,
   selectedCompany,
   selectedFy,
-  users,
-  selectedUser,
   anomalies,
   onOpenAnomalies,
-  onSelectUser,
   onSelectCompany,
   onSelectFy,
   onOpenNewCompany,
   onOpenBackups,
+  onOpenAiAgent,
   darkMode,
   onToggleDarkMode,
 }) => {
@@ -142,26 +138,15 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
-        {/* Local Role Switcher (PAF Actor) */}
-        {users.length > 0 && (
-          <div className="hidden lg:flex items-center gap-1.5 bg-[#f5f8f1] dark:bg-forest-800 border border-[#dfe8d5] dark:border-forest-700 rounded-lg px-2 py-1">
-            <UserCheck className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
-            <select
-              value={selectedUser?.id ?? ''}
-              onChange={(e) => {
-                const u = users.find((x) => x.id === Number(e.target.value))
-                if (u) onSelectUser(u)
-              }}
-              className="bg-transparent text-xs font-medium text-[#14291a] dark:text-white focus:outline-none cursor-pointer max-w-[175px] truncate"
-            >
-              {users.map((u) => (
-                <option key={u.id} value={u.id} className="text-black">
-                  {u.full_name}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <button
+          type="button"
+          onClick={onOpenAiAgent}
+          title="Ouvrir l'Agent IA multi-modules (Cloud & Local)"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-[#14291a] to-[#234a2e] dark:from-pistache-500 dark:to-pistache-400 text-pistache-200 dark:text-forest-950 text-xs font-bold hover:opacity-95 transition cursor-pointer whitespace-nowrap shadow-2xs"
+        >
+          <Bot className="w-3.5 h-3.5 text-pistache-400 dark:text-forest-950" />
+          Agent IA
+        </button>
 
         <button
           type="button"

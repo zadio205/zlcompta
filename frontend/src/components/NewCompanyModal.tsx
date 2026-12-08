@@ -39,10 +39,10 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
   const [siren, setSiren] = useState('')
   const [siret, setSiret] = useState('')
   const [tvaIntracom, setTvaIntracom] = useState('')
-  const [apeCode, setApeCode] = useState('6201Z')
+  const [apeCode, setApeCode] = useState('')
   const [address, setAddress] = useState('')
-  const [postalCode, setPostalCode] = useState('75008')
-  const [city, setCity] = useState('Paris')
+  const [postalCode, setPostalCode] = useState('')
+  const [city, setCity] = useState('')
   const [legalForm, setLegalForm] = useState('SAS')
   const [taxRegime, setTaxRegime] = useState('REEL_NORMAL')
   const [taxSystem, setTaxSystem] = useState('IS')
@@ -66,6 +66,17 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
 
   const applyInseeResult = (res: any) => {
     if (!res) return
+    if (!res.found) {
+      // Ne jamais inventer de fausses données : on garde uniquement la TVA mathématique si 9 chiffres valides
+      if (res.tva_intracom) setTvaIntracom(res.tva_intracom)
+      setInfoBanner('')
+      setError(
+        res.error ||
+          `Aucune entreprise officielle trouvée dans la base INSEE / RNE pour ce SIREN. Vérifiez le numéro ou saisissez les informations manuellement.`
+      )
+      return
+    }
+    setError('')
     if (res.name) setName(res.name)
     if (res.siren) setSiren(res.siren)
     if (res.siret) setSiret(res.siret)
@@ -75,16 +86,18 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
     if (res.city) setCity(res.city)
     if (res.ape_code) setApeCode(res.ape_code)
     if (res.director_name) setDirectorName(res.director_name)
-    if (res.legal_form && ['SAS', 'SASU', 'SARL', 'EURL', 'SCI', 'EI', 'SELARL', 'SA', 'SNC'].includes(res.legal_form)) {
+    if (
+      res.legal_form &&
+      ['SAS', 'SASU', 'SARL', 'EURL', 'SCI', 'EI', 'SELARL', 'SA', 'SNC', 'ASSOCIATION'].includes(res.legal_form)
+    ) {
       setLegalForm(res.legal_form)
     }
     if (res.tax_regime) setTaxRegime(res.tax_regime)
     if (res.tax_system) setTaxSystem(res.tax_system)
     if (res.tva_regime) setTvaRegime(res.tva_regime)
+    const closedNote = res.etat_administratif === 'C' ? ' • ⚠️ Entreprise cessée / radiée' : ''
     setInfoBanner(
-      res.source === 'API_INSEE_GOUV'
-        ? `Fiche pré-remplie automatiquement via INSEE / RNE (${res.name} • ${res.legal_form} • ${res.city}) ✓`
-        : `Champs pré-remplis automatiquement pour le SIREN ${res.siren} (mode hors-ligne — vérifiez la raison sociale).`
+      `Données officielles INSEE / RNE chargées : ${res.name} (${res.legal_form}${res.city ? ` • ${res.postal_code} ${res.city}` : ''})${closedNote} ✓`
     )
   }
 
@@ -144,8 +157,10 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
         lastFetchedSiren.current = prev.detected_siren
         setSiren(prev.detected_siren)
       }
-      if (prev.insee) {
+      if (prev.insee && prev.insee.found) {
         applyInseeResult(prev.insee)
+      } else if (prev.detected_siren && prev.detected_siren.length === 9) {
+        await runInseeLookup(prev.detected_siren)
       }
     } catch (err: any) {
       setError(err.message || 'Impossible de lire ce fichier FEC.')
@@ -534,9 +549,9 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
                 onChange={(e) => setLegalForm(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-sm"
               >
-                {['SAS', 'SASU', 'SARL', 'EURL', 'SCI', 'EI', 'SELARL', 'SA', 'SNC'].map((lf) => (
+                {['SAS', 'SASU', 'SARL', 'EURL', 'SCI', 'EI', 'SELARL', 'SA', 'SNC', 'ASSOCIATION'].map((lf) => (
                   <option key={lf} value={lf}>
-                    {lf}
+                    {lf === 'ASSOCIATION' ? 'Association (Loi 1901)' : lf}
                   </option>
                 ))}
               </select>

@@ -97,15 +97,25 @@ export const FicheClientPage: React.FC<Props> = ({ company, fy, onReloadCompanie
     setErrMsg('')
     try {
       const res = await api.inseeLookup(draft.siren)
+      if (!res?.found) {
+        setErrMsg(res?.error || 'Aucune entreprise officielle trouvée dans la base INSEE / RNE pour ce SIREN.')
+        return
+      }
       setDraft((prev: any) => ({
         ...prev,
-        name: prev.name || res.name,
+        name: res.name || prev.name,
         siren: res.siren || prev.siren,
         siret: res.siret || prev.siret,
         tva_intracom: res.tva_intracom || prev.tva_intracom,
-        address: prev.address || res.address,
+        legal_form: res.legal_form || prev.legal_form,
+        ape_code: res.ape_code || prev.ape_code,
+        address: res.address || prev.address,
+        postal_code: res.postal_code || prev.postal_code,
+        city: res.city || prev.city,
+        rcs_city: res.rcs_city || prev.rcs_city,
+        director_name: res.director_name || prev.director_name,
       }))
-      setMsg(`Enrichissement INSEE (${res.source}) appliqué — TVA ${res.tva_intracom} ✓`)
+      setMsg(`Données officielles INSEE / RNE appliquées (${res.name} • TVA ${res.tva_intracom}) ✓`)
     } catch (err: any) {
       setErrMsg(err.message)
     } finally {

@@ -423,6 +423,7 @@ export interface LocalUser {
   full_name: string
   role: 'EXPERT_COMPTABLE' | 'COLLABORATEUR' | 'DIRIGEANT'
   email: string
+  avatar_url?: string
 }
 
 export type PageId =

@@ -75,6 +75,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
   const [accounts, setAccounts] = useState<Account[]>([])
   const [thirdParties, setThirdParties] = useState<any[]>([])
   const [rules, setRules] = useState<SupplierOcrRule[]>([])
+  const [ocrStatus, setOcrStatus] = useState<any | null>(null)
 
   // Sidebar tree filters (mzc-expert style)
   const [catFilter, setCatFilter] = useState('')
@@ -101,18 +102,20 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
   const [ruleTva, setRuleTva] = useState('20')
 
   const loadAll = async () => {
-    const [d, e, a, crm, r] = await Promise.all([
+    const [d, e, a, crm, r, ocr] = await Promise.all([
       api.listGed(company.id),
       api.listEntries(company.id, fy.id),
       api.listAccounts(company.id),
       api.getCrm(company.id, fy.id).catch(() => ({ third_parties: [] })),
       api.listSupplierOcrRules(company.id),
+      api.getOcrStatus().catch(() => null),
     ])
     setDocs(d)
     setEntries(e)
     setAccounts(a)
     setThirdParties(crm.third_parties || [])
     setRules(r)
+    if (ocr) setOcrStatus(ocr)
     if (selectedDoc) {
       const updated = d.find((x: any) => x.id === selectedDoc.id)
       setSelectedDoc(updated || null)
@@ -287,6 +290,22 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
           <p className="text-xs text-[#5c7361] dark:text-slate-400 mt-0.5">
             Classement par catégories, lecture OCR & mémoire SIREN, rapprochement automatique et création d’écriture côte-à-côte
           </p>
+          {ocrStatus && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-pistache-100 text-pistache-900 dark:bg-pistache-500/20 dark:text-pistache-200 border border-pistache-300/80 dark:border-pistache-500/30">
+                <Sparkles className="w-3 h-3" />
+                OCR Gratuit : {ocrStatus.recommended_label || ocrStatus.active_scan_engine}
+              </span>
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#f3f7ee] dark:bg-forest-800 text-[#4f6755] dark:text-slate-300 border border-[#dce6d2] dark:border-forest-700">
+                Factur-X XML + PDF Natif + Scans PNG/JPG/PDF
+              </span>
+              {ocrStatus.use_ai_for_ocr && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-700">
+                  + Affinage IA ({ocrStatus.ai_model || ocrStatus.ai_provider || 'actif'})
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="inline-flex p-0.5 rounded-xl bg-[#eef3e8] dark:bg-forest-800 border border-[#dce6d2] dark:border-forest-700 text-xs">

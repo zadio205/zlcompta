@@ -22,15 +22,44 @@ SAMPLE_FEC = "\n".join(
 
 def test_insee_siren_auto_fill_and_fec_reprise_with_piece_ref_documents():
     with TestClient(app) as client:
-        # 1. Lookup INSEE enrichi par SIREN (remplissage automatique complet)
+        # 1. Lookup INSEE par SIREN : jamais de fausses données inventées hors-ligne, et parsing exact API officielle
         insee_res = client.get("/api/v3/insee/lookup?q=987654321")
         assert insee_res.status_code == 200
         idata = insee_res.json()
         assert idata["siren"] == "987654321"
-        assert len(idata["siret"]) == 14
         assert idata["tva_intracom"].startswith("FR")
-        for key in ("name", "legal_form", "ape_code", "address", "postal_code", "city", "tax_regime", "tax_system", "tva_regime"):
-            assert key in idata and idata[key], f"Champ {key} manquant dans lookup INSEE"
+        if not idata.get("found"):
+            assert "name" not in idata  # Jamais de fausse raison sociale inventée
+            assert idata["source"] in ("OFFLINE", "NOT_FOUND")
+
+        from app.services.crm_billing import _parse_api_gouv_entity
+
+        parsed_real = _parse_api_gouv_entity(
+            {
+                "siren": "953600004",
+                "nom_complet": "SEBAT MACONNERIE TERRASSEMENT (SMT)",
+                "nature_juridique": "5710",
+                "date_creation": "2023-07-01",
+                "etat_administratif": "A",
+                "siege": {
+                    "siret": "95360000400014",
+                    "activite_principale": "43.99C",
+                    "geo_adresse": "8 Chemin de Saint-Gobain 69190 Saint-Fons",
+                    "code_postal": "69190",
+                    "libelle_commune": "SAINT-FONS",
+                },
+                "dirigeants": [{"nom": "DUPONT", "prenoms": "Jean", "type_dirigeant": "personne physique"}],
+            }
+        )
+        assert parsed_real["found"] is True
+        assert parsed_real["name"] == "SEBAT MACONNERIE TERRASSEMENT (SMT)"
+        assert parsed_real["siret"] == "95360000400014"
+        assert parsed_real["tva_intracom"] == "FR73953600004"
+        assert parsed_real["legal_form"] == "SAS"
+        assert parsed_real["ape_code"] == "4399C"
+        assert parsed_real["postal_code"] == "69190"
+        assert parsed_real["city"] == "Saint-Fons"
+        assert parsed_real["director_name"] == "Jean DUPONT"
 
         # 2. Prévisualisation FEC : détection SIREN dans le nom DGFiP + PieceRef
         prev_res = client.post(
@@ -112,3 +141,39 @@ def test_insee_siren_auto_fill_and_fec_reprise_with_piece_ref_documents():
         assert imp2["attached_documents_count"] == 1
         assert imp2["attached_details"][0]["piece_ref"] == "FA-2025-101"
         assert imp2["unmatched_documents"] == ["MAUVAIS-NOM.pdf"]
+
+
+def test_user_profile_update_and_avatar_photo():
+    with TestClient(app) as client:
+        users = client.get("/api/users").json()
+        assert len(users) >= 1
+        u0 = users[0]
+
+        fake_avatar = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/"
+        upd = client.put(
+            f"/api/users/{u0['id']}",
+            json={
+                "full_name": "Claire Moreau-Dupont (Expert-Comptable)",
+                "role": "EXPERT_COMPTABLE",
+                "email": "claire.md@cabinet-zl.fr",
+                "avatar_url": fake_avatar,
+            },
+        )
+        assert upd.status_code == 200, upd.text
+        u_after = upd.json()
+        assert u_after["full_name"] == "Claire Moreau-Dupont (Expert-Comptable)"
+        assert u_after["avatar_url"] == fake_avatar
+
+        # Création d'un nouveau profil collaborateur avec photo
+        created = client.post(
+            "/api/users",
+            json={
+                "full_name": "Nadia Benali (Collaborateur)",
+                "role": "COLLABORATEUR",
+                "email": "nadia@cabinet-zl.fr",
+                "avatar_url": fake_avatar,
+            },
+        )
+        assert created.status_code == 200, created.text
+        assert created.json()["avatar_url"] == fake_avatar
+

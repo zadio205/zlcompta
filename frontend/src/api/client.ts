@@ -27,6 +27,12 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 export const api = {
   // Users / Roles
   listUsers: () => request<any[]>('/users'),
+  updateUser: (
+    userId: number,
+    data: { full_name?: string; role?: string; email?: string; avatar_url?: string }
+  ) => request<any>(`/users/${userId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  createUser: (data: { full_name: string; role: string; email?: string; avatar_url?: string }) =>
+    request<any>('/users', { method: 'POST', body: JSON.stringify(data) }),
 
   // Companies & Millesimes
   listCompanies: () => request<any[]>('/companies'),
@@ -535,7 +541,220 @@ export const api = {
   addBudget: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/v3/analytics/budgets`, { method: 'POST', body: JSON.stringify(data) }),
 
-  inseeLookup: (q: string) => request<any>(`/v3/insee/lookup?q=${encodeURIComponent(q)}`),
+  inseeLookup: async (q: string) => {
+    const clean = (q || '').trim()
+    const digits = clean.replace(/\D/g, '')
+    const siren9 = digits.length >= 9 ? digits.slice(0, 9) : ''
+    const queryParam = siren9 || clean
+    const computedTva =
+      siren9.length === 9
+        ? `FR${String((12 + 3 * (Number(siren9) % 97)) % 97).padStart(2, '0')}${siren9}`
+        : ''
+
+    const mapLegalForm = (njRaw: string): string => {
+      const nj = String(njRaw || '').trim()
+      const njMap: Record<string, string> = {
+        '5710': 'SAS',
+        '5720': 'SASU',
+        '5499': 'SARL',
+        '5498': 'EURL',
+        '5485': 'SELARL',
+        '5495': 'SARL',
+        '6540': 'SCI',
+        '6541': 'SCI',
+        '6542': 'SCI',
+        '6543': 'SCI',
+        '6544': 'SCI',
+        '1000': 'EI',
+        '5505': 'SA',
+        '5510': 'SA',
+        '5599': 'SA',
+        '5202': 'SNC',
+        '9210': 'ASSOCIATION',
+        '9220': 'ASSOCIATION',
+        '9221': 'ASSOCIATION',
+        '9222': 'ASSOCIATION',
+        '9230': 'ASSOCIATION',
+        '9240': 'ASSOCIATION',
+        '9260': 'ASSOCIATION',
+      }
+      if (njMap[nj]) return njMap[nj]
+      if (nj.startsWith('92')) return 'ASSOCIATION'
+      if (nj.startsWith('654')) return 'SCI'
+      if (nj.startsWith('57')) return 'SAS'
+      if (nj.startsWith('54')) return 'SARL'
+      if (nj.startsWith('1')) return 'EI'
+      return 'SAS'
+    }
+
+    const titleCaseFr = (raw: string): string =>
+      raw
+        ? raw
+            .toLowerCase()
+            .replace(/(^|[\s-])([a-zà-öø-ÿ])/g, (_, sep, ch) => `${sep}${ch.toUpperCase()}`)
+        : ''
+
+    // 1. Appel direct navigateur -> API officielle DINUM/INSEE/RNE (instantané, CORS ouvert, gratuit, sans clé)
+    let directGot200Empty = false
+    try {
+      const gouvRes = await fetch(
+        `https://recherche-entreprises.api.gouv.fr/search?q=${encodeURIComponent(queryParam)}&per_page=5`,
+        { headers: { Accept: 'application/json' } }
+      )
+      if (gouvRes.ok) {
+        const payload = await gouvRes.json()
+        const results: any[] = payload?.results || []
+        if (results.length > 0) {
+          const ent = (siren9 ? results.find((e) => String(e?.siren || '').trim() === siren9) : null) || results[0]
+          const siege = ent?.siege || {}
+          const siren = String(ent?.siren || siren9 || '').trim()
+          const nom = String(ent?.nom_complet || ent?.nom_raison_sociale || '').trim()
+          const legalForm = mapLegalForm(String(ent?.nature_juridique || ''))
+          const apeRaw = String(siege.activite_principale || ent.activite_principale || '').trim()
+          const apeCode = apeRaw.replace(/\./g, '')
+          const postalCode = String(siege.code_postal || '').trim()
+          const city = titleCaseFr(String(siege.libelle_commune || '').trim())
+          const geoAddr =
+            String(siege.geo_adresse || siege.adresse || '').trim() ||
+            [siege.numero_voie, siege.type_voie, siege.libelle_voie].filter(Boolean).join(' ').trim()
+
+          let directorName = ''
+          const dirs: any[] = Array.isArray(ent?.dirigeants) ? ent.dirigeants : []
+          if (dirs.length > 0) {
+            const d0 = dirs[0] || {}
+            if (d0.type_dirigeant === 'personne morale' && d0.denomination) {
+              directorName = String(d0.denomination).trim()
+            } else {
+              const prenoms = String(d0.prenoms || '').trim()
+              const nomDir = String(d0.nom || '').trim().toUpperCase()
+              directorName = `${prenoms} ${nomDir}`.trim()
+            }
+          }
+
+          const tvaKey = siren.length === 9 && /^\d+$/.test(siren) ? (12 + 3 * (Number(siren) % 97)) % 97 : null
+          const tvaIntracom = tvaKey !== null ? `FR${String(tvaKey).padStart(2, '0')}${siren}` : ''
+          const cat = String(ent?.categorie_entreprise || '').toUpperCase()
+          const isSci = legalForm === 'SCI'
+          const isEi = legalForm === 'EI'
+          const isAsso = legalForm === 'ASSOCIATION'
+          const taxRegime = isSci
+            ? 'SCI'
+            : isEi
+              ? 'BNC'
+              : cat === 'PME' && (legalForm === 'EURL' || legalForm === 'SARL')
+                ? 'REEL_SIMPLIFIE'
+                : 'REEL_NORMAL'
+          const taxSystem = isSci || isEi ? 'IR' : 'IS'
+          const tvaRegime =
+            isSci || isAsso ? 'FRANCHISE' : isEi || taxRegime === 'REEL_SIMPLIFIE' ? 'CA12' : 'CA3_MENSUEL'
+
+          return {
+            found: true,
+            source: 'API_INSEE_GOUV_DIRECT',
+            name: nom,
+            siren,
+            siret: String(siege.siret || '').trim(),
+            tva_intracom: tvaIntracom,
+            legal_form: legalForm,
+            ape_code: apeCode,
+            activity_description: apeRaw ? `Code NAF/APE ${apeRaw}` : '',
+            address: geoAddr,
+            postal_code: postalCode,
+            city,
+            rcs_city: city,
+            director_name: directorName,
+            creation_date: String(ent?.date_creation || '').trim() || null,
+            etat_administratif: String(ent?.etat_administratif || 'A').toUpperCase(),
+            tax_regime: taxRegime,
+            tax_system: taxSystem,
+            tva_regime: tvaRegime,
+          }
+        }
+        directGot200Empty = true
+      }
+    } catch {
+      // poursuit vers secours data.economie.gouv.fr + backend
+    }
+
+    // 2. Secours direct navigateur -> Base Sirene v3 Ministère de l'Économie (CORS ouvert, sans clé)
+    if (siren9) {
+      try {
+        const whereClause = encodeURIComponent(`siren="${siren9}" AND etablissementsiege="true"`)
+        const ecoRes = await fetch(
+          `https://data.economie.gouv.fr/api/explore/v2.1/catalog/datasets/base-sirene-v3-ss/records?where=${whereClause}&limit=1`,
+          { headers: { Accept: 'application/json' } }
+        )
+        if (ecoRes.ok) {
+          const ecoData = await ecoRes.json()
+          const rec = (ecoData?.results || [])[0]
+          if (rec) {
+            const nom = String(
+              rec.denominationunitelegale ||
+                `${rec.prenom1unitelegale || ''} ${rec.nomunitelegale || ''}`.trim()
+            ).trim()
+            const legalForm = mapLegalForm(String(rec.categoriejuridiqueunitelegale || ''))
+            const apeRaw = String(rec.activiteprincipaleetablissement || rec.activiteprincipaleunitelegale || '').trim()
+            const cp = String(rec.codepostaletablissement || '').trim()
+            const city = titleCaseFr(String(rec.libellecommuneetablissement || '').trim())
+            const street = [
+              rec.numerovoieetablissement,
+              rec.typevoieetablissement,
+              rec.libellevoieetablissement,
+            ]
+              .filter(Boolean)
+              .join(' ')
+              .trim()
+            const addr = [street, `${cp} ${city}`.trim()].filter(Boolean).join(', ')
+            const isSci = legalForm === 'SCI'
+            const isEi = legalForm === 'EI'
+            const isAsso = legalForm === 'ASSOCIATION'
+            return {
+              found: true,
+              source: 'API_ECONOMIE_GOUV_DIRECT',
+              name: nom,
+              siren: siren9,
+              siret: String(rec.siret || '').trim(),
+              tva_intracom: computedTva,
+              legal_form: legalForm,
+              ape_code: apeRaw.replace(/\./g, ''),
+              activity_description: apeRaw ? `Code NAF/APE ${apeRaw}` : '',
+              address: addr,
+              postal_code: cp,
+              city,
+              rcs_city: city,
+              director_name: '',
+              creation_date: String(rec.datecreationunitelegale || '').trim() || null,
+              etat_administratif: String(rec.etatadministratifunitelegale || 'A').toUpperCase(),
+              tax_regime: isSci ? 'SCI' : isEi ? 'BNC' : 'REEL_NORMAL',
+              tax_system: isSci || isEi ? 'IR' : 'IS',
+              tva_regime: isSci || isAsso ? 'FRANCHISE' : isEi ? 'CA12' : 'CA3_MENSUEL',
+            }
+          }
+        }
+      } catch {
+        // poursuit vers backend
+      }
+    }
+
+    // 3. Repli backend local ZLCompta (utile si un proxy d'entreprise filtre le navigateur)
+    try {
+      const backendRes = await request<any>(`/v3/insee/lookup?q=${encodeURIComponent(queryParam)}`)
+      if (backendRes?.found) return backendRes
+      if (!directGot200Empty && backendRes) return backendRes
+    } catch {
+      // ignore
+    }
+
+    return {
+      found: false,
+      source: directGot200Empty ? 'NOT_FOUND' : 'OFFLINE',
+      siren: siren9,
+      tva_intracom: computedTva,
+      error: directGot200Empty
+        ? `Aucune entreprise officielle trouvée dans la base INSEE / RNE pour « ${queryParam} ».`
+        : "Impossible de joindre l'annuaire officiel INSEE / RNE (vérifiez votre connexion internet).",
+    }
+  },
   getCrm: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/v3/crm?fiscal_year_id=${fyId}`),
   getThirdPartyDetail: (companyId: number, partyId: number, fyId?: number) =>
@@ -768,6 +987,113 @@ export const api = {
     `${API_BASE}/companies/${companyId}/v3/revision/dossier-pdf?fiscal_year_id=${fyId}`,
   getCompanyAnomalies: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/v3/anomalies?fiscal_year_id=${fyId}`),
+
+  // === Agent IA Multi-Modules (Cloud & Local) + OCR Gratuit ===
+  getAiProviders: () => request<any>('/ai/providers'),
+  getAiConfig: () => request<any>('/ai/config'),
+  saveAiConfig: (data: {
+    provider_type: string
+    base_url?: string
+    api_key?: string
+    clear_api_key?: boolean
+    model_name: string
+    temperature?: number
+    use_ai_for_ocr?: boolean
+  }) => request<any>('/ai/config', { method: 'PUT', body: JSON.stringify(data) }),
+  discoverAiModels: async (data: { provider_type?: string; base_url?: string; api_key?: string }) => {
+    const res = await request<any>('/ai/models/discover', { method: 'POST', body: JSON.stringify(data) })
+    if (res?.connected && Array.isArray(res?.models) && res.models.length > 0) {
+      return res
+    }
+
+    // Secours direct navigateur pour les serveurs locaux (Ollama / LM Studio / vLLM) si le backend est isolé par proxy/sandbox
+    const ptype = data.provider_type || 'ollama'
+    if (ptype === 'ollama' || ptype === 'lmstudio' || ptype === 'local_openai') {
+      const rawUrl = (
+        data.base_url ||
+        (ptype === 'ollama'
+          ? 'http://127.0.0.1:11434'
+          : ptype === 'lmstudio'
+            ? 'http://127.0.0.1:1234/v1'
+            : 'http://127.0.0.1:8080/v1')
+      ).replace(/\/+$/, '')
+      const rootUrl = rawUrl.endsWith('/v1') ? rawUrl.slice(0, -3) : rawUrl
+      const t0 = performance.now()
+      const found: Array<{ id: string; label: string }> = []
+
+      try {
+        if (ptype === 'ollama') {
+          for (const ep of [`${rootUrl}/api/tags`, 'http://localhost:11434/api/tags']) {
+            try {
+              const r = await fetch(ep)
+              if (!r.ok) continue
+              const json = await r.json()
+              for (const m of json?.models || []) {
+                const mid = String(m?.name || m?.model || '').trim()
+                if (!mid) continue
+                const sz = typeof m?.size === 'number' && m.size > 0 ? ` (${(m.size / 1024 ** 3).toFixed(1)} Go)` : ''
+                found.push({ id: mid, label: `${mid}${sz}` })
+              }
+              if (found.length > 0) break
+            } catch {
+              // essaie endpoint suivant
+            }
+          }
+        } else {
+          const endpoints =
+            ptype === 'lmstudio'
+              ? [`${rootUrl}/api/v0/models`, `${rootUrl}/v1/models`, `${rawUrl}/models`]
+              : [`${rawUrl}/models`, `${rootUrl}/v1/models`]
+          const seen = new Set<string>()
+          for (const ep of endpoints) {
+            try {
+              const r = await fetch(ep, {
+                headers: data.api_key ? { Authorization: `Bearer ${data.api_key}` } : undefined,
+              })
+              if (!r.ok) continue
+              const json = await r.json()
+              for (const m of json?.data || []) {
+                const mid = String(m?.id || '').trim()
+                if (!mid || seen.has(mid)) continue
+                if (String(m?.type || '').toLowerCase() === 'embeddings') continue
+                seen.add(mid)
+                const tag = String(m?.state || '').toLowerCase() === 'loaded' ? ' • chargé' : ''
+                found.push({ id: mid, label: `${mid}${tag}` })
+              }
+              if (found.length > 0) break
+            } catch {
+              // essaie endpoint suivant
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      if (found.length > 0) {
+        found.sort((a, b) => a.id.localeCompare(b.id))
+        const latency = Math.round(performance.now() - t0)
+        return {
+          connected: true,
+          source: 'BROWSER_LOCAL',
+          latency_ms: latency,
+          models: found,
+          message: `${found.length} modèle(s) local/locaux détecté(s) automatiquement (${latency} ms) ✓`,
+        }
+      }
+    }
+
+    return res
+  },
+  aiChat: (data: {
+    company_id?: number | null
+    fiscal_year_id?: number | null
+    message: string
+    history?: Array<{ role: string; content: string }>
+    active_page?: string
+    model_override?: string
+  }) => request<any>('/ai/chat', { method: 'POST', body: JSON.stringify(data) }),
+  getOcrStatus: () => request<any>('/ai/ocr-status'),
 }
 
 export function fmtEur(val: number | undefined | null): string {

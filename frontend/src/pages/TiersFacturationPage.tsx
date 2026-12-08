@@ -66,12 +66,17 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
   const handleInsee = async () => {
     if (!sirenQuery.trim()) return
     try {
+      setErrMsg('')
       const res = await api.inseeLookup(sirenQuery)
-      setPName(res.name)
-      setPSiren(res.siren)
-      setPTva(res.tva_intracom)
-      setPAddr(res.address)
-      setMsg(`Enrichissement INSEE (${res.source}) : ${res.name} ✓`)
+      if (!res?.found) {
+        setErrMsg(res?.error || 'Aucune entreprise officielle trouvée dans la base INSEE / RNE.')
+        return
+      }
+      setPName(res.name || '')
+      setPSiren(res.siren || '')
+      setPTva(res.tva_intracom || '')
+      setPAddr(res.address || '')
+      setMsg(`Données officielles INSEE / RNE chargées : ${res.name} ✓`)
     } catch (e: any) {
       setErrMsg(e.message)
     }

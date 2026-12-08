@@ -16,6 +16,7 @@ from ..database import DATA_DIR
 from ..models import Account, FiscalYear, GedDocument, SupplierOcrRule, ThirdParty
 from ..schemas import JournalEntryCreate
 from .accounting import create_journal_entry
+from .ocr_engine import extract_invoice_with_free_ocr, get_ocr_engine_status
 from .paf import append_audit_block
 
 GED_DIR = DATA_DIR / "ged"
@@ -42,75 +43,8 @@ def _infer_supplier_name(text: str, filename: str) -> str:
     return re.sub(r"[_\-]+", " ", stem).strip()[:120] or "Fournisseur OCR"
 
 
-def extract_invoice_ocr_from_bytes(file_bytes: bytes, filename: str) -> dict:
-    text = ""
-    if filename.lower().endswith(".pdf"):
-        try:
-            reader = PdfReader(io.BytesIO(file_bytes))
-            text = "\n".join(page.extract_text() or "" for page in reader.pages)
-        except Exception:
-            text = ""
-    else:
-        text = file_bytes.decode("utf-8", errors="ignore")
-
-    # Heuristiques françaises OCR
-    siren_m = re.search(r"SIREN\s*[:#]?\s*(\d{9})", text, re.IGNORECASE)
-    inv_m = re.search(r"(?:FACTURE|FA|FX|INV)[-\s#:]*([A-Z0-9\-/]{3,20})", text, re.IGNORECASE)
-    date_m = re.search(r"(\d{2}/\d{2}/\d{4}|\d{4}-\d{2}-\d{2})", text)
-
-    amounts = [
-        float(m.replace(" ", "").replace(",", "."))
-        for m in re.findall(r"(\d{1,3}(?:[\s]\d{3})*[.,]\d{2})\s*€?", text)
-    ]
-    amounts_sorted = sorted(set(a for a in amounts if a > 0))
-    ttc = amounts_sorted[-1] if amounts_sorted else 1200.0
-    ht = round(ttc / 1.20, 2)
-    tva = round(ttc - ht, 2)
-    for a in amounts_sorted:
-        if abs(a * 1.20 - ttc) < 0.15:
-            ht = a
-            tva = round(ttc - ht, 2)
-            break
-
-    low = text.lower()
-    suggested_acc = "607000"
-    if any(k in low for k in ["ovh", "cloud", "aws", "saas", "telecom"]):
-        suggested_acc = "626000"
-    elif any(k in low for k in ["edf", "électricité", "energie", "gaz"]):
-        suggested_acc = "606100"
-    elif any(k in low for k in ["loyer", "bail", "sci"]):
-        suggested_acc = "613200"
-    elif any(k in low for k in ["honoraire", "avocat", "conseil", "audit"]):
-        suggested_acc = "622600"
-    elif any(k in low for k in ["sncf", "hotel", "voyage", "train"]):
-        suggested_acc = "625100"
-
-    parsed_date = str(date.today())
-    if date_m:
-        d = date_m.group(1)
-        if "/" in d:
-            dd, mm, yy = d.split("/")
-            parsed_date = f"{yy}-{mm}-{dd}"
-        else:
-            parsed_date = d
-
-    siren_clean = siren_m.group(1) if siren_m else "552100554"
-    supplier_name = _infer_supplier_name(text, filename)
-
-    return {
-        "invoice_number": inv_m.group(1) if inv_m else f"OCR-{date.today().strftime('%Y%m%d')}",
-        "siren": siren_clean,
-        "supplier_name": supplier_name,
-        "issue_date": parsed_date,
-        "amount_ht": ht,
-        "amount_tva": tva,
-        "amount_ttc": ttc,
-        "tva_rate": 20.0,
-        "suggested_account": suggested_acc,
-        "suggested_journal": "AC",
-        "rule_matched": False,
-        "raw_excerpt": text[:300].strip(),
-    }
+def extract_invoice_ocr_from_bytes(file_bytes: bytes, filename: str, db: Optional[Session] = None) -> dict:
+    return extract_invoice_with_free_ocr(file_bytes, filename, db=db)
 
 
 def lookup_supplier_ocr_rule(db: Session, company_id: int, siren: Optional[str]) -> Optional[SupplierOcrRule]:
@@ -187,7 +121,7 @@ def save_ged_document(
     safe_name = f"c{company_id}_{int(date.today().strftime('%Y%m%d'))}_{ts_suffix}_{re.sub(r'[^a-zA-Z0-9._-]', '_', filename)}"
     dest = GED_DIR / safe_name
     dest.write_bytes(file_bytes)
-    ocr_data = extract_invoice_ocr_from_bytes(file_bytes, filename) if run_ocr else {}
+    ocr_data = extract_invoice_ocr_from_bytes(file_bytes, filename, db=db) if run_ocr else {}
 
     if run_ocr and ocr_data.get("siren"):
         norm_siren = normalize_siren(ocr_data["siren"])

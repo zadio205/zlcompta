@@ -22,6 +22,7 @@ class LocalUser(Base):
     full_name = Column(String(120), nullable=False)
     role = Column(String(30), nullable=False)  # EXPERT_COMPTABLE, COLLABORATEUR, DIRIGEANT
     email = Column(String(150), nullable=False)
+    avatar_url = Column(Text, default="")
     is_active = Column(Boolean, default=True)
 
 
@@ -842,3 +843,17 @@ class CompanyRevisionSetting(Base):
     materiality_amount = Column(Float, default=500.0)
     materiality_pct_ca = Column(Float, default=1.0)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AiProviderConfig(Base):
+    """Configuration chiffrée du fournisseur IA (Cloud ou Local) pour l'Agent IA multi-modules & OCR."""
+    __tablename__ = "ai_provider_configs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    provider_type = Column(String(40), nullable=False, default="ollama")
+    base_url = Column(String(300), default="http://127.0.0.1:11434")
+    api_key_encrypted = Column(Text, default="")
+    model_name = Column(String(150), default="llama3.2")
+    temperature = Column(Float, default=0.2)
+    use_ai_for_ocr = Column(Boolean, default=False)
+    updated_at = Column(DateTime, default=datetime.utcnow)

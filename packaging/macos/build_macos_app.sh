@@ -41,10 +41,11 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources/frontend"
 mkdir -p "$APP_BUNDLE/Contents/Resources/backend"
 mkdir -p "$APP_BUNDLE/Contents/Resources/bundled_data/millesimes"
+mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
 
 cp "$ROOT_DIR/packaging/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
-echo "==> [4/6] Génération de l'icône AppIcon.icns et compilation de l'enveloppe native Swift..."
+echo "==> [4/6] Génération de l'icône AppIcon.icns et compilation de l'enveloppe native Swift + OCR Vision..."
 "$ROOT_DIR/backend/.venv/bin/python" \
   "$ROOT_DIR/packaging/macos/generate_icon.py" \
   "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
@@ -58,6 +59,16 @@ swiftc -O \
   "$ROOT_DIR/packaging/macos/ZLComptaApp.swift" \
   -o "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
+
+swiftc -O \
+  -target "${ARCH}-apple-macos13.0" \
+  -module-cache-path /tmp/swift-module-cache \
+  -framework Vision \
+  -framework PDFKit \
+  -framework AppKit \
+  "$ROOT_DIR/backend/app/services/vision_ocr.swift" \
+  -o "$APP_BUNDLE/Contents/Resources/bin/zlcompta-vision-ocr"
+chmod +x "$APP_BUNDLE/Contents/Resources/bin/zlcompta-vision-ocr"
 
 # Copier frontend compilé, backend autonome et millésimes JSON de référence
 cp -R "$ROOT_DIR/frontend/dist/"* "$APP_BUNDLE/Contents/Resources/frontend/"

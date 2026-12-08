@@ -29,6 +29,13 @@ _INSEE_LEGAL_FORM_MAP = {
     "5510": "SA",
     "5599": "SA",
     "5202": "SNC",
+    "9210": "ASSOCIATION",
+    "9220": "ASSOCIATION",
+    "9221": "ASSOCIATION",
+    "9222": "ASSOCIATION",
+    "9230": "ASSOCIATION",
+    "9240": "ASSOCIATION",
+    "9260": "ASSOCIATION",
 }
 
 
@@ -36,6 +43,8 @@ def _map_legal_form(nature_juridique: str, nom_complet: str = "") -> str:
     nj = str(nature_juridique or "").strip()
     if nj in _INSEE_LEGAL_FORM_MAP:
         return _INSEE_LEGAL_FORM_MAP[nj]
+    if nj.startswith("92"):
+        return "ASSOCIATION"
     if nj.startswith("654"):
         return "SCI"
     if nj.startswith("57"):
@@ -66,97 +75,187 @@ def _suggest_fiscal_defaults(legal_form: str, categorie_entreprise: str = "") ->
     }
 
 
-def lookup_siren_insee(siren_or_query: str) -> dict:
-    """Interroge l'API publique gratuite recherche-entreprises.api.gouv.fr (INSEE / RNE) avec fallback local propre."""
-    clean = siren_or_query.strip()
-    digits = "".join(ch for ch in clean if ch.isdigit())
-    query_param = digits[:9] if len(digits) >= 9 else clean
+def _compute_tva_intracom(siren: str) -> str:
+    clean = "".join(ch for ch in str(siren or "") if ch.isdigit())
+    if len(clean) != 9:
+        return ""
+    key = (12 + 3 * (int(clean) % 97)) % 97
+    return f"FR{key:02d}{clean}"
 
+
+def _parse_api_gouv_entity(ent: dict, fallback_digits: str = "") -> dict:
+    siege = ent.get("siege") or {}
+    siren = str(ent.get("siren") or (fallback_digits[:9] if len(fallback_digits) >= 9 else "")).strip()
+    nom = str(ent.get("nom_complet") or ent.get("nom_raison_sociale") or "").strip()
+    legal_form = _map_legal_form(str(ent.get("nature_juridique") or ""), nom)
+    ape_raw = str(siege.get("activite_principale") or ent.get("activite_principale") or "").strip()
+    ape_code = ape_raw.replace(".", "").strip()
+    postal_code = str(siege.get("code_postal") or "").strip()
+    city = str(siege.get("libelle_commune") or "").strip().title()
+    geo_addr = str(siege.get("geo_adresse") or siege.get("adresse") or "").strip()
+    if not geo_addr:
+        parts = [
+            str(siege.get("numero_voie") or "").strip(),
+            str(siege.get("type_voie") or "").strip(),
+            str(siege.get("libelle_voie") or "").strip(),
+        ]
+        street = " ".join(p for p in parts if p).strip()
+        geo_addr = f"{street}, {postal_code} {city}".strip(", ")
+
+    # Dirigeant principal (RNE)
+    director_name = ""
+    dirigeants = ent.get("dirigeants") or []
+    if dirigeants and isinstance(dirigeants, list):
+        d0 = dirigeants[0] or {}
+        if d0.get("type_dirigeant") == "personne morale" and d0.get("denomination"):
+            director_name = str(d0.get("denomination")).strip()
+        else:
+            prenoms = str(d0.get("prenoms") or "").strip().title()
+            nom_dir = str(d0.get("nom") or "").strip().upper()
+            director_name = f"{prenoms} {nom_dir}".strip()
+
+    fiscal = _suggest_fiscal_defaults(legal_form, str(ent.get("categorie_entreprise") or ""))
+    creation_date = str(ent.get("date_creation") or "").strip() or None
+    etat_admin = str(ent.get("etat_administratif") or "A").strip().upper()
+
+    return {
+        "found": True,
+        "source": "API_INSEE_GOUV",
+        "name": nom,
+        "siren": siren,
+        "siret": str(siege.get("siret") or "").strip(),
+        "tva_intracom": _compute_tva_intracom(siren),
+        "legal_form": legal_form,
+        "ape_code": ape_code,
+        "activity_description": f"Code NAF/APE {ape_raw}" if ape_raw else "",
+        "address": geo_addr,
+        "postal_code": postal_code,
+        "city": city,
+        "rcs_city": city,
+        "director_name": director_name,
+        "creation_date": creation_date,
+        "etat_administratif": etat_admin,
+        **fiscal,
+    }
+
+
+def lookup_siren_insee(siren_or_query: str) -> dict:
+    """
+    Interroge les API publiques officielles françaises (sans clé, données réelles uniquement) :
+      1. recherche-entreprises.api.gouv.fr (DINUM / INSEE Sirene + INPI RNE + DGFiP)
+      2. data.economie.gouv.fr (Base Sirene v3 Ministère de l'Économie en secours)
+    Ne génère JAMAIS de fausses données (raison sociale, adresse ou APE inventés).
+    """
+    clean = (siren_or_query or "").strip()
+    digits = "".join(ch for ch in clean if ch.isdigit())
+    siren_9 = digits[:9] if len(digits) >= 9 else ""
+    query_param = siren_9 if siren_9 else clean
+    network_error = False
+
+    if not query_param:
+        return {
+            "found": False,
+            "source": "INVALID",
+            "siren": "",
+            "tva_intracom": "",
+            "error": "Veuillez saisir un numéro SIREN (9 chiffres) ou une raison sociale.",
+        }
+
+    # Source 1 : API officielle Annuaire des Entreprises (INSEE + RNE)
     try:
         r = httpx.get(
             "https://recherche-entreprises.api.gouv.fr/search",
-            params={"q": query_param, "per_page": 1},
-            timeout=4.0,
+            params={"q": query_param, "per_page": 5},
+            headers={"Accept": "application/json", "User-Agent": "ZLCompta/3.0"},
+            timeout=5.0,
         )
         if r.status_code == 200:
-            results = r.json().get("results", [])
+            results = r.json().get("results", []) or []
             if results:
-                ent = results[0]
-                siege = ent.get("siege") or {}
-                siren = str(ent.get("siren") or (digits[:9] if len(digits) >= 9 else "")).strip()
-                key = (12 + 3 * (int(siren) % 97)) % 97 if siren.isdigit() and len(siren) == 9 else 42
-                nom = str(ent.get("nom_complet") or ent.get("nom_raison_sociale") or clean).strip()
-                legal_form = _map_legal_form(str(ent.get("nature_juridique") or ""), nom)
-                ape_raw = str(siege.get("activite_principale") or ent.get("activite_principale") or "62.01Z")
-                ape_code = ape_raw.replace(".", "").strip() or "6201Z"
-                postal_code = str(siege.get("code_postal") or "").strip() or "75008"
-                city = str(siege.get("libelle_commune") or "").strip().title() or "Paris"
-                geo_addr = str(siege.get("geo_adresse") or siege.get("adresse") or "").strip()
-                if not geo_addr:
-                    parts = [
-                        str(siege.get("numero_voie") or "").strip(),
-                        str(siege.get("type_voie") or "").strip(),
-                        str(siege.get("libelle_voie") or "").strip(),
-                    ]
-                    street = " ".join(p for p in parts if p).strip()
-                    geo_addr = f"{street}, {postal_code} {city}".strip(", ")
-
-                # Dirigeant principal (RNE)
-                director_name = ""
-                dirigeants = ent.get("dirigeants") or []
-                if dirigeants and isinstance(dirigeants, list):
-                    d0 = dirigeants[0] or {}
-                    if d0.get("type_dirigeant") == "personne morale" and d0.get("denomination"):
-                        director_name = str(d0.get("denomination")).strip()
-                    else:
-                        prenoms = str(d0.get("prenoms") or "").strip().title()
-                        nom_dir = str(d0.get("nom") or "").strip().upper()
-                        director_name = f"{prenoms} {nom_dir}".strip()
-
-                fiscal = _suggest_fiscal_defaults(legal_form, str(ent.get("categorie_entreprise") or ""))
-                creation_date = str(ent.get("date_creation") or "").strip() or None
-
-                return {
-                    "source": "API_INSEE_GOUV",
-                    "name": nom,
-                    "siren": siren,
-                    "siret": str(siege.get("siret") or f"{siren}00018").strip(),
-                    "tva_intracom": f"FR{key:02d}{siren}" if len(siren) == 9 else "",
-                    "legal_form": legal_form,
-                    "ape_code": ape_code,
-                    "activity_description": f"Code NAF/APE {ape_raw}",
-                    "address": geo_addr,
-                    "postal_code": postal_code,
-                    "city": city,
-                    "rcs_city": city,
-                    "director_name": director_name,
-                    "creation_date": creation_date,
-                    **fiscal,
-                }
+                ent = (
+                    next((e for e in results if str(e.get("siren") or "").strip() == siren_9), results[0])
+                    if siren_9
+                    else results[0]
+                )
+                return _parse_api_gouv_entity(ent, fallback_digits=digits)
+            # Requête réussie (HTTP 200) mais aucun résultat dans l'annuaire officiel
+            return {
+                "found": False,
+                "source": "NOT_FOUND",
+                "siren": siren_9,
+                "tva_intracom": _compute_tva_intracom(siren_9),
+                "error": f"Aucune entreprise officielle trouvée dans la base INSEE / RNE pour « {query_param} ».",
+            }
+        network_error = True
     except Exception:
-        pass
+        network_error = True
 
-    # Fallback local déterministe (utile hors-ligne / sandbox)
-    siren = digits[:9] if len(digits) >= 9 else (digits.ljust(9, "0") if digits else "812345678")
-    key = (12 + 3 * (int(siren) % 97)) % 97
+    # Source 2 (secours) : Base Sirene v3 officielle data.economie.gouv.fr
+    if siren_9:
+        try:
+            r2 = httpx.get(
+                "https://data.economie.gouv.fr/api/explore/v2.1/catalog/datasets/base-sirene-v3-ss/records",
+                params={"where": f'siren="{siren_9}" AND etablissementsiege="true"', "limit": 1},
+                headers={"Accept": "application/json", "User-Agent": "ZLCompta/3.0"},
+                timeout=5.0,
+            )
+            if r2.status_code == 200:
+                recs = r2.json().get("results", []) or []
+                if recs:
+                    rec = recs[0]
+                    nom = str(
+                        rec.get("denominationunitelegale")
+                        or f"{rec.get('prenom1unitelegale') or ''} {rec.get('nomunitelegale') or ''}".strip()
+                    ).strip()
+                    legal_form = _map_legal_form(str(rec.get("categoriejuridiqueunitelegale") or ""), nom)
+                    ape_raw = str(rec.get("activiteprincipaleetablissement") or rec.get("activiteprincipaleunitelegale") or "").strip()
+                    cp = str(rec.get("codepostaletablissement") or "").strip()
+                    city = str(rec.get("libellecommuneetablissement") or "").strip().title()
+                    street = " ".join(
+                        p
+                        for p in [
+                            str(rec.get("numerovoieetablissement") or "").strip(),
+                            str(rec.get("typevoieetablissement") or "").strip(),
+                            str(rec.get("libellevoieetablissement") or "").strip(),
+                        ]
+                        if p
+                    ).strip()
+                    addr = f"{street}, {cp} {city}".strip(", ")
+                    fiscal = _suggest_fiscal_defaults(legal_form, str(rec.get("categorieentreprise") or ""))
+                    return {
+                        "found": True,
+                        "source": "API_ECONOMIE_GOUV",
+                        "name": nom,
+                        "siren": siren_9,
+                        "siret": str(rec.get("siret") or "").strip(),
+                        "tva_intracom": _compute_tva_intracom(siren_9),
+                        "legal_form": legal_form,
+                        "ape_code": ape_raw.replace(".", "").strip(),
+                        "activity_description": f"Code NAF/APE {ape_raw}" if ape_raw else "",
+                        "address": addr,
+                        "postal_code": cp,
+                        "city": city,
+                        "rcs_city": city,
+                        "director_name": "",
+                        "creation_date": str(rec.get("datecreationunitelegale") or "").strip() or None,
+                        "etat_administratif": str(rec.get("etatadministratifunitelegale") or "A").strip().upper(),
+                        **fiscal,
+                    }
+            else:
+                network_error = True
+        except Exception:
+            network_error = True
+
     return {
-        "source": "FALLBACK_LOCAL",
-        "name": f"Société {clean.upper()} SAS" if not clean.isdigit() else f"Entreprise SIREN {siren}",
-        "siren": siren,
-        "siret": f"{siren}00018",
-        "tva_intracom": f"FR{key:02d}{siren}",
-        "legal_form": "SAS",
-        "ape_code": "6201Z",
-        "activity_description": "Conseil et services aux entreprises",
-        "address": "10 Rue de la République, 75001 Paris",
-        "postal_code": "75001",
-        "city": "Paris",
-        "rcs_city": "Paris",
-        "director_name": "",
-        "creation_date": None,
-        "tax_regime": "REEL_NORMAL",
-        "tax_system": "IS",
-        "tva_regime": "CA3_MENSUEL",
+        "found": False,
+        "source": "OFFLINE" if network_error else "NOT_FOUND",
+        "siren": siren_9,
+        "tva_intracom": _compute_tva_intracom(siren_9),
+        "error": (
+            "Impossible de joindre l'API officielle INSEE / RNE depuis le serveur local (mode hors-ligne)."
+            if network_error
+            else f"Aucune entreprise trouvée dans la base officielle INSEE / RNE pour « {query_param} »."
+        ),
     }
 
 
