@@ -25,6 +25,7 @@ dist/
 # Runtime SQLite databases, logs, GED uploads & local secrets
 .env
 .env.*
+!.env.example
 *.key
 backend/data/.edi_master.key
 backend/data/*.db

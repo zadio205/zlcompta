@@ -857,3 +857,29 @@ class AiProviderConfig(Base):
     temperature = Column(Float, default=0.2)
     use_ai_for_ocr = Column(Boolean, default=False)
     updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class SignatureRequest(Base):
+    """Demande de signature électronique (OpenSign) : lettre de mission / proposition, pièce GED, etc."""
+    __tablename__ = "signature_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    provider = Column(String(30), nullable=False, default="opensign")
+    source_type = Column(String(30), nullable=False)  # PROPOSITION | GED_DOCUMENT
+    source_id = Column(Integer, nullable=False)
+    title = Column(String(250), nullable=False)
+    external_id = Column(String(80), nullable=True, index=True)  # objectId OpenSign
+    # BROUILLON | ENVOYE | VU | SIGNE_PARTIEL | SIGNE | REFUSE | EXPIRE | ANNULE | ERREUR
+    status = Column(String(20), nullable=False, default="BROUILLON")
+    signers_json = Column(Text, default="[]")
+    signing_url = Column(Text, default="")
+    signed_file_url = Column(Text, default="")
+    certificate_url = Column(Text, default="")
+    signed_ged_document_id = Column(Integer, ForeignKey("ged_documents.id"), nullable=True)
+    events_json = Column(Text, default="[]")
+    error_message = Column(Text, default="")
+    created_by = Column(String(120), default="Cabinet")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    completed_at = Column(DateTime, nullable=True)

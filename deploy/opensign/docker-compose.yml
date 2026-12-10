@@ -1,0 +1,71 @@
+# OpenSign auto-hébergé pour ZLCompta (images officielles, aucun code OpenSign copié dans le dépôt).
+# Démarrage :  cp .env.example .env  (puis renseigner les secrets)  &&  docker compose up -d
+# Interface OpenSign : http://localhost:3001  ·  API REST pour ZLCompta : http://localhost:3001/api/v1
+name: zlcompta-opensign
+
+services:
+  server:
+    image: opensign/opensignserver:${OPENSIGN_IMAGE_TAG:-main}
+    container_name: zlcompta-opensign-server
+    restart: unless-stopped
+    depends_on:
+      - mongo
+    env_file: .env
+    environment:
+      MONGODB_URI: mongodb://${MONGO_ROOT_USER:-opensign}:${MONGO_ROOT_PASSWORD:?MONGO_ROOT_PASSWORD manquant}@mongo:27017/OpenSignDB?authSource=admin
+      SERVER_URL: ${HOST_URL:-http://localhost:3001}/api/app
+      PUBLIC_URL: ${HOST_URL:-http://localhost:3001}
+      PARSE_MOUNT: /app
+      USE_LOCAL: "TRUE"
+    volumes:
+      - opensign-files:/usr/src/app/files
+    # Permet au webhook OpenSign de joindre le backend ZLCompta lancé sur la machine hôte
+    # (http://host.docker.internal:8000/api/esignature/opensign/webhook?token=...).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  client:
+    image: opensign/opensign:${OPENSIGN_IMAGE_TAG:-main}
+    container_name: zlcompta-opensign-client
+    restart: unless-stopped
+    depends_on:
+      - server
+    env_file: .env
+    environment:
+      PUBLIC_URL: ${HOST_URL:-http://localhost:3001}
+      REACT_APP_SERVERURL: ${HOST_URL:-http://localhost:3001}/api/app
+      REACT_APP_APPID: ${APP_ID:?APP_ID manquant}
+
+  mongo:
+    image: mongo:7.0
+    container_name: zlcompta-opensign-mongo
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-opensign}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?MONGO_ROOT_PASSWORD manquant}
+    volumes:
+      - mongo-data:/data/db
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: zlcompta-opensign-caddy
+    restart: unless-stopped
+    depends_on:
+      - client
+      - server
+    environment:
+      HOST_URL: ${HOST_URL:-http://localhost:3001}
+    ports:
+      - "${OPENSIGN_HTTP_PORT:-3001}:3001"   # usage local (HOST_URL=http://localhost:3001)
+      - "80:80"                               # production avec domaine (HTTPS automatique)
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  opensign-files:
+  mongo-data:
+  caddy-data:
+  caddy-config:

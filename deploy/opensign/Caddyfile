@@ -1,0 +1,10 @@
+# /api/*  → serveur OpenSign (Parse Server /app + API REST /v1), préfixe /api retiré
+# le reste → interface web OpenSign
+{$HOST_URL} {
+	handle_path /api/* {
+		reverse_proxy server:8080
+	}
+	handle {
+		reverse_proxy client:3000
+	}
+}

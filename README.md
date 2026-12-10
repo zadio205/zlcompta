@@ -23,6 +23,7 @@ La version installable native pour **macOS (Apple Silicon M1/M2/M3/M4 — macOS 
 
 - **Portefeuille Cabinet & Création rapide** : supervision multi-dossiers, création avec **remplissage automatique par SIREN** (API officielle INSEE / RNE).
 - **Import & Reprise complète par FEC** : création automatique du dossier, de l'exercice, du PCG, des journaux et tiers auxiliaires depuis un FEC 18 colonnes, avec **rattachement automatique des pièces justificatives GED** (PDF, images, `.zip`) par correspondance `PieceRef == nom du fichier`.
+- **Signature électronique OpenSign (open source, auto-hébergé via `deploy/opensign`)** : envoi des lettres de mission / propositions d'honoraires et des pièces GED en signature, suivi par webhook ou synchronisation, archivage automatique du PDF signé en GED ([docs/opensign.md](docs/opensign.md)).
 - **Production, Banque & Révision par Cycles (A → J)** : saisie, OCR factures & GED, rapprochement bancaire, Balance N/N-1, Grand Livre, cadrage TVA, cut-off et Centre d'Anomalies Bloquantes.
 
 ---
