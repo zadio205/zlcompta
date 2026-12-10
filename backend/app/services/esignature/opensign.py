@@ -5,9 +5,9 @@ Configuration exclusivement par variables d'environnement (aucun secret en base 
 
 - ``OPENSIGN_API_TOKEN``      : jeton API (OpenSign → Paramètres → API Token). Obligatoire.
 - ``OPENSIGN_API_URL``        : URL de base de l'API.
-                                 Cloud    : https://app.opensignlabs.com/api/v1 (défaut)
-                                 Sandbox  : https://sandbox.opensignlabs.com/api/v1
-                                 Auto-hébergé : https://<votre-instance>/api/v1
+                                 Auto-hébergé avec ZLCompta (deploy/opensign) : http://localhost:3001/api/v1 (défaut)
+                                 Instance du cabinet : https://<votre-instance>/api/v1
+                                 Cloud OpenSign : https://app.opensignlabs.com/api/v1
 - ``OPENSIGN_WEBHOOK_SECRET`` : secret partagé ajouté à l'URL du webhook (``?token=...``).
 - ``OPENSIGN_TIMEOUT_SECONDS``: délai réseau (défaut 30 s).
 - ``OPENSIGN_EXPIRY_DAYS``    : délai de signature par défaut en jours (défaut 15).
@@ -21,7 +21,8 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-DEFAULT_API_URL = "https://app.opensignlabs.com/api/v1"
+# Par défaut : l'instance OpenSign auto-hébergée fournie dans deploy/opensign (docker compose).
+DEFAULT_API_URL = "http://localhost:3001/api/v1"
 
 
 class OpenSignError(Exception):

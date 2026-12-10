@@ -99,8 +99,9 @@ export const ESignaturePanel: React.FC<Props> = ({
 
       {config && !config.configured && (
         <div className="text-[11px] text-amber-800 bg-amber-50 rounded-lg px-3 py-2">
-          OpenSign n'est pas configuré. Définissez <code>OPENSIGN_API_TOKEN</code> (et <code>OPENSIGN_API_URL</code> pour une
-          instance auto-hébergée) dans l'environnement du serveur, puis redémarrez-le.
+          OpenSign n'est pas configuré. Lancez l'instance auto-hébergée (<code>deploy/opensign</code>, voir
+          docs/opensign.md), générez un jeton API dans OpenSign puis renseignez <code>OPENSIGN_API_TOKEN</code> dans{' '}
+          <code>backend/.env</code> et redémarrez le serveur.
         </div>
       )}
 
