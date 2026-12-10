@@ -897,6 +897,33 @@ export const api = {
   deleteCrmProposition: (companyId: number, propId: number) =>
     request<any>(`/companies/${companyId}/crm/propositions/${propId}`, { method: 'DELETE' }),
 
+  // Signature électronique (OpenSign)
+  getESignatureStatus: () => request<any>('/esignature/status'),
+  listSignatureRequests: (companyId: number, params: { source_type?: string; source_id?: number } = {}) => {
+    const q = new URLSearchParams()
+    if (params.source_type) q.set('source_type', params.source_type)
+    if (params.source_id != null) q.set('source_id', String(params.source_id))
+    const s = q.toString()
+    return request<any[]>(`/companies/${companyId}/esignature/requests${s ? `?${s}` : ''}`)
+  },
+  sendPropositionForSignature: (
+    companyId: number,
+    propId: number,
+    data: { signers?: { name?: string; email: string; phone?: string; role?: string }[]; cosign_cabinet?: boolean; note?: string; expiry_days?: number }
+  ) =>
+    request<any>(`/companies/${companyId}/esignature/propositions/${propId}/send`, { method: 'POST', body: JSON.stringify(data) }),
+  sendGedForSignature: (
+    companyId: number,
+    docId: number,
+    data: { signers: { name?: string; email: string; phone?: string; role?: string }[]; note?: string; expiry_days?: number }
+  ) => request<any>(`/companies/${companyId}/esignature/ged/${docId}/send`, { method: 'POST', body: JSON.stringify(data) }),
+  syncSignatureRequest: (companyId: number, reqId: number) =>
+    request<any>(`/companies/${companyId}/esignature/requests/${reqId}/sync`, { method: 'POST' }),
+  revokeSignatureRequest: (companyId: number, reqId: number) =>
+    request<any>(`/companies/${companyId}/esignature/requests/${reqId}/revoke`, { method: 'POST' }),
+  getSignedPdfUrl: (companyId: number, reqId: number) =>
+    `${API_BASE}/companies/${companyId}/esignature/requests/${reqId}/signed-pdf`,
+
   getCrmActivities: (companyId: number, params: { prospect_id?: number; third_party_id?: number; user_id?: number } = {}) => {
     const qs = new URLSearchParams()
     if (params.prospect_id) qs.set('prospect_id', String(params.prospect_id))

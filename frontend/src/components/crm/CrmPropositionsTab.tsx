@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Check, Download, FileCheck2, Plus, Send, Trash2, X } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
 import { Company, FiscalYear, LocalUser } from '../../types'
+import { ESignaturePanel } from './ESignaturePanel'
 
 interface Props {
   company: Company
@@ -489,6 +490,34 @@ export const CrmPropositionsTab: React.FC<Props> = ({ company, fy, users, onNoti
                   )}
                 </div>
               </fieldset>
+
+              {/* Signature électronique OpenSign */}
+              {editing.id && (
+                <ESignaturePanel
+                  key={editing.id}
+                  companyId={company.id}
+                  sourceType="PROPOSITION"
+                  sourceId={editing.id}
+                  defaultSigner={(() => {
+                    if (editing.third_party_id) {
+                      const c = clients.find((x) => x.id === Number(editing.third_party_id))
+                      return c ? { name: c.contact_name || c.name, email: c.email || '' } : undefined
+                    }
+                    const p = prospects.find((x) => x.id === Number(editing.prospect_id))
+                    return p ? { name: p.contact_nom || p.raison_sociale, email: p.contact_email || p.email || '' } : undefined
+                  })()}
+                  canSend={editing.statut === 'brouillon' || editing.statut === 'envoyee'}
+                  onChanged={() => {
+                    load()
+                    api.listCrmPropositions(company.id).then((all) => {
+                      const fresh = all.find((x: any) => x.id === editing.id)
+                      if (fresh) setEditing((cur: any) => (cur && cur.id === fresh.id ? { ...cur, statut: fresh.statut, statut_affiche: fresh.statut_affiche } : cur))
+                    }).catch(() => undefined)
+                  }}
+                  onNotify={onNotify}
+                  onError={onError}
+                />
+              )}
 
               {/* Réponse du client */}
               {editing.id && editing.statut === 'envoyee' && (
