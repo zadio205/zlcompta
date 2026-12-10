@@ -53,3 +53,13 @@ cd backend && .venv/bin/python -m pytest -q
 ```bash
 ./packaging/macos/build_macos_app.sh
 ```
+
+## Licence
+
+Copyright (C) 2026 zadio (zadio205)
+
+ZLCompta est un logiciel libre distribué sous les termes de la **GNU Affero General Public License v3.0 ou toute version ultérieure** (`AGPL-3.0-or-later`). Le texte complet figure dans le fichier [`LICENSE`](LICENSE).
+
+En résumé : vous pouvez utiliser, étudier, modifier et redistribuer ce logiciel. Si vous le modifiez **et** le mettez à disposition d'utilisateurs via un réseau (par exemple en SaaS), vous devez leur donner accès au code source de votre version modifiée, sous la même licence (article 13 de l'AGPL).
+
+Les dépendances tierces restent soumises à leurs propres licences (MIT, BSD, Apache-2.0, ISC, MPL-2.0…), toutes compatibles avec l'AGPL-3.0.
