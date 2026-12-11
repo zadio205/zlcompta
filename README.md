@@ -24,6 +24,7 @@ La version installable native pour **macOS (Apple Silicon M1/M2/M3/M4 — macOS 
 - **Portefeuille Cabinet & Création rapide** : supervision multi-dossiers, création avec **remplissage automatique par SIREN** (API officielle INSEE / RNE).
 - **Import & Reprise complète par FEC** : création automatique du dossier, de l'exercice, du PCG, des journaux et tiers auxiliaires depuis un FEC 18 colonnes, avec **rattachement automatique des pièces justificatives GED** (PDF, images, `.zip`) par correspondance `PieceRef == nom du fichier`.
 - **Production, Banque & Révision par Cycles (A → J)** : saisie, OCR factures & GED, rapprochement bancaire, Balance N/N-1, Grand Livre, cadrage TVA, cut-off et Centre d'Anomalies Bloquantes.
+- **Connecteur IA (serveur MCP)** : Claude, ChatGPT, Mistral Le Chat, Gemini, GLM et tout assistant compatible MCP accèdent au dossier (lecture, révision, notes, saisie en brouillard, lettrage, pointage, banque) avec clés à périmètres, OAuth 2.1 et piste d'audit. Voir [docs/MCP.md](docs/MCP.md).
 
 ---
 
@@ -41,6 +42,7 @@ La version installable native pour **macOS (Apple Silicon M1/M2/M3/M4 — macOS 
 
 - API FastAPI : `http://127.0.0.1:8000`
 - Interface Web : `http://127.0.0.1:5173`
+- Serveur MCP (optionnel) : `ZLCOMPTA_MCP=1 ./start.sh` ou `cd backend && .venv/bin/python -m app.mcp_server http` → `http://127.0.0.1:8765/mcp`
 
 ## Tests
 
