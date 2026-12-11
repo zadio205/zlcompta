@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Database,
   Moon,
+  Plug,
   Plus,
   Sun,
   ShieldCheck,
@@ -25,6 +26,7 @@ interface TopBarProps {
   onOpenNewCompany: () => void
   onOpenBackups: () => void
   onOpenAiAgent: () => void
+  onOpenMcp: () => void
   darkMode: boolean
   onToggleDarkMode: () => void
 }
@@ -40,6 +42,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenNewCompany,
   onOpenBackups,
   onOpenAiAgent,
+  onOpenMcp,
   darkMode,
   onToggleDarkMode,
 }) => {
@@ -146,6 +149,16 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Bot className="w-3.5 h-3.5 text-pistache-400 dark:text-forest-950" />
           Agent IA
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenMcp}
+          title="Connecter Claude, ChatGPT, Mistral, Gemini, GLM… (serveur MCP)"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] dark:border-forest-700 bg-[#f5f8f1] dark:bg-forest-800 text-xs font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-100 dark:hover:bg-forest-700 transition cursor-pointer whitespace-nowrap"
+        >
+          <Plug className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400" />
+          Connecteur IA
         </button>
 
         <button

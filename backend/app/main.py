@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from .database import Base, SessionLocal, engine
-from .routers import accounting, ai_agent, assets_tax_pdf, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, statements, system, v3_suite
+from .routers import accounting, ai_agent, assets_tax_pdf, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite
 from .seed import seed_database
 
 
@@ -94,6 +94,7 @@ app.include_router(v3_suite.router)
 app.include_router(crm_mzc.router)
 app.include_router(ai_agent.router)
 app.include_router(system.router)
+app.include_router(mcp_admin.router)
 
 
 @app.get("/api/health")
