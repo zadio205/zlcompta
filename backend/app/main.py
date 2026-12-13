@@ -41,6 +41,13 @@ def _run_lightweight_migrations():
         if cols and "avatar_url" not in cols:
             conn.execute(text("ALTER TABLE local_users ADD COLUMN avatar_url TEXT DEFAULT ''"))
             conn.commit()
+        entry_line_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(entry_lines)")).fetchall()]
+        if entry_line_cols:
+            conn.execute(text("UPDATE entry_lines SET ecriture_let = '' WHERE ecriture_let IS NULL"))
+            conn.execute(text("UPDATE entry_lines SET comp_aux_num = '' WHERE comp_aux_num IS NULL"))
+            conn.execute(text("UPDATE entry_lines SET comp_aux_lib = '' WHERE comp_aux_lib IS NULL"))
+            conn.execute(text("UPDATE entry_lines SET idevise = '' WHERE idevise IS NULL"))
+            conn.commit()
 
 
 @asynccontextmanager
@@ -62,6 +69,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -69,14 +84,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.middleware("http")
-async def add_security_headers(request: Request, call_next):
-    response = await call_next(request)
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("Referrer-Policy", "same-origin")
-    return response
 
 
 app.include_router(companies.router)

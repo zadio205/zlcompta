@@ -533,7 +533,7 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
         return _run("rapprochement_bancaire", SCOPE_LECTURE, company_id, args, fn)
 
     @mcp.tool(title="Pièces justificatives (GED)", annotations=READ)
-    def lister_pieces(company_id: int, statut: Optional[Literal["A_TRAITER", "COMPTABILISE"]] = None, categorie: Optional[str] = None, limite: int = 50) -> dict:
+    def lister_pieces(company_id: int, statut: Optional[Literal["A_TRAITER", "A_VALIDER", "COMPTABILISE"]] = None, categorie: Optional[str] = None, limite: int = 50) -> dict:
         """Pièces de la GED (factures, Kbis, statuts…) avec résumé OCR (fournisseur, montants, dates) et écriture liée.
         statut=A_TRAITER donne les pièces en attente de saisie."""
         args = {"company_id": company_id, "statut": statut, "categorie": categorie, "limite": limite}

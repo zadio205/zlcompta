@@ -359,7 +359,7 @@ def unlettrage_lines(
     if not rows:
         raise HTTPException(status_code=404, detail="Aucune ligne lettrée trouvée.")
     for l in rows:
-        l.ecriture_let = None
+        l.ecriture_let = ""
         l.date_let = None
     db.commit()
     return {"unmatched_lines": len(rows), "letter_code": letter_code}

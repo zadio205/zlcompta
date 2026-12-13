@@ -306,3 +306,112 @@ def test_ai_agent_no_fallback_footer_clean_think_and_ollama_native_loop(monkeypa
         assert reply == "### Fiche\n- Dossier vérifié."
     finally:
         db.close()
+
+
+def test_dom_and_corse_tva_rates_ocr_and_cadrage():
+    """Vérifie la détection OCR (8,5 % et 1,75 % DOM) et le cadrage TVA multi-taux DOM/Corse."""
+    import uuid
+    from datetime import date
+    from app.database import SessionLocal
+    from app.models import Company, EntryLine, FiscalYear, JournalEntry
+    from app.services.revision import compute_detailed_tva_cadrage
+    from app.services.revision_pro import compute_periodic_tva_cadrage
+
+    # 1. OCR sur facture DOM 8,5 % et facture DOM 1,75 %
+    inv_dom_85 = (
+        "SOCIETE REUNION SARL\n"
+        "SIREN : 512 345 678\n"
+        "FACTURE N° RUN-2025-01\n"
+        "Date : 10/07/2025\n"
+        "Total HT : 1 000,00 EUR\n"
+        "TVA 8,5% : 85,00 EUR\n"
+        "TOTAL TTC : 1 085,00 EUR\n"
+    ).encode("utf-8")
+    ocr_85 = extract_invoice_with_free_ocr(inv_dom_85, "facture_reunion.txt")
+    assert ocr_85["tva_rate"] == 8.5
+
+    inv_dom_175 = (
+        "PRESSING CARAIBES\n"
+        "FACTURE N° MQ-2025-02\n"
+        "Date : 12/07/2025\n"
+        "Total HT : 1 000,00 EUR\n"
+        "TVA 1,75% : 17,50 EUR\n"
+        "TOTAL TTC : 1 017,50 EUR\n"
+    ).encode("utf-8")
+    ocr_175 = extract_invoice_with_free_ocr(inv_dom_175, "facture_martinique.txt")
+    assert ocr_175["tva_rate"] == 1.75
+
+    # 2. Cadrage TVA (revision_pro + revision) sur 8,5 % (DOM) et 13 % (Corse)
+    db = SessionLocal()
+    try:
+        siren = str(uuid.uuid4().int)[:9]
+        co = Company(name="Test TVA DOM Corse", siren=siren, siret=siren + "00011")
+        db.add(co)
+        db.flush()
+        fy = FiscalYear(
+            company_id=co.id,
+            label="Exercice 2025",
+            start_date=date(2025, 1, 1),
+            end_date=date(2025, 12, 31),
+            millesime=2025,
+        )
+        db.add(fy)
+        db.flush()
+
+        # Vente DOM 8,5 %
+        e_dom = JournalEntry(
+            company_id=co.id,
+            fiscal_year_id=fy.id,
+            journal_code="VE",
+            journal_label="Ventes",
+            ecriture_num="VE-DOM-1",
+            ecriture_date=date(2025, 6, 15),
+            piece_ref="DOM-1",
+            piece_date=date(2025, 6, 15),
+            label="Vente Réunion 8,5%",
+            status="VALIDE",
+            valid_date=date(2025, 6, 15),
+        )
+        db.add(e_dom)
+        db.flush()
+        db.add_all([
+            EntryLine(entry_id=e_dom.id, account_num="411000", account_label="Clients", line_label="Vente DOM", debit=1085.0, credit=0.0, ecriture_let="A1"),
+            EntryLine(entry_id=e_dom.id, account_num="706000", account_label="Prestations DOM", line_label="Vente DOM HT", debit=0.0, credit=1000.0, tva_rate=8.5),
+            EntryLine(entry_id=e_dom.id, account_num="445710", account_label="TVA collectée", line_label="TVA 8,5%", debit=0.0, credit=85.0, tva_rate=8.5),
+        ])
+
+        # Vente Corse 13 %
+        e_cor = JournalEntry(
+            company_id=co.id,
+            fiscal_year_id=fy.id,
+            journal_code="VE",
+            journal_label="Ventes",
+            ecriture_num="VE-COR-1",
+            ecriture_date=date(2025, 6, 20),
+            piece_ref="COR-1",
+            piece_date=date(2025, 6, 20),
+            label="Vente Corse 13%",
+            status="VALIDE",
+            valid_date=date(2025, 6, 20),
+        )
+        db.add(e_cor)
+        db.flush()
+        db.add_all([
+            EntryLine(entry_id=e_cor.id, account_num="411000", account_label="Clients", line_label="Vente Corse", debit=1130.0, credit=0.0, ecriture_let="A2"),
+            EntryLine(entry_id=e_cor.id, account_num="707000", account_label="Ventes Corse", line_label="Vente Corse HT", debit=0.0, credit=1000.0, tva_rate=13.0),
+            EntryLine(entry_id=e_cor.id, account_num="445710", account_label="TVA collectée", line_label="TVA 13%", debit=0.0, credit=130.0, tva_rate=13.0),
+        ])
+        db.commit()
+
+        per = compute_periodic_tva_cadrage(db, co.id, fy.id)
+        per_by_rate = {r["rate"]: r for r in per["by_rate"]}
+        assert 8.5 in per_by_rate and per_by_rate[8.5]["base_ht"] == 1000.0 and per_by_rate[8.5]["ecart"] == 0.0
+        assert 13.0 in per_by_rate and per_by_rate[13.0]["base_ht"] == 1000.0 and per_by_rate[13.0]["ecart"] == 0.0
+        assert per["totals"]["ecart_collectee"] == 0.0
+
+        det = compute_detailed_tva_cadrage(db, co.id, fy.id)
+        det_by_rate = {r["rate"]: r for r in det["by_rate"]}
+        assert 8.5 in det_by_rate and det_by_rate[8.5]["base_ht"] == 1000.0 and det_by_rate[8.5]["tva_theorique"] == 85.0
+        assert 13.0 in det_by_rate and det_by_rate[13.0]["base_ht"] == 1000.0 and det_by_rate[13.0]["tva_theorique"] == 130.0
+    finally:
+        db.close()

@@ -95,11 +95,28 @@ def compute_periodic_tva_cadrage(
 
     rates_buckets: Dict[float, dict] = {
         20.0: {"rate": 20.0, "label": "Taux normal 20 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
+        13.0: {"rate": 13.0, "label": "Taux Corse pétrole 13 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
         10.0: {"rate": 10.0, "label": "Taux intermédiaire 10 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
+        8.5: {"rate": 8.5, "label": "Taux normal DOM 8,5 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
         5.5: {"rate": 5.5, "label": "Taux réduit 5,5 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
         2.1: {"rate": 2.1, "label": "Taux particulier 2,1 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
+        1.75: {"rate": 1.75, "label": "Taux particulier DOM 1,75 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
+        1.05: {"rate": 1.05, "label": "Taux super-réduit DOM 1,05 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
+        0.9: {"rate": 0.9, "label": "Taux super-réduit Corse 0,9 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
         0.0: {"rate": 0.0, "label": "Exonéré / Export / Intra 0 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
     }
+
+    def _bucket_for_rate(raw_rate: Optional[float]) -> float:
+        r_val = round(float(raw_rate), 2) if raw_rate is not None else 20.0
+        if r_val not in rates_buckets:
+            rates_buckets[r_val] = {
+                "rate": r_val,
+                "label": f"Taux {r_val:g} %",
+                "base_ht": 0.0,
+                "tva_theorique": 0.0,
+                "tva_comptabilisee": 0.0,
+            }
+        return r_val
 
     tva_collectee_total = 0.0
     tva_ded_abs = 0.0
@@ -122,16 +139,12 @@ def compute_periodic_tva_cadrage(
             acc = l.account_num
             if acc.startswith("70"):
                 net_ht = round(l.credit - l.debit, 2)
-                rate = float(l.tva_rate) if l.tva_rate is not None else 20.0
-                if rate not in rates_buckets:
-                    rate = 20.0
+                rate = _bucket_for_rate(l.tva_rate)
                 rates_buckets[rate]["base_ht"] = round(rates_buckets[rate]["base_ht"] + net_ht, 2)
             elif acc.startswith("4457"):
                 net_tva = round(l.credit - l.debit, 2)
                 tva_collectee_total = round(tva_collectee_total + net_tva, 2)
-                rate = float(l.tva_rate) if l.tva_rate is not None else 20.0
-                if rate not in rates_buckets:
-                    rate = 20.0
+                rate = _bucket_for_rate(l.tva_rate)
                 rates_buckets[rate]["tva_comptabilisee"] = round(rates_buckets[rate]["tva_comptabilisee"] + net_tva, 2)
             elif acc.startswith("44562"):
                 tva_ded_immo = round(tva_ded_immo + (l.debit - l.credit), 2)
@@ -145,7 +158,7 @@ def compute_periodic_tva_cadrage(
     by_rate = []
     total_base = 0.0
     total_theo = 0.0
-    for r_key in (20.0, 10.0, 5.5, 2.1, 0.0):
+    for r_key in sorted(rates_buckets.keys(), reverse=True):
         b = rates_buckets[r_key]
         theo = round(b["base_ht"] * r_key / 100.0, 2)
         ecart = round(b["tva_comptabilisee"] - theo, 2)

@@ -8,10 +8,14 @@ import {
   ChevronRight,
   ChevronDown,
   AlertCircle,
+  AlertTriangle,
   Sparkles,
+  Trash2,
 } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
 import { Account, Company, FiscalYear, JournalEntry, SupplierOcrRule } from '../../types'
+import { FRENCH_TVA_RATES, formatTvaRate } from '../../utils/tvaRates'
+import { GedFilePreview } from '../GedFilePreview'
 
 type TypeFacture = 'achat' | 'vente' | 'avoir_achat' | 'avoir_vente'
 
@@ -156,8 +160,6 @@ interface Props {
   onSaved: () => Promise<void> | void
 }
 
-const RATES = [20, 10, 5.5, 2.1, 0]
-
 export const SaisieGuideeModal: React.FC<Props> = ({
   company,
   fy,
@@ -199,6 +201,7 @@ export const SaisieGuideeModal: React.FC<Props> = ({
   const [busy, setBusy] = useState('')
   const [errMsg, setErrMsg] = useState('')
   const [showEcr, setShowEcr] = useState(false)
+  const [ocrAutofilled, setOcrAutofilled] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const tRef = useRef<HTMLInputElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -209,18 +212,35 @@ export const SaisieGuideeModal: React.FC<Props> = ({
     [accounts, T.pfx]
   )
 
-  const queue = useMemo(
+  const orderedPendingDocs = useMemo(
     () =>
       gedDocs.filter(
         (d) =>
-          d.id !== doc?.id &&
           !d.linked_entry_id &&
           d.status !== 'COMPTABILISE' &&
           d.status !== 'RATTACHEE' &&
           d.status !== 'ARCHIVEE'
       ),
-    [gedDocs, doc?.id]
+    [gedDocs]
   )
+
+  const queue = useMemo(
+    () => orderedPendingDocs.filter((d) => d.id !== doc?.id),
+    [orderedPendingDocs, doc?.id]
+  )
+
+  const nextPendingDoc = useMemo(() => {
+    if (!queue.length) return null
+    if (!doc) return queue[0]
+    const idx = orderedPendingDocs.findIndex((d) => d.id === doc.id)
+    if (idx >= 0) {
+      for (let offset = 1; offset < orderedPendingDocs.length; offset += 1) {
+        const cand = orderedPendingDocs[(idx + offset) % orderedPendingDocs.length]
+        if (cand && cand.id !== doc.id) return cand
+      }
+    }
+    return queue[0]
+  }, [orderedPendingDocs, queue, doc])
 
   const findImputation = (code: string, nom: string, siren: string, ty: TypeFacture = type) => {
     const TT = TYPES[ty]
@@ -281,15 +301,33 @@ export const SaisieGuideeModal: React.FC<Props> = ({
     applyTiers(code, nom.trim(), tiersSiren)
   }
 
-  const applyDocOcr = (d0: any | null) => {
+  const applyDocOcr = (d0: any | null, forceEch = false) => {
     if (!d0) return
     const o = d0.ocr_data || {}
-    if (o.invoice_number) setNumero(String(o.invoice_number).slice(0, 40))
-    if (o.issue_date && o.issue_date >= fy.start_date && o.issue_date <= fy.end_date) {
-      setDate(o.issue_date)
-      if (!echTouched) setEch(addDays(o.issue_date, 30))
+    const nextType: TypeFacture =
+      String(o.suggested_journal || '').toUpperCase() === 'VE' || String(d0.category || '').toUpperCase() === 'VENTES'
+        ? 'vente'
+        : 'achat'
+    const targetT = TYPES[nextType]
+    setType(nextType)
+
+    if (o.invoice_number && String(o.invoice_number).trim().toUpperCase() !== 'FACTURE') {
+      setNumero(String(o.invoice_number).trim().slice(0, 40))
+    } else {
+      setNumero('')
     }
-    if (o.siren) setTiersSiren(String(o.siren))
+    const effectiveDate =
+      o.issue_date && o.issue_date >= fy.start_date && o.issue_date <= fy.end_date ? o.issue_date : defaultDate
+    setDate(effectiveDate)
+    let resolvedTerms = 30
+
+    if (o.siren) {
+      setTiersSiren(String(o.siren))
+    } else {
+      setTiersSiren('')
+    }
+    let matchedCode = ''
+    let matchedName = ''
     if (o.supplier_name || o.siren) {
       const known = thirdParties.find(
         (t) =>
@@ -297,28 +335,92 @@ export const SaisieGuideeModal: React.FC<Props> = ({
           (o.supplier_name && norm(t.name) === norm(o.supplier_name))
       )
       if (known) {
-        pickTiers(known)
+        matchedCode = known.code_aux
+        matchedName = known.name
+        resolvedTerms = known.payment_terms_days || 30
+        setTiersCode(known.code_aux)
+        setTq(known.name)
+        setTiersSiren(known.siren || String(o.siren || ''))
+        setNewTiers(null)
+        setTOpen(false)
       } else {
-        const nom = o.supplier_name || `Fournisseur ${o.siren}`
+        const nom = String(o.supplier_name || `Fournisseur ${o.siren}`).trim()
+        const prefix = targetT.partyType === 'CLIENT' ? 'C-' : 'F-'
+        const base = `${prefix}${codeFrom(nom) || 'TIERS'}`
+        let code = base
+        let n = 2
+        while (thirdParties.some((t) => t.code_aux.toUpperCase() === code.toUpperCase())) {
+          code = `${base.slice(0, 10)}${n++}`
+        }
+        matchedCode = code
+        matchedName = nom
+        setTiersCode(code)
+        setNewTiers({ code, nom })
         setTq(nom)
-        createInlineTiers(nom)
+        setTOpen(false)
       }
+    } else {
+      setTiersCode('')
+      setTq('')
+      setNewTiers(null)
+      setTOpen(false)
     }
-    const acc = o.suggested_account || (type === 'vente' ? '706000' : '607000')
-    const rate = o.tva_rate !== undefined && o.tva_rate !== null ? Number(o.tva_rate) : 20
-    if (o.amount_ttc) {
-      const ttcStr = fmtIn(Number(o.amount_ttc))
+    if (forceEch || !echTouched) {
+      setEch(addDays(effectiveDate, resolvedTerms))
+      setEchTouched(false)
+    }
+
+    const imp = matchedCode || matchedName ? findImputation(matchedCode, matchedName, String(o.siren || ''), nextType) : null
+    const acc = o.rule_matched && imp ? imp.compte : (o.suggested_account || (nextType === 'vente' ? '706000' : imp?.compte || '607000'))
+    const rate = o.tva_rate !== undefined && o.tva_rate !== null ? Number(o.tva_rate) : (imp?.taux ?? 20)
+    const rawHt = Number(o.amount_ht || 0)
+    const rawTva = Number(o.amount_tva || 0)
+    const rawTtc = Number(o.amount_ttc || 0)
+
+    if (rawTtc > 0 && rawHt > 0) {
+      const ttcStr = fmtIn(rawTtc)
+      setTotal(ttcStr)
+      setLines([
+        newVentLine({
+          c: acc,
+          taux: rate,
+          ht: fmtIn(rawHt),
+          tva: rawTva > 0 ? fmtIn(rawTva) : fmtIn(round2(rawTtc - rawHt)),
+          ttc: ttcStr,
+          src: 'ttc',
+        }),
+      ])
+    } else if (rawTtc > 0) {
+      const ttcStr = fmtIn(rawTtc)
       setTotal(ttcStr)
       setLines([recalcVent(newVentLine({ c: acc, taux: rate }), 'ttc', ttcStr)])
+    } else if (rawHt > 0) {
+      const htStr = fmtIn(rawHt)
+      const calc = recalcVent(newVentLine({ c: acc, taux: rate }), 'ht', htStr)
+      setTotal(calc.ttc)
+      setLines([calc])
     } else {
+      setTotal('')
       setLines([newVentLine({ c: acc, taux: rate })])
     }
+    setTried(false)
+    setErrMsg('')
+    setOcrAutofilled(true)
+  }
+
+  const openDocInForm = (nextDoc: any) => {
+    if (!nextDoc) return
+    setDoc(nextDoc)
+    applyDocOcr(nextDoc, true)
   }
 
   useEffect(() => {
-    if (initialDoc) applyDocOcr(initialDoc)
-    else setTimeout(() => tRef.current?.focus(), 40)
-  }, [])
+    if (initialDoc) {
+      openDocInForm(initialDoc)
+    } else {
+      setTimeout(() => tRef.current?.focus(), 40)
+    }
+  }, [initialDoc?.id])
 
   const tSug = useMemo(() => {
     const n = norm(tq)
@@ -467,7 +569,47 @@ export const SaisieGuideeModal: React.FC<Props> = ({
     setLines([newVentLine({ c: T.partyType === 'CLIENT' ? '706000' : '607000', taux: 20 })])
   }
 
+  const handleResolveDocDuplicate = async (decision: 'KEEP' | 'DELETE') => {
+    if (!doc || busy) return
+    setBusy(decision === 'DELETE' ? 'Suppression du doublon…' : 'Validation du maintien…')
+    setErrMsg('')
+    try {
+      await api.resolveGedDuplicate(company.id, doc.id, decision, Boolean(doc.linked_entry_id))
+      await onSaved()
+      if (decision === 'KEEP') {
+        setDoc({ ...doc, is_duplicate: false, duplicate_decision: 'KEEP', duplicate_reasons: [], duplicate_matches: [] })
+      } else if (nextPendingDoc) {
+        openDocInForm(nextPendingDoc)
+      } else if (initialDoc && initialDoc.id === doc.id) {
+        onClose()
+      } else {
+        setDoc(null)
+        resetForm()
+      }
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erreur lors du traitement du doublon.')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const handleDetachDoc = async () => {
+    if (!doc || !doc.linked_entry_id || busy) return
+    setBusy('Détachement…')
+    setErrMsg('')
+    try {
+      const detached = await api.detachGedDoc(company.id, doc.id)
+      setDoc(detached)
+      await onSaved()
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erreur lors du détachement de la pièce.')
+    } finally {
+      setBusy('')
+    }
+  }
+
   const handleSave = async (validateNow: boolean, openNext = false) => {
+    if (doc?.linked_entry_id) return
     setTried(true)
     setErrMsg('')
     if (errors.length > 0 || busy) return
@@ -514,11 +656,8 @@ export const SaisieGuideeModal: React.FC<Props> = ({
       }
 
       await onSaved()
-      if (openNext && queue.length > 0) {
-        const nextDoc = queue[0]
-        resetForm()
-        setDoc(nextDoc)
-        setTimeout(() => applyDocOcr(nextDoc), 0)
+      if (openNext && nextPendingDoc) {
+        openDocInForm(nextPendingDoc)
         return
       }
       onClose()
@@ -618,19 +757,32 @@ export const SaisieGuideeModal: React.FC<Props> = ({
                       Lue · {fmtEur(doc.ocr_data.amount_ttc)}
                     </span>
                   ) : null}
+                  {nextPendingDoc && (
+                    <button
+                      type="button"
+                      onClick={() => openDocInForm(nextPendingDoc)}
+                      className="inline-flex items-center gap-0.5 px-2.5 py-1 rounded-lg bg-pistache-100 hover:bg-pistache-200 text-[11px] font-bold text-pistache-950 cursor-pointer shrink-0"
+                    >
+                      Suivante <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setDoc(null)}
-                    className="px-2 py-1 rounded-lg hover:bg-[#eef3e8] text-[11px] font-semibold text-[#5c7361] cursor-pointer"
+                    onClick={() => {
+                      setDoc(null)
+                      setOcrAutofilled(false)
+                    }}
+                    className="px-2 py-1 rounded-lg hover:bg-[#eef3e8] text-[11px] font-semibold text-[#5c7361] cursor-pointer shrink-0"
                   >
                     Changer
                   </button>
                 </div>
                 <div className="flex-1 p-3 overflow-hidden">
-                  <iframe
-                    src={api.getGedFileUrl(company.id, doc.id)}
-                    title={doc.filename}
-                    className="w-full h-full rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white"
+                  <GedFilePreview
+                    url={api.getGedFileUrl(company.id, doc.id)}
+                    filename={doc.filename}
+                    mimeType={doc.mime_type}
+                    className="w-full h-full"
                   />
                 </div>
               </>
@@ -705,6 +857,80 @@ export const SaisieGuideeModal: React.FC<Props> = ({
 
           {/* RIGHT: 4-Step Guided Form */}
           <section className="lg:col-span-7 overflow-y-auto p-5 space-y-5 text-xs">
+            {doc?.linked_entry_id && (
+              <div className="p-3.5 rounded-xl bg-pistache-100/80 dark:bg-pistache-500/15 border border-pistache-300 text-pistache-950 dark:text-pistache-200 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold">
+                  Pièce déjà validée et rattachée à l’écriture #{doc.linked_entry_id}.
+                </span>
+                <div className="flex items-center gap-2">
+                  {nextPendingDoc && (
+                    <button
+                      type="button"
+                      onClick={() => openDocInForm(nextPendingDoc)}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#14291a] text-white font-bold cursor-pointer"
+                    >
+                      Pièce suivante à valider <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={() => void handleDetachDoc()}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-red-200 text-red-700 font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Détacher
+                  </button>
+                </div>
+              </div>
+            )}
+            {doc?.is_duplicate && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0">
+                    <div className="font-bold text-amber-950 dark:text-amber-200">
+                      Doublon détecté — Garder ou supprimer ?
+                    </div>
+                    <ul className="list-disc pl-4 text-[11px] text-amber-900 dark:text-amber-300 space-y-0.5">
+                      {(doc.duplicate_reasons || []).map((reason: string) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                    {doc.duplicate_matches?.[0] && (
+                      <div className="text-[11px] text-amber-950 dark:text-amber-200">
+                        Pièce déjà existante : <strong>{doc.duplicate_matches[0].filename}</strong> (
+                        {doc.duplicate_matches[0].status} · {String(doc.duplicate_matches[0].uploaded_at || '').slice(0, 10)})
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={() => void handleResolveDocDuplicate('KEEP')}
+                    className="px-3.5 py-1.5 rounded-lg border border-amber-400 bg-white hover:bg-amber-100 text-amber-950 font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Garder quand même
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={() => void handleResolveDocDuplicate('DELETE')}
+                    className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Supprimer le doublon
+                  </button>
+                </div>
+              </div>
+            )}
+            {ocrAutofilled && doc && (
+              <div className="p-2.5 rounded-xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-300 text-pistache-950 dark:text-pistache-200 font-semibold flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-pistache-600 shrink-0" />
+                <span>Pré-rempli automatiquement par OCR (tiers, date, n° pièce, montants, compte et TVA).</span>
+              </div>
+            )}
             {errMsg && (
               <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-red-800 font-semibold flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
@@ -931,9 +1157,12 @@ export const SaisieGuideeModal: React.FC<Props> = ({
                             onChange={(e) => setLine(i, 'taux', parseFloat(e.target.value))}
                             className="w-full num px-1.5 py-1 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
                           >
-                            {RATES.map((r) => (
-                              <option key={r} value={r}>
-                                {r} %
+                            {!FRENCH_TVA_RATES.some((r) => Math.abs(r.value - l.taux) < 0.001) && (
+                              <option value={l.taux}>{formatTvaRate(l.taux)}</option>
+                            )}
+                            {FRENCH_TVA_RATES.map((r) => (
+                              <option key={r.value} value={r.value} title={r.label}>
+                                {r.shortLabel}
                               </option>
                             ))}
                           </select>
@@ -1103,35 +1332,49 @@ export const SaisieGuideeModal: React.FC<Props> = ({
               onClick={onClose}
               className="px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 font-semibold text-[#5c7361] cursor-pointer"
             >
-              Annuler
+              {doc?.linked_entry_id ? 'Fermer' : 'Annuler'}
             </button>
-            {queue.length > 0 && (
-              <button
-                type="button"
-                disabled={Boolean(busy)}
-                onClick={() => void handleSave(true, true)}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-pistache-400 bg-pistache-50 text-pistache-900 font-bold cursor-pointer hover:bg-pistache-100 disabled:opacity-40"
-              >
-                Valider et pièce suivante <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+            {doc?.linked_entry_id ? (
+              nextPendingDoc && (
+                <button
+                  type="button"
+                  onClick={() => openDocInForm(nextPendingDoc)}
+                  className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-bold cursor-pointer hover:opacity-95"
+                >
+                  Passer au document suivant ({queue.length}) <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              )
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={() => void handleSave(false, false)}
+                  className="px-3.5 py-2 rounded-xl border border-[#14291a] dark:border-pistache-400 text-[#14291a] dark:text-pistache-300 font-bold cursor-pointer hover:bg-[#f5f8f1] disabled:opacity-40"
+                >
+                  Enregistrer en brouillard
+                </button>
+                {nextPendingDoc && (
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={() => void handleSave(true, true)}
+                    className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white font-bold cursor-pointer disabled:opacity-40"
+                  >
+                    Valider & pièce suivante ({queue.length}) <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={() => void handleSave(true, false)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-bold cursor-pointer hover:opacity-95 disabled:opacity-40"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Valider & Sceller PAF
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              disabled={Boolean(busy)}
-              onClick={() => void handleSave(false, false)}
-              className="px-3.5 py-2 rounded-xl border border-[#14291a] dark:border-pistache-400 text-[#14291a] dark:text-pistache-300 font-bold cursor-pointer hover:bg-[#f5f8f1] disabled:opacity-40"
-            >
-              Enregistrer en brouillard
-            </button>
-            <button
-              type="button"
-              disabled={Boolean(busy)}
-              onClick={() => void handleSave(true, false)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-bold cursor-pointer hover:opacity-95 disabled:opacity-40"
-            >
-              <Check className="w-3.5 h-3.5" />
-              Valider & Sceller PAF
-            </button>
           </div>
         </footer>
       </div>

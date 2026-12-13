@@ -3,21 +3,98 @@ OCR Factures & GED (Dossier Permanent / Dossier Annuel) — inspiré de Pennylan
 - Extraction automatique depuis PDF (via pypdf) ou texte : Fournisseur, SIREN, Date, N° Facture, HT, TVA, TTC, compte PCG suggéré
 - Stockage GED local (`backend/data/ged/`) avec consultation inline côte-à-côte en saisie
 """
+import hashlib
 import json
 import re
+import shutil
+import subprocess
+from collections import defaultdict
 from datetime import date, datetime
-from typing import List, Optional
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ..database import DATA_DIR
 from ..models import Account, FiscalYear, GedDocument, SupplierOcrRule, ThirdParty
 from ..schemas import JournalEntryCreate
 from .accounting import create_journal_entry
-from .ocr_engine import extract_invoice_with_free_ocr
+from .ocr_engine import (
+    _FALSE_INVOICE_WORDS,
+    _find_vision_ocr_binary,
+    extract_invoice_number_from_text,
+    extract_invoice_with_free_ocr,
+)
 from .paf import append_audit_block
 
 GED_DIR = DATA_DIR / "ged"
 GED_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _list_cached_preview_pages(cache_dir: Path) -> List[Path]:
+    pages = list(cache_dir.glob("page_*.png"))
+    def _page_idx(p: Path) -> int:
+        try:
+            return int(p.stem.split("_", 1)[1])
+        except Exception:
+            return 999999
+    return sorted(pages, key=_page_idx)
+
+
+def render_ged_pdf_preview_pages(doc_id: int, pdf_path: Path, max_pages: int = 10) -> List[Path]:
+    """Rend les pages d'un PDF GED en images PNG mises en cache (macOS PDFKit puis fallback pdftoppm)."""
+    if not pdf_path.exists():
+        return []
+    cache_dir = GED_DIR / "_previews" / f"doc_{doc_id}"
+    pdf_mtime = pdf_path.stat().st_mtime
+    if cache_dir.exists():
+        existing = _list_cached_preview_pages(cache_dir)
+        if existing and min(p.stat().st_mtime for p in existing) >= pdf_mtime:
+            return existing[:max_pages]
+        for old in cache_dir.glob("*.png"):
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    vision_bin = _find_vision_ocr_binary()
+    if vision_bin:
+        try:
+            subprocess.run(
+                [str(vision_bin), "--render-pages", str(pdf_path), str(cache_dir), str(max_pages)],
+                capture_output=True,
+                text=True,
+                timeout=25,
+                check=False,
+            )
+        except Exception:
+            pass
+
+    pages = _list_cached_preview_pages(cache_dir)
+    if pages:
+        return pages[:max_pages]
+
+    pdftoppm_bin = shutil.which("pdftoppm") or (
+        "/opt/homebrew/bin/pdftoppm" if Path("/opt/homebrew/bin/pdftoppm").is_file() else None
+    )
+    if pdftoppm_bin:
+        try:
+            prefix = cache_dir / "pdftoppm"
+            subprocess.run(
+                [pdftoppm_bin, "-png", "-r", "150", "-f", "1", "-l", str(max_pages), str(pdf_path), str(prefix)],
+                capture_output=True,
+                text=True,
+                timeout=25,
+                check=False,
+            )
+            generated = sorted(cache_dir.glob("pdftoppm-*.png"))
+            for idx, src in enumerate(generated, start=1):
+                target = cache_dir / f"page_{idx}.png"
+                src.replace(target)
+        except Exception:
+            pass
+
+    return _list_cached_preview_pages(cache_dir)[:max_pages]
 
 
 def normalize_siren(raw: Optional[str]) -> str:
@@ -57,7 +134,7 @@ def upsert_supplier_ocr_rule(
         raise HTTPException(status_code=400, detail="Un SIREN valide sur 9 chiffres est requis pour mémoriser une règle fournisseur.")
     acc_clean = (default_account_num or "607000").strip()
     jrn_clean = (default_journal_code or "AC").strip().upper()[:10]
-    rate_val = round(float(default_tva_rate if default_tva_rate is not None else 20.0), 1)
+    rate_val = round(float(default_tva_rate if default_tva_rate is not None else 20.0), 2)
     name_clean = (supplier_name or "").strip()[:200]
 
     existing = lookup_supplier_ocr_rule(db, company_id, norm)
@@ -105,7 +182,11 @@ def save_ged_document(
     safe_name = f"c{company_id}_{int(date.today().strftime('%Y%m%d'))}_{ts_suffix}_{re.sub(r'[^a-zA-Z0-9._-]', '_', filename)}"
     dest = GED_DIR / safe_name
     dest.write_bytes(file_bytes)
+    file_sha256 = hashlib.sha256(file_bytes).hexdigest()
     ocr_data = extract_invoice_ocr_from_bytes(file_bytes, filename, db=db) if run_ocr else {}
+    if not isinstance(ocr_data, dict):
+        ocr_data = {}
+    ocr_data["file_sha256"] = file_sha256
 
     if run_ocr and ocr_data.get("siren"):
         norm_siren = normalize_siren(ocr_data["siren"])
@@ -133,6 +214,7 @@ def save_ged_document(
             if tp and tp.name:
                 ocr_data["supplier_name"] = tp.name
 
+    initial_status = "A_VALIDER" if is_ged_doc_prefilled(ocr_data) else "A_TRAITER"
     doc = GedDocument(
         company_id=company_id,
         fiscal_year_id=fiscal_year_id,
@@ -142,12 +224,252 @@ def save_ged_document(
         mime_type=mime_type or "application/pdf",
         file_path=str(dest),
         ocr_summary=json.dumps(ocr_data, ensure_ascii=False),
-        status="A_TRAITER",
+        status=initial_status,
     )
     db.add(doc)
     db.commit()
     db.refresh(doc)
     return doc
+
+
+def _norm_text_key(val: Optional[str]) -> str:
+    return re.sub(r"\s+", " ", str(val or "").strip().lower())
+
+
+def _get_doc_sha256_and_size(doc: GedDocument, ocr: dict) -> Tuple[str, int]:
+    p = Path(doc.file_path) if doc.file_path else None
+    file_size = 0
+    if p and p.exists():
+        try:
+            file_size = p.stat().st_size
+        except OSError:
+            file_size = 0
+    sha = str(ocr.get("file_sha256") or "").strip().lower()
+    if not sha and p and p.exists():
+        try:
+            sha = hashlib.sha256(p.read_bytes()).hexdigest()
+        except OSError:
+            sha = ""
+    return sha, file_size
+
+
+def is_ged_doc_prefilled(ocr_data: Optional[dict]) -> bool:
+    """Retourne True si l'OCR a pré-rempli des montants et au moins un repère comptable exploitable."""
+    if not isinstance(ocr_data, dict):
+        return False
+    try:
+        ttc = float(ocr_data.get("amount_ttc") or 0.0)
+        ht = float(ocr_data.get("amount_ht") or 0.0)
+    except Exception:
+        return False
+    if ttc <= 0 and ht <= 0:
+        return False
+    has_ref = any(
+        bool(str(ocr_data.get(k) or "").strip())
+        for k in ("supplier_name", "siren", "invoice_number", "suggested_account")
+    )
+    return has_ref
+
+
+def _doc_public_status(doc: GedDocument, ocr: Optional[dict] = None) -> str:
+    raw = str(doc.status or "").strip().upper()
+    if raw == "ARCHIVEE":
+        return "ARCHIVEE"
+    if doc.linked_entry_id or raw in ("RATTACHEE", "COMPTABILISE"):
+        return "RATTACHEE"
+    if raw == "A_VALIDER" or is_ged_doc_prefilled(ocr):
+        return "A_VALIDER"
+    return "A_TRAITER"
+
+
+def compute_company_ged_duplicates_map(docs: List[GedDocument]) -> Dict[int, dict]:
+    """Détecte les doublons GED sur un dossier (SHA-256, fournisseur+n° facture, fournisseur+date+TTC, nom+taille)."""
+    meta_by_id: Dict[int, dict] = {}
+    sha_buckets: Dict[str, List[int]] = defaultdict(list)
+    inv_buckets: Dict[Tuple[str, str], List[int]] = defaultdict(list)
+    amt_buckets: Dict[Tuple[str, str, float], List[int]] = defaultdict(list)
+    name_size_buckets: Dict[Tuple[str, int], List[int]] = defaultdict(list)
+
+    false_words_lower = {w.lower() for w in _FALSE_INVOICE_WORDS}
+
+    for d in docs:
+        try:
+            ocr = json.loads(d.ocr_summary or "{}")
+            if not isinstance(ocr, dict):
+                ocr = {}
+        except Exception:
+            ocr = {}
+
+        inv = str(ocr.get("invoice_number") or "").strip()
+        if not inv or inv.upper() in _FALSE_INVOICE_WORDS:
+            healed = extract_invoice_number_from_text(str(ocr.get("raw_excerpt") or ""), d.filename or "")
+            if healed:
+                inv = healed
+
+        sha, file_size = _get_doc_sha256_and_size(d, ocr)
+        siren = normalize_siren(ocr.get("siren"))
+        supplier_name = str(ocr.get("supplier_name") or "").strip()
+        party_key = siren if (len(siren) == 9 and siren != "552100554") else _norm_text_key(supplier_name)
+        inv_key = _norm_text_key(inv)
+        if inv_key in false_words_lower or inv_key.startswith("ocr-"):
+            inv_key = ""
+        issue_date = str(ocr.get("issue_date") or "").strip()
+        try:
+            amount_ttc = round(float(ocr.get("amount_ttc") or 0.0), 2)
+        except Exception:
+            amount_ttc = 0.0
+
+        kept_ids_raw = ocr.get("duplicate_kept_ids") or []
+        kept_ids = {int(x) for x in kept_ids_raw if str(x).isdigit()} if isinstance(kept_ids_raw, list) else set()
+
+        meta = {
+            "id": d.id,
+            "doc": d,
+            "ocr": ocr,
+            "sha256": sha,
+            "file_size": file_size,
+            "supplier_name": supplier_name,
+            "invoice_number": inv,
+            "issue_date": issue_date,
+            "amount_ttc": amount_ttc,
+            "status": _doc_public_status(d, ocr),
+            "linked_entry_id": d.linked_entry_id,
+            "uploaded_at": d.uploaded_at.isoformat() if d.uploaded_at else None,
+            "duplicate_decision": ocr.get("duplicate_decision"),
+            "kept_ids": kept_ids,
+        }
+        meta_by_id[d.id] = meta
+
+        if sha:
+            sha_buckets[sha].append(d.id)
+        if party_key and inv_key:
+            inv_buckets[(party_key, inv_key)].append(d.id)
+        if party_key and issue_date and amount_ttc > 0:
+            amt_buckets[(party_key, issue_date, amount_ttc)].append(d.id)
+        fname_key = _norm_text_key(d.filename)
+        if fname_key and file_size > 0:
+            name_size_buckets[(fname_key, file_size)].append(d.id)
+
+    # Collect pairwise match reasons and Union-Find components
+    parent: Dict[int, int] = {did: did for did in meta_by_id}
+    pair_reasons: Dict[Tuple[int, int], List[Tuple[str, str]]] = defaultdict(list)
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    def _register_bucket(buckets: dict, match_type: str, reason_fn) -> None:
+        for ids in buckets.values():
+            if len(ids) < 2:
+                continue
+            unique_ids = sorted(set(ids))
+            for i in range(len(unique_ids)):
+                for j in range(i + 1, len(unique_ids)):
+                    a, b = unique_ids[i], unique_ids[j]
+                    _union(a, b)
+                    pair_reasons[(a, b)].append((match_type, reason_fn(meta_by_id[a], meta_by_id[b])))
+
+    _register_bucket(
+        sha_buckets,
+        "EXACT_FILE",
+        lambda _a, _b: "Fichier strictement identique (empreinte SHA-256)",
+    )
+    _register_bucket(
+        inv_buckets,
+        "INVOICE_KEY",
+        lambda a, _b: f"Même fournisseur et même n° de facture ({a['invoice_number']})",
+    )
+    _register_bucket(
+        amt_buckets,
+        "AMOUNT_DATE",
+        lambda a, _b: f"Même fournisseur, même date ({a['issue_date']}) et même montant TTC ({a['amount_ttc']:.2f} €)",
+    )
+    _register_bucket(
+        name_size_buckets,
+        "FILENAME_SIZE",
+        lambda _a, _b: "Même nom de fichier et même taille",
+    )
+
+    components: Dict[int, List[int]] = defaultdict(list)
+    for did in meta_by_id:
+        components[_find(did)].append(did)
+
+    result: Dict[int, dict] = {}
+    for did, meta in meta_by_id.items():
+        comp_ids = [x for x in components[_find(did)] if x != did]
+        if not comp_ids:
+            result[did] = {
+                "is_duplicate": False,
+                "reasons": [],
+                "matches": [],
+                "duplicate_decision": meta["duplicate_decision"],
+            }
+            continue
+
+        # Sort component members by canonical priority: linked entry first, then earliest ID
+        ordered = sorted(
+            components[_find(did)],
+            key=lambda x: (0 if meta_by_id[x]["linked_entry_id"] else 1, x),
+        )
+        anchor_id = ordered[0]
+
+        matches = []
+        all_reasons: List[str] = []
+        for other_id in sorted(
+            comp_ids,
+            key=lambda x: (0 if x == anchor_id else 1, 0 if meta_by_id[x]["linked_entry_id"] else 1, x),
+        ):
+            pair_key = (min(did, other_id), max(did, other_id))
+            raw_pairs = pair_reasons.get(pair_key, [])
+            if not raw_pairs:
+                # Connected transitively via a third document: still report direct or related context
+                raw_pairs = [("RELATED_GROUP", "Appartient au même groupe de doublons")]
+            reasons_dedup: List[str] = []
+            match_type = raw_pairs[0][0]
+            for _, r_txt in raw_pairs:
+                if r_txt not in reasons_dedup:
+                    reasons_dedup.append(r_txt)
+                if r_txt not in all_reasons:
+                    all_reasons.append(r_txt)
+
+            om = meta_by_id[other_id]
+            matches.append({
+                "matched_doc_id": other_id,
+                "filename": om["doc"].filename,
+                "status": om["status"],
+                "linked_entry_id": om["linked_entry_id"],
+                "uploaded_at": om["uploaded_at"],
+                "supplier_name": om["supplier_name"],
+                "invoice_number": om["invoice_number"],
+                "issue_date": om["issue_date"],
+                "amount_ttc": om["amount_ttc"],
+                "reasons": reasons_dedup,
+                "match_type": match_type,
+            })
+
+        matched_id_set = {m["matched_doc_id"] for m in matches}
+        kept_acknowledged = (
+            meta["duplicate_decision"] == "KEEP"
+            and bool(matched_id_set)
+            and matched_id_set.issubset(meta["kept_ids"])
+        )
+        is_dup = (did != anchor_id) and (not kept_acknowledged)
+
+        result[did] = {
+            "is_duplicate": is_dup,
+            "reasons": all_reasons if is_dup else [],
+            "matches": matches if is_dup else [],
+            "duplicate_decision": meta["duplicate_decision"],
+        }
+
+    return result
 
 
 def _ensure_ged_account(db: Session, company_id: int, number: str, label: str, acc_class: int, category: str = "TIERS") -> None:
@@ -203,7 +525,7 @@ def book_ged_documents_batch(
         siren = normalize_siren(item.get("siren") or ocr.get("siren") or "")
         supplier_name = str(item.get("supplier_name") or ocr.get("supplier_name") or doc.filename).strip()[:120]
         invoice_number = str(item.get("invoice_number") or ocr.get("invoice_number") or f"OCR-{doc.id}").strip()[:40]
-        tva_rate = round(float(item.get("tva_rate") if item.get("tva_rate") is not None else ocr.get("tva_rate", 20.0)), 1)
+        tva_rate = round(float(item.get("tva_rate") if item.get("tva_rate") is not None else ocr.get("tva_rate", 20.0)), 2)
 
         amount_ht = round(float(item.get("amount_ht") if item.get("amount_ht") is not None else ocr.get("amount_ht", 0.0)), 2)
         amount_tva = round(float(item.get("amount_tva") if item.get("amount_tva") is not None else ocr.get("amount_tva", 0.0)), 2)
@@ -259,7 +581,7 @@ def book_ged_documents_batch(
             if amount_tva > 0:
                 lines.append({
                     "account_num": "445710",
-                    "line_label": f"TVA collectée {tva_rate:.1f}% — {invoice_number}",
+                    "line_label": f"TVA collectée {tva_rate:g}% — {invoice_number}",
                     "debit": 0.0,
                     "credit": amount_tva,
                     "tva_rate": tva_rate,
@@ -281,7 +603,7 @@ def book_ged_documents_batch(
             if amount_tva > 0:
                 lines.append({
                     "account_num": tva_acc,
-                    "line_label": f"TVA déductible {tva_rate:.1f}% — {invoice_number}",
+                    "line_label": f"TVA déductible {tva_rate:g}% — {invoice_number}",
                     "debit": amount_tva,
                     "credit": 0.0,
                     "tva_rate": tva_rate,

@@ -366,16 +366,26 @@ def get_revision_dossier(db: Session, company_id: int, fiscal_year_id: int) -> d
 def _infer_revenue_tva_rate(line: EntryLine, acc_obj: Optional[Account]) -> float:
     """Détermine le taux de TVA applicable à une ligne de produit (classe 7)."""
     if line.tva_rate is not None:
-        return round(float(line.tva_rate), 1)
+        return round(float(line.tva_rate), 2)
     if acc_obj is not None and acc_obj.tva_default_rate is not None:
-        return round(float(acc_obj.tva_default_rate), 1)
+        return round(float(acc_obj.tva_default_rate), 2)
     label_low = f"{line.account_label or ''} {acc_obj.label if acc_obj else ''} {line.line_label or ''}".lower()
     if any(k in label_low for k in ["exonér", "exoner", "export", "intracom", "franchise", "0%", "0 %", "hors champ"]):
         return 0.0
-    if "2,1%" in label_low or "2.1%" in label_low or "2,1 %" in label_low:
+    if any(k in label_low for k in ["0,9%", "0.9%", "0,9 %"]):
+        return 0.9
+    if any(k in label_low for k in ["1,05%", "1.05%", "1,05 %"]):
+        return 1.05
+    if any(k in label_low for k in ["1,75%", "1.75%", "1,75 %"]):
+        return 1.75
+    if any(k in label_low for k in ["2,1%", "2.1%", "2,1 %"]):
         return 2.1
-    if "5,5%" in label_low or "5.5%" in label_low or "5,5 %" in label_low:
+    if any(k in label_low for k in ["5,5%", "5.5%", "5,5 %"]):
         return 5.5
+    if any(k in label_low for k in ["8,5%", "8.5%", "8,5 %"]):
+        return 8.5
+    if any(k in label_low for k in ["13%", "13 %"]):
+        return 13.0
     if "10%" in label_low or "10 %" in label_low:
         return 10.0
     return 20.0
@@ -452,9 +462,14 @@ def compute_detailed_tva_cadrage(
 
     rate_labels = {
         20.0: "Taux normal (20,0 %)",
+        13.0: "Taux Corse pétrole (13,0 %)",
         10.0: "Taux intermédiaire (10,0 %)",
+        8.5: "Taux normal DOM (8,5 %)",
         5.5: "Taux réduit (5,5 %)",
-        2.1: "Taux super-réduit (2,1 %)",
+        2.1: "Taux super-réduit / DOM (2,1 %)",
+        1.75: "Taux particulier DOM (1,75 %)",
+        1.05: "Taux super-réduit DOM (1,05 %)",
+        0.9: "Taux super-réduit Corse (0,9 %)",
         0.0: "Exonéré / Export / Intracom (0 %)",
     }
 
@@ -470,7 +485,7 @@ def compute_detailed_tva_cadrage(
         acc_list = sorted(b["accounts"].values(), key=lambda x: x["account_num"])
         by_rate_out.append({
             "rate": rate,
-            "label": rate_labels.get(rate, f"Taux {rate:.1f} %"),
+            "label": rate_labels.get(rate, f"Taux {rate:g} %"),
             "base_ht": base_ht,
             "tva_theorique": tva_theo,
             "accounts_count": len(acc_list),

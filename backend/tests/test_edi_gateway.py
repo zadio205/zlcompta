@@ -585,7 +585,7 @@ def test_ocr_supplier_memory_and_batch_booking():
         docs = r_up.json()["documents"]
         assert len(docs) == 2
         d1, d2 = docs[0], docs[1]
-        assert d1["status"] == "A_TRAITER" and d2["status"] == "A_TRAITER"
+        assert d1["status"] == "A_VALIDER" and d2["status"] == "A_VALIDER"
 
         # 2. Comptabiliser la sélection en un clic avec personnalisation compte 615500 + journal OD + mémorisation SIREN
         r_batch = client.post(
@@ -880,7 +880,7 @@ def test_mzc_saisie_extourne_batch_validate_and_ged_workflow():
         assert r_att.status_code == 200 and r_att.json()["status"] == "RATTACHEE" and r_att.json()["linked_entry_id"] == eid
 
         r_det = client.post(f"/api/companies/{c1['id']}/v3/ged/{doc['id']}/detach")
-        assert r_det.status_code == 200 and r_det.json()["status"] == "A_TRAITER" and r_det.json()["linked_entry_id"] is None
+        assert r_det.status_code == 200 and r_det.json()["status"] == "A_VALIDER" and r_det.json()["linked_entry_id"] is None
 
         r_del = client.delete(f"/api/companies/{c1['id']}/v3/ged/{doc['id']}")
         assert r_del.status_code == 200 and r_del.json()["deleted"] is True

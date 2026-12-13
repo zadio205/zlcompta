@@ -12,6 +12,8 @@ import {
 } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
 import { Account, Company, FiscalYear, Journal, JournalEntry } from '../../types'
+import { FRENCH_TVA_RATES } from '../../utils/tvaRates'
+import { GedFilePreview } from '../GedFilePreview'
 
 interface ThirdPartyLite {
   id?: number
@@ -845,11 +847,11 @@ export const SaisiePieceModal: React.FC<Props> = ({
                 onChange={(e) => setTaux(parseFloat(e.target.value))}
                 className="num font-bold px-2 py-1 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900"
               >
-                <option value={20}>20 %</option>
-                <option value={10}>10 %</option>
-                <option value={5.5}>5,5 %</option>
-                <option value={2.1}>2,1 %</option>
-                <option value={0}>Aucune</option>
+                {FRENCH_TVA_RATES.map((r) => (
+                  <option key={r.value} value={r.value}>
+                    {r.value === 0 ? '0 % (Aucune)' : r.label}
+                  </option>
+                ))}
               </select>
             </label>
           )}
@@ -1299,10 +1301,11 @@ export const SaisiePieceModal: React.FC<Props> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <iframe
-              src={api.getGedFileUrl(company.id, previewDoc.id)}
-              title={previewDoc.filename}
-              className="w-full h-[70vh] bg-[#fafbf8]"
+            <GedFilePreview
+              url={api.getGedFileUrl(company.id, previewDoc.id)}
+              filename={previewDoc.filename}
+              mimeType={previewDoc.mime_type}
+              className="w-full h-[70vh]"
             />
           </div>
         </div>

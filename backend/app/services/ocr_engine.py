@@ -402,6 +402,31 @@ def _infer_supplier_name(text: str, filename: str) -> str:
     return re.sub(r"[_\-]+", " ", stem).strip()[:120] or "Fournisseur OCR"
 
 
+_FALSE_INVOICE_WORDS = {"FACTURE", "INVOICE", "CLIENT", "DATE", "TOTAL", "DUPLICATA", "ORIGINAL", "AVOIR", "DEVIS"}
+
+
+def extract_invoice_number_from_text(text: str, filename: str = "") -> str:
+    """Extrait un numéro de facture réel (contenant au moins un chiffre) depuis le texte OCR ou le nom de fichier."""
+    for pat in (
+        r"(?:N°\s*(?:DE\s+)?(?:FACTURE|INVOICE|AVOIR|PI[ÈE]CE)|(?:FACTURE|INVOICE|AVOIR|PI[ÈE]CE)[ \t]+(?:N°|NO|NUM[ÉE]RO|#))[ \t]*[:#\-]?[ \t]*([A-Z0-9][A-Z0-9\-/_]{1,28})",
+        r"(?:FACTURE|INVOICE|AVOIR|PI[ÈE]CE)[ \t]*[:#][ \t]*([A-Z0-9][A-Z0-9\-/_]{1,28})",
+        r"\b((?:FA|FC|FX|INV|FAC|AV)[-_/]?\d{2,4}[-_/]?[A-Z0-9]{2,10})\b",
+    ):
+        for m in re.finditer(pat, text or "", re.IGNORECASE):
+            cand = m.group(1).strip(" .,:;")
+            if cand.upper() not in _FALSE_INVOICE_WORDS and any(ch.isdigit() for ch in cand):
+                return cand
+    if filename:
+        fn_m = re.search(
+            r"\b((?:FA|FC|FX|INV|FAC|AV)[-_/]?\d{2,4}(?:[-_/][A-Z0-9]{2,10})?|20\d{2}[-_/]\d{2,6})\b",
+            filename,
+            re.IGNORECASE,
+        )
+        if fn_m:
+            return fn_m.group(1).strip(" .,:;")
+    return ""
+
+
 def parse_french_invoice_fields(text: str, filename: str, engine: str, confidence: float) -> dict:
     """Parseur expert de factures françaises à partir du texte OCR brut."""
     # SIREN / SIRET / TVA Intracom
@@ -419,20 +444,18 @@ def parse_french_invoice_fields(text: str, filename: str, engine: str, confidenc
     if len(siren_clean) != 9:
         siren_clean = "552100554"
 
-    # Numéro de facture
-    inv_m = re.search(
-        r"(?:FACTURE|INVOICE|PI[ÈE]CE|N°\s*FACTURE)\s*(?:N°|NO|#|:|-|\s)*([A-Z0-9][A-Z0-9\-/]{2,22})",
-        text,
-        re.IGNORECASE,
-    )
-    if not inv_m:
-        inv_m = re.search(r"\b((?:FA|FC|FX|INV|FAC|AV)[-_/]?\d{2,4}[-_/]?[A-Z0-9]{2,10})\b", text, re.IGNORECASE)
+    # Numéro de facture (recherche sur la même ligne uniquement, avec chiffre obligatoire)
+    invoice_number = extract_invoice_number_from_text(text, filename)
 
     # Montants étiquetés (HT / TVA / TTC)
     amt_pat = r"(\d{1,3}(?:[\s\u00a0\u202f]\d{3})*[.,]\d{2})\s*(?:€|EUR)?"
     ttc_m = re.search(r"(?:NET\s*[ÀA]\s*PAYER|TOTAL\s*TTC|MONTANT\s*TTC|TTC)\s*[:=]?\s*" + amt_pat, text, re.IGNORECASE)
     ht_m = re.search(r"(?:TOTAL\s*HT|MONTANT\s*HT|SOUS[- ]TOTAL\s*HT|BASE\s*HT)\s*[:=]?\s*" + amt_pat, text, re.IGNORECASE)
-    tva_m = re.search(r"(?:TOTAL\s*TVA|MONTANT\s*TVA|TVA\s*(?:20|10|5[.,]5|2[.,]1)?\s*%?)\s*[:=]?\s*" + amt_pat, text, re.IGNORECASE)
+    tva_m = re.search(
+        r"(?:TOTAL\s*TVA|MONTANT\s*TVA|TVA\s*(?:20|13|10|8[.,]5|5[.,]5|2[.,]1|1[.,]75|1[.,]05|0[.,]9)?\s*%?)\s*[:=]?\s*" + amt_pat,
+        text,
+        re.IGNORECASE,
+    )
 
     all_amounts = sorted(
         set(a for m in re.findall(amt_pat, text) if (a := _parse_amount_fr(m)) is not None and a > 0)
@@ -451,9 +474,9 @@ def parse_french_invoice_fields(text: str, filename: str, engine: str, confidenc
         if tva is not None and ttc >= tva:
             ht = round(ttc - tva, 2)
         else:
-            # Cherche un montant HT cohérent à 20 %, 10 % ou 5,5 % dans les montants extraits
+            # Cherche un montant HT cohérent avec les taux légaux français (Métropole, DOM, Corse)
             found_ht = None
-            for rate in (0.20, 0.10, 0.055, 0.021):
+            for rate in (0.20, 0.13, 0.10, 0.085, 0.055, 0.021, 0.0175, 0.0105, 0.009):
                 for cand in all_amounts:
                     if abs(cand * (1.0 + rate) - ttc) <= 0.15:
                         found_ht = cand
@@ -465,18 +488,20 @@ def parse_french_invoice_fields(text: str, filename: str, engine: str, confidenc
     if tva is None:
         tva = round(max(0.0, ttc - ht), 2)
 
-    tva_rate = round((tva / ht) * 100.0, 1) if ht > 0 else 20.0
-    if tva_rate not in (0.0, 2.1, 5.5, 10.0, 20.0):
-        # Snap au taux légal français le plus proche si écart d'arrondi < 0.4 pt
-        for legal in (20.0, 10.0, 5.5, 2.1, 0.0):
-            if abs(tva_rate - legal) <= 0.4:
+    tva_rate = round((tva / ht) * 100.0, 2) if ht > 0 else 20.0
+    legal_rates = (20.0, 13.0, 10.0, 8.5, 5.5, 2.1, 1.75, 1.05, 0.9, 0.0)
+    if tva_rate not in legal_rates:
+        # Snap au taux légal français le plus proche avec tolérance serrée sur les petits taux DOM/Corse
+        for legal in legal_rates:
+            tol = 0.12 if legal <= 2.5 else 0.35
+            if abs(tva_rate - legal) <= tol:
                 tva_rate = legal
                 break
 
     return {
         "ocr_engine": engine,
         "ocr_confidence": round(float(confidence), 3),
-        "invoice_number": inv_m.group(1).strip() if inv_m else f"OCR-{date.today().strftime('%Y%m%d')}",
+        "invoice_number": invoice_number or f"OCR-{date.today().strftime('%Y%m%d')}",
         "siren": siren_clean,
         "tva_intracom": re.sub(r"\s+", "", tva_intra_m.group(1).upper()) if tva_intra_m else "",
         "supplier_name": _infer_supplier_name(text, filename),

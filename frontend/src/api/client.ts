@@ -555,6 +555,17 @@ export const api = {
   autoMatchGed: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/v3/ged/auto-match?fiscal_year_id=${fyId}`, { method: 'POST' }),
   getGedFileUrl: (companyId: number, docId: number) => `${API_BASE}/companies/${companyId}/v3/ged/${docId}/file`,
+  getGedPreviewInfo: (companyId: number, docId: number) =>
+    request<{ kind: string; page_count: number; pages: string[]; filename: string; mime_type: string }>(
+      `/companies/${companyId}/v3/ged/${docId}/preview-info`
+    ),
+  getGedPreviewPageUrl: (companyId: number, docId: number, pageNum: number) =>
+    `${API_BASE}/companies/${companyId}/v3/ged/${docId}/preview-page/${pageNum}`,
+  resolveGedDuplicate: (companyId: number, docId: number, decision: 'KEEP' | 'DELETE', detachIfLinked = false) =>
+    request<any>(`/companies/${companyId}/v3/ged/${docId}/duplicate-decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, detach_if_linked: detachIfLinked }),
+    }),
 
   getLoans: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/v3/loans?fiscal_year_id=${fyId}`),

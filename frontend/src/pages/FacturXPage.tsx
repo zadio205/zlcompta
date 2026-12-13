@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { FileCode2, Upload, Plus, CheckCircle2, Download } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { Company, FacturXInvoice, FiscalYear } from '../types'
+import { FRENCH_TVA_RATES, parseTvaRate } from '../utils/tvaRates'
 
 interface Props {
   company: Company
@@ -17,7 +18,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
   const [party, setParty] = useState('')
   const [siren, setSiren] = useState('552100554')
   const [ht, setHt] = useState('')
-  const tvaRate = '20'
+  const [tvaRate, setTvaRate] = useState('20')
   const [opCat, setOpCat] = useState('SERVICES')
   const [eRep, setERep] = useState(false)
   const [xmlInput, setXmlInput] = useState('')
@@ -49,7 +50,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
       operation_category: opCat,
       tva_on_debits: false,
       amount_ht: parseFloat(ht) || 0,
-      tva_rate: parseFloat(tvaRate) || 20,
+      tva_rate: parseTvaRate(tvaRate, 20),
       profile: 'EN16931',
       e_reporting_required: eRep,
       auto_book: true,
@@ -169,7 +170,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
               />
             </div>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
             <div>
               <label className="block text-[11px] font-semibold text-[#5c7361] mb-1">Catégorie (mention 2026)</label>
               <select
@@ -193,6 +194,20 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
                 placeholder="4500.00"
                 className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
               />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1">Taux TVA</label>
+              <select
+                value={tvaRate}
+                onChange={(e) => setTvaRate(e.target.value)}
+                className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              >
+                {FRENCH_TVA_RATES.map((r) => (
+                  <option key={r.value} value={String(r.value)}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
             </div>
             <label className="flex items-center gap-2 text-xs pb-2 cursor-pointer">
               <input type="checkbox" checked={eRep} onChange={(e) => setERep(e.target.checked)} />

@@ -540,7 +540,10 @@ class EdificasBuilderService:
         base_21 = round(float(by_rate.get(2.1, {}).get("base_ht", 0.0)), 2)
         tva_21 = round(base_21 * 0.021, 2)
         base_00 = round(float(by_rate.get(0.0, {}).get("base_ht", 0.0)), 2)
-        ca_imposable = round(base_20 + base_10 + base_55 + base_21, 2)
+        ca_imposable = round(
+            sum(float(r.get("base_ht", 0.0)) for r in cadrage.get("by_rate", []) if float(r.get("rate", 0.0)) > 0),
+            2,
+        )
 
         tva_brute = round(float(cadrage.get("tva_collectee_total", 0.0)), 2)
         tva_immo = round(float(cadrage.get("tva_deductible_immo_44562", 0.0)), 2)

@@ -5,7 +5,6 @@ import {
   Search,
   Link2,
   FileText,
-  Download,
   Archive,
   Trash2,
   Plus,
@@ -14,6 +13,7 @@ import {
   BookmarkCheck,
   X,
   AlertCircle,
+  AlertTriangle,
   Layers,
   CheckSquare,
   Square,
@@ -21,6 +21,7 @@ import {
 import { api, fmtEur } from '../api/client'
 import { SaisieGuideeModal } from '../components/saisie/SaisieGuideeModal'
 import { Account, Company, FiscalYear, JournalEntry, SupplierOcrRule } from '../types'
+import { FRENCH_TVA_RATES, formatTvaRate, parseTvaRate } from '../utils/tvaRates'
 
 interface Props {
   company: Company
@@ -46,21 +47,27 @@ function normalizeCat(raw: string): string {
   return CATS[u] ? u : 'AUTRE'
 }
 
-function normalizeStatus(d: any): 'A_TRAITER' | 'RATTACHEE' | 'ARCHIVEE' {
+type GedStatus = 'A_VALIDER' | 'A_TRAITER' | 'RATTACHEE' | 'ARCHIVEE'
+
+function normalizeStatus(d: any): GedStatus {
   const s = String(d.status || '').toUpperCase()
   if (s === 'ARCHIVEE') return 'ARCHIVEE'
   if (d.linked_entry_id || s === 'RATTACHEE' || s === 'COMPTABILISE') return 'RATTACHEE'
+  const o = d.ocr_data || {}
+  const hasAmounts = Number(o.amount_ttc || 0) > 0 || Number(o.amount_ht || 0) > 0
+  const hasRef = Boolean(o.supplier_name || o.siren || o.invoice_number || o.suggested_account)
+  if (s === 'A_VALIDER' || (hasAmounts && hasRef)) return 'A_VALIDER'
   return 'A_TRAITER'
 }
 
-const STATUS_META: Record<'A_TRAITER' | 'RATTACHEE' | 'ARCHIVEE', { label: string; cls: string }> = {
+const isPendingStatus = (st: GedStatus) => st === 'A_VALIDER' || st === 'A_TRAITER'
+
+const STATUS_META: Record<GedStatus, { label: string; cls: string }> = {
+  A_VALIDER: { label: 'À valider', cls: 'bg-sky-100 text-sky-900 border-sky-300' },
   A_TRAITER: { label: 'À traiter', cls: 'bg-amber-100 text-amber-900 border-amber-300' },
   RATTACHEE: { label: 'Rattachée', cls: 'bg-pistache-100 text-pistache-900 border-pistache-300' },
   ARCHIVEE: { label: 'Archivée', cls: 'bg-slate-100 text-slate-600 border-slate-300' },
 }
-
-const fmtSize = (n: number) =>
-  n > 1048576 ? `${(n / 1048576).toFixed(1).replace('.', ',')} Mo` : `${Math.max(1, Math.round(n / 1024))} Ko`
 
 const norm = (s: string) =>
   String(s || '')
@@ -79,15 +86,14 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
 
   // Sidebar tree filters (mzc-expert style)
   const [catFilter, setCatFilter] = useState('')
-  const [statusFilter, setStatusFilter] = useState<'' | 'A_TRAITER' | 'RATTACHEE' | 'ARCHIVEE'>('A_TRAITER')
+  const [statusFilter, setStatusFilter] = useState<'' | GedStatus | 'DOUBLONS'>('A_VALIDER')
   const [search, setSearch] = useState('')
   const [checkedIds, setCheckedIds] = useState<number[]>([])
   const [dragOver, setDragOver] = useState(false)
 
   // Modals
-  const [selectedDoc, setSelectedDoc] = useState<any | null>(null)
   const [guideeDoc, setGuideeDoc] = useState<any | null>(null)
-  const [entrySearch, setEntrySearch] = useState('')
+  const [duplicateQueue, setDuplicateQueue] = useState<any[]>([])
   const [deleteConfirm, setDeleteConfirm] = useState<any | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
@@ -116,17 +122,14 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
     setThirdParties(crm.third_parties || [])
     setRules(r)
     if (ocr) setOcrStatus(ocr)
-    if (selectedDoc) {
-      const updated = d.find((x: any) => x.id === selectedDoc.id)
-      setSelectedDoc(updated || null)
-    }
   }
 
   useEffect(() => {
     setCheckedIds([])
-    setSelectedDoc(null)
     void loadAll()
   }, [company.id, fy.id])
+
+  const duplicateDocs = useMemo(() => docs.filter((d) => Boolean(d.is_duplicate)), [docs])
 
   const filteredDocs = useMemo(() => {
     const nq = norm(search)
@@ -134,7 +137,11 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
       const c = normalizeCat(d.category)
       const st = normalizeStatus(d)
       if (catFilter && c !== catFilter) return false
-      if (statusFilter && st !== statusFilter) return false
+      if (statusFilter === 'DOUBLONS') {
+        if (!d.is_duplicate) return false
+      } else if (statusFilter && st !== statusFilter) {
+        return false
+      }
       if (nq) {
         const hay = norm(`${d.filename} ${d.ocr_data?.supplier_name || ''} ${d.ocr_data?.siren || ''}`)
         if (!hay.includes(nq)) return false
@@ -144,7 +151,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
   }, [docs, catFilter, statusFilter, search])
 
   const pendingDocs = useMemo(
-    () => docs.filter((d) => normalizeStatus(d) === 'A_TRAITER'),
+    () => docs.filter((d) => isPendingStatus(normalizeStatus(d))),
     [docs]
   )
   const matchableCount = useMemo(
@@ -159,19 +166,74 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
     setErrMsg('')
     try {
       const targetCat = catFilter || 'ACHATS'
+      let uploadedDocs: any[] = []
       if (files.length === 1) {
         const uploaded = await api.uploadGed(company.id, fy.id, 'ANNUEL', targetCat, files[0])
-        const ruleHint = uploaded.ocr_data?.rule_matched
-          ? ` (règle SIREN ${uploaded.ocr_data.suggested_account} appliquée)`
-          : ''
-        setMsg(`Pièce « ${uploaded.filename} » déposée & lue par OCR${ruleHint} ✓`)
+        uploadedDocs = [uploaded]
+        if (!uploaded.is_duplicate) {
+          const ruleHint = uploaded.ocr_data?.rule_matched
+            ? ` (règle SIREN ${uploaded.ocr_data.suggested_account} appliquée)`
+            : ''
+          setMsg(`Pièce « ${uploaded.filename} » déposée & lue par OCR${ruleHint} ✓`)
+        }
       } else {
         const res = await api.uploadGedBatch(company.id, fy.id, 'ANNUEL', targetCat, files)
-        setMsg(`${res.uploaded_count} pièce(s) déposée(s) et analysée(s) par OCR ✓`)
+        uploadedDocs = res.documents || []
+        if (!(res.duplicate_count > 0)) {
+          setMsg(`${res.uploaded_count} pièce(s) déposée(s) et analysée(s) par OCR ✓`)
+        }
+      }
+      const detectedDups = uploadedDocs.filter((d) => Boolean(d?.is_duplicate))
+      if (detectedDups.length > 0) {
+        setDuplicateQueue(detectedDups)
+        setMsg(`${detectedDups.length} doublon(s) détecté(s) — choisissez de garder ou supprimer.`)
       }
       await loadAll()
     } catch (err: any) {
       setErrMsg(err.message || 'Erreur lors du dépôt en GED.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleResolveDuplicate = async (item: any, decision: 'KEEP' | 'DELETE') => {
+    if (!item) return
+    setBusy(true)
+    setErrMsg('')
+    try {
+      await api.resolveGedDuplicate(company.id, item.id, decision, Boolean(item.linked_entry_id))
+      setDuplicateQueue((prev) => prev.filter((x) => x.id !== item.id))
+      setMsg(
+        decision === 'DELETE'
+          ? `Doublon « ${item.filename} » supprimé ✓`
+          : `Pièce « ${item.filename} » conservée malgré la ressemblance ✓`
+      )
+      await loadAll()
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erreur lors de la décision sur le doublon.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleResolveAllDuplicates = async (decision: 'KEEP' | 'DELETE') => {
+    if (!duplicateQueue.length) return
+    setBusy(true)
+    setErrMsg('')
+    try {
+      const items = [...duplicateQueue]
+      for (const item of items) {
+        await api.resolveGedDuplicate(company.id, item.id, decision, Boolean(item.linked_entry_id))
+      }
+      setDuplicateQueue([])
+      setMsg(
+        decision === 'DELETE'
+          ? `${items.length} doublon(s) supprimé(s) ✓`
+          : `${items.length} pièce(s) conservée(s) ✓`
+      )
+      await loadAll()
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erreur lors du traitement des doublons.')
     } finally {
       setBusy(false)
     }
@@ -199,7 +261,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
   const handleBookBatch = async () => {
     const eligible = checkedIds.filter((id) => {
       const d = docs.find((x) => x.id === id)
-      return d && normalizeStatus(d) === 'A_TRAITER'
+      return d && isPendingStatus(normalizeStatus(d))
     })
     if (!eligible.length) return
     setBusy(true)
@@ -235,30 +297,6 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
     }
   }
 
-  // Candidate entries for attaching to selectedDoc inside PieceModal
-  const candidateEntries = useMemo(() => {
-    if (!selectedDoc) return []
-    const ttc = Number(selectedDoc.ocr_data?.amount_ttc || 0)
-    const nq = norm(entrySearch)
-    return entries
-      .map((e) => {
-        const tot = Math.round(e.lines.reduce((s, l) => s + (l.debit || 0), 0) * 100) / 100
-        const exactMatch = ttc > 0 && Math.abs(tot - ttc) <= 0.05
-        return { entry: e, tot, exactMatch }
-      })
-      .filter(({ entry }) => {
-        if (!nq) return true
-        return norm(`${entry.ecriture_num} ${entry.piece_ref} ${entry.label}`).includes(nq)
-      })
-      .sort((a, b) => Number(b.exactMatch) - Number(a.exactMatch))
-      .slice(0, 12)
-  }, [selectedDoc, entries, entrySearch])
-
-  const probableMatch = useMemo(
-    () => candidateEntries.find((c) => c.exactMatch && selectedDoc?.linked_entry_id !== c.entry.id) || null,
-    [candidateEntries, selectedDoc]
-  )
-
   const handleSaveRule = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrMsg('')
@@ -268,7 +306,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
         supplier_name: ruleName,
         default_account_num: ruleAcc,
         default_journal_code: ruleJournal,
-        default_tva_rate: parseFloat(ruleTva) || 20,
+        default_tva_rate: parseTvaRate(ruleTva, 20),
       })
       setMsg(`Règle SIREN ${saved.siren} enregistrée (${saved.default_account_num} / ${saved.default_journal_code}) ✓`)
       setRuleSiren('')
@@ -290,20 +328,11 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
           <p className="text-xs text-[#5c7361] dark:text-slate-400 mt-0.5">
             Classement par catégories, lecture OCR & mémoire SIREN, rapprochement automatique et création d’écriture côte-à-côte
           </p>
-          {ocrStatus && (
+          {ocrStatus?.use_ai_for_ocr && (
             <div className="flex flex-wrap items-center gap-1.5 mt-2">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-pistache-100 text-pistache-900 dark:bg-pistache-500/20 dark:text-pistache-200 border border-pistache-300/80 dark:border-pistache-500/30">
-                <Sparkles className="w-3 h-3" />
-                OCR Gratuit : {ocrStatus.recommended_label || ocrStatus.active_scan_engine}
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-700">
+                + Affinage IA ({ocrStatus.ai_model || ocrStatus.ai_provider || 'actif'})
               </span>
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#f3f7ee] dark:bg-forest-800 text-[#4f6755] dark:text-slate-300 border border-[#dce6d2] dark:border-forest-700">
-                Factur-X XML + PDF Natif + Scans PNG/JPG/PDF
-              </span>
-              {ocrStatus.use_ai_for_ocr && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-700">
-                  + Affinage IA ({ocrStatus.ai_model || ocrStatus.ai_provider || 'actif'})
-                </span>
-              )}
             </div>
           )}
         </div>
@@ -411,7 +440,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                 <span>Tous</span>
                 <span className="num text-[11px]">{docs.length}</span>
               </button>
-              {(['A_TRAITER', 'RATTACHEE', 'ARCHIVEE'] as const).map((st) => {
+              {(['A_VALIDER', 'A_TRAITER', 'RATTACHEE', 'ARCHIVEE'] as const).map((st) => {
                 const count = docs.filter((d) => normalizeStatus(d) === st).length
                 return (
                   <button
@@ -429,6 +458,23 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                   </button>
                 )
               })}
+              {duplicateDocs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('DOUBLONS')}
+                  className={`w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between font-semibold cursor-pointer ${
+                    statusFilter === 'DOUBLONS'
+                      ? 'bg-amber-200 text-amber-950 border border-amber-400'
+                      : 'bg-amber-50/80 hover:bg-amber-100 text-amber-900 border border-amber-200'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                    Doublons
+                  </span>
+                  <span className="num text-[11px] font-bold">{duplicateDocs.length}</span>
+                </button>
+              )}
             </div>
           </aside>
 
@@ -473,6 +519,30 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                 }}
               />
             </div>
+
+            {/* Duplicate Alert Banner */}
+            {duplicateDocs.length > 0 && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold text-amber-950 dark:text-amber-200">
+                      {duplicateDocs.length} doublon{duplicateDocs.length > 1 ? 's' : ''} détecté{duplicateDocs.length > 1 ? 's' : ''} dans la GED
+                    </div>
+                    <div className="text-[11px] text-amber-900/90 dark:text-amber-300">
+                      Des pièces identiques ou ayant le même fournisseur / n° de facture sont présentes. Choisissez de les garder ou de les supprimer.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDuplicateQueue(duplicateDocs)}
+                  className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer shrink-0"
+                >
+                  Examiner et décider ({duplicateDocs.length})
+                </button>
+              </div>
+            )}
 
             {/* Action & Search Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -526,12 +596,13 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                       <th className="px-3 py-2.5 text-left">Catégorie</th>
                       <th className="px-3 py-2.5 text-left">Statut</th>
                       <th className="px-3 py-2.5 text-left">Déposée le</th>
+                      <th className="px-3 py-2.5 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
                     {filteredDocs.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="px-4 py-10 text-center text-[#5c7361]">
+                        <td colSpan={8} className="px-4 py-10 text-center text-[#5c7361]">
                           {docs.length > 0
                             ? 'Aucune pièce ne correspond aux filtres sélectionnés.'
                             : 'Déposez les premières pièces justificatives du dossier dans la zone ci-dessus.'}
@@ -543,27 +614,25 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                         const cat = normalizeCat(d.category)
                         const o = d.ocr_data || {}
                         const checked = checkedIds.includes(d.id)
+                        const pending = isPendingStatus(st)
                         return (
                           <tr
                             key={d.id}
-                            onClick={() => {
-                              setEntrySearch('')
-                              setSelectedDoc(d)
-                            }}
+                            onClick={() => setGuideeDoc(d)}
                             className="cursor-pointer hover:bg-[#f7faf3] dark:hover:bg-forest-800/50 transition-colors"
                           >
                             <td
                               className="px-3 py-2.5 text-center"
                               onClick={(e) => {
                                 e.stopPropagation()
-                                if (st === 'A_TRAITER') {
+                                if (pending) {
                                   setCheckedIds((prev) =>
                                     prev.includes(d.id) ? prev.filter((x) => x !== d.id) : [...prev, d.id]
                                   )
                                 }
                               }}
                             >
-                              {st === 'A_TRAITER' ? (
+                              {pending ? (
                                 checked ? (
                                   <CheckSquare className="w-4 h-4 text-pistache-600 mx-auto" />
                                 ) : (
@@ -577,6 +646,14 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                               <div className="flex items-center gap-2">
                                 <FileText className="w-4 h-4 text-pistache-600 shrink-0" />
                                 <span className="truncate max-w-[240px]">{d.filename}</span>
+                                {d.is_duplicate && (
+                                  <span
+                                    title={(d.duplicate_reasons || []).join(' • ')}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300 text-[9px] font-bold shrink-0"
+                                  >
+                                    Doublon
+                                  </span>
+                                )}
                                 {o.rule_matched && (
                                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-pistache-100 text-pistache-900 text-[9px] font-bold shrink-0">
                                     <Sparkles className="w-2.5 h-2.5" /> SIREN ✓
@@ -598,6 +675,54 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                             </td>
                             <td className="px-3 py-2.5 num text-[#5c7361] whitespace-nowrap">
                               {String(d.uploaded_at || '').slice(0, 10)}
+                            </td>
+                            <td
+                              className="px-3 py-2.5 text-right whitespace-nowrap"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="inline-flex items-center gap-1">
+                                {d.linked_entry_id ? (
+                                  <button
+                                    type="button"
+                                    title="Détacher de l’écriture"
+                                    onClick={async () => {
+                                      await api.detachGedDoc(company.id, d.id)
+                                      setMsg(`Pièce « ${d.filename} » détachée ✓`)
+                                      await loadAll()
+                                    }}
+                                    className="px-2 py-1 rounded-lg border border-[#dce6d2] bg-white hover:bg-[#f5f8f1] text-[10px] font-semibold text-[#445949] cursor-pointer"
+                                  >
+                                    Détacher
+                                  </button>
+                                ) : (
+                                  <>
+                                    {st !== 'ARCHIVEE' && (
+                                      <button
+                                        type="button"
+                                        title="Archiver"
+                                        aria-label={`Archiver ${d.filename}`}
+                                        onClick={async () => {
+                                          await api.updateGedDoc(company.id, d.id, { status: 'ARCHIVEE' })
+                                          setMsg(`Pièce « ${d.filename} » archivée ✓`)
+                                          await loadAll()
+                                        }}
+                                        className="p-1 rounded-lg text-[#5c7361] hover:bg-[#eef3e8] cursor-pointer"
+                                      >
+                                        <Archive className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      title="Supprimer"
+                                      aria-label={`Supprimer ${d.filename}`}
+                                      onClick={() => setDeleteConfirm(d)}
+                                      className="p-1 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         )
@@ -646,7 +771,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                       <td className="px-4 py-2.5 font-semibold">{r.supplier_name}</td>
                       <td className="px-4 py-2.5 font-bold">{r.default_journal_code}</td>
                       <td className="px-4 py-2.5 num font-bold">{r.default_account_num}</td>
-                      <td className="px-4 py-2.5 text-right num">{r.default_tva_rate.toFixed(1)} %</td>
+                      <td className="px-4 py-2.5 text-right num">{formatTvaRate(r.default_tva_rate)}</td>
                       <td className="px-4 py-2.5 text-right">
                         <button
                           type="button"
@@ -704,14 +829,18 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                 placeholder="Compte"
                 className="num font-bold px-2.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
               />
-              <input
-                type="number"
-                step="0.1"
+              <select
+                aria-label="Taux TVA par défaut"
                 value={ruleTva}
                 onChange={(e) => setRuleTva(e.target.value)}
-                placeholder="TVA %"
                 className="num px-2.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
-              />
+              >
+                {FRENCH_TVA_RATES.map((r) => (
+                  <option key={r.value} value={String(r.value)}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
             </div>
             <button
               type="submit"
@@ -723,257 +852,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
         </div>
       )}
 
-      {/* PIECE DETAIL MODAL (mzc-expert 2-column split: Viewer Left + Metadata / OCR / Attach / Create Entry Right) */}
-      {selectedDoc && (() => {
-        const st = normalizeStatus(selectedDoc)
-        const cat = normalizeCat(selectedDoc.category)
-        const o = selectedDoc.ocr_data || {}
-        return (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
-            onClick={() => setSelectedDoc(null)}
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-5xl max-h-[90vh] bg-white dark:bg-forest-900 rounded-2xl border border-[#dce6d2] dark:border-forest-700 shadow-2xl flex flex-col overflow-hidden text-xs"
-            >
-              <div className="px-5 py-3.5 bg-[#fafcf8] dark:bg-forest-950 border-b border-[#e6ece0] dark:border-forest-800 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <FileText className="w-4 h-4 text-pistache-600 shrink-0" />
-                  <h2 className="text-sm font-bold text-[#14291a] dark:text-white truncate">
-                    {selectedDoc.filename}
-                  </h2>
-                  <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${STATUS_META[st].cls}`}>
-                    {STATUS_META[st].label}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedDoc(null)}
-                  className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-                {/* Left: Preview */}
-                <div className="lg:col-span-6 p-4 bg-[#f7faf3] dark:bg-forest-950/60 border-r border-[#e6ece0] dark:border-forest-800">
-                  <iframe
-                    src={api.getGedFileUrl(company.id, selectedDoc.id)}
-                    title={selectedDoc.filename}
-                    className="w-full h-[64vh] rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white"
-                  />
-                </div>
-
-                {/* Right: Metadata, OCR, Attach & Create Entry */}
-                <div className="lg:col-span-6 p-5 overflow-y-auto space-y-4">
-                  <div className="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-[#fafcf8] dark:bg-forest-800/50 border border-[#eef3e8] dark:border-forest-700">
-                    <div>
-                      <div className="text-[10px] text-[#7a8f7e]">Déposée le</div>
-                      <div className="num font-semibold mt-0.5">
-                        {new Date(selectedDoc.uploaded_at).toLocaleString('fr-FR')}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] text-[#7a8f7e]">Taille</div>
-                      <div className="num font-semibold mt-0.5">{fmtSize(selectedDoc.file_size || 0)}</div>
-                    </div>
-                    <div className="col-span-2">
-                      <label className="block text-[10px] text-[#7a8f7e] mb-1">Catégorie GED</label>
-                      <select
-                        value={cat}
-                        onChange={async (e) => {
-                          await api.updateGedDoc(company.id, selectedDoc.id, { category: e.target.value })
-                          await loadAll()
-                        }}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 font-semibold"
-                      >
-                        {Object.entries(CATS).map(([k, l]) => (
-                          <option key={k} value={k}>
-                            {l}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  {/* OCR Extracted Summary Card */}
-                  {(o.amount_ttc || o.supplier_name || o.siren) && (
-                    <div className="p-3.5 rounded-xl bg-pistache-50/70 dark:bg-pistache-500/10 border border-pistache-200 dark:border-pistache-500/30 space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-[#14291a] dark:text-pistache-200">
-                          Données lues (OCR)
-                        </span>
-                        {o.rule_matched && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-pistache-200 text-pistache-950 text-[10px] font-bold">
-                            <Sparkles className="w-3 h-3" /> Règle SIREN mémorisée
-                          </span>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-2 gap-1 text-[11px]">
-                        <span className="text-[#5c7361]">Fournisseur :</span>
-                        <span className="font-semibold">{o.supplier_name || '—'}</span>
-                        <span className="text-[#5c7361]">SIREN :</span>
-                        <span className="num font-semibold">{o.siren || '—'}</span>
-                        <span className="text-[#5c7361]">N° / Date :</span>
-                        <span className="num font-semibold">
-                          {o.invoice_number || '—'} • {o.issue_date || '—'}
-                        </span>
-                        <span className="text-[#5c7361]">HT / TVA / TTC :</span>
-                        <span className="num font-bold">
-                          {fmtEur(o.amount_ht)} / {fmtEur(o.amount_tva)} / {fmtEur(o.amount_ttc)}
-                        </span>
-                        <span className="text-[#5c7361]">Compte suggéré :</span>
-                        <span className="num font-bold text-pistache-800 dark:text-pistache-300">
-                          {o.suggested_journal || 'AC'} · {o.suggested_account || '607000'}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-
-                  {selectedDoc.linked_entry_id ? (
-                    <div className="p-3 rounded-xl bg-pistache-100/80 border border-pistache-300 text-pistache-950 font-semibold flex items-center justify-between gap-2">
-                      <span>Rattachée à l’écriture #{selectedDoc.linked_entry_id}</span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await api.detachGedDoc(company.id, selectedDoc.id)
-                          setMsg('Pièce détachée ✓')
-                          await loadAll()
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-white text-red-700 font-bold cursor-pointer"
-                      >
-                        Détacher
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      <div className="font-bold text-[#14291a] dark:text-white">
-                        Rattacher à une écriture existante
-                      </div>
-
-                      {probableMatch && (
-                        <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-2 text-[11px]">
-                          <span className="truncate">
-                            <strong>Correspondance probable :</strong> {probableMatch.entry.ecriture_date} ·{' '}
-                            {probableMatch.entry.label} · <strong className="num">{fmtEur(probableMatch.tot)}</strong>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await api.attachGedDoc(company.id, selectedDoc.id, probableMatch.entry.id)
-                              setMsg('Pièce rattachée à l’écriture ✓')
-                              await loadAll()
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-[#14291a] text-white font-bold cursor-pointer shrink-0"
-                          >
-                            Rattacher
-                          </button>
-                        </div>
-                      )}
-
-                      <input
-                        value={entrySearch}
-                        onChange={(e) => setEntrySearch(e.target.value)}
-                        placeholder="Rechercher une écriture (n°, pièce, libellé)…"
-                        className="w-full px-3 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
-                      />
-
-                      <div className="max-h-40 overflow-y-auto rounded-xl border border-[#e6ece0] dark:border-forest-800 divide-y divide-[#eef3e8] dark:divide-forest-800">
-                        {candidateEntries.map(({ entry, tot }) => (
-                          <div
-                            key={entry.id}
-                            className="px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[#fafcf8]"
-                          >
-                            <div className="truncate">
-                              <span className="num text-[#7a8f7e] mr-1.5">{entry.ecriture_date}</span>
-                              <span className="font-medium">{entry.label}</span>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="num font-bold">{fmtEur(tot)}</span>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await api.attachGedDoc(company.id, selectedDoc.id, entry.id)
-                                  setMsg(`Pièce rattachée à ${entry.ecriture_num} ✓`)
-                                  await loadAll()
-                                }}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-[#dce6d2] hover:bg-pistache-100 font-semibold cursor-pointer"
-                              >
-                                <Link2 className="w-3 h-3" /> Rattacher
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setGuideeDoc(selectedDoc)
-                          setSelectedDoc(null)
-                        }}
-                        className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-bold cursor-pointer hover:opacity-95"
-                      >
-                        <Plus className="w-4 h-4" />
-                        Créer l’écriture depuis cette pièce (Saisie guidée)
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Footer */}
-              <div className="px-5 py-3 bg-[#fafcf8] dark:bg-forest-950 border-t border-[#e6ece0] dark:border-forest-800 flex items-center justify-between gap-2">
-                <div>
-                  {!selectedDoc.linked_entry_id && (
-                    <button
-                      type="button"
-                      onClick={() => setDeleteConfirm(selectedDoc)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-red-300 bg-red-50 text-red-700 font-bold cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" /> Supprimer
-                    </button>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <a
-                    href={api.getGedFileUrl(company.id, selectedDoc.id)}
-                    download={selectedDoc.filename}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-[#dce6d2] bg-white font-semibold hover:bg-[#f5f8f1]"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Télécharger
-                  </a>
-                  {st !== 'ARCHIVEE' && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.updateGedDoc(company.id, selectedDoc.id, { status: 'ARCHIVEE' })
-                        setMsg('Pièce archivée ✓')
-                        setSelectedDoc(null)
-                        await loadAll()
-                      }}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-[#dce6d2] bg-white font-semibold hover:bg-[#f5f8f1] cursor-pointer"
-                    >
-                      <Archive className="w-3.5 h-3.5" /> Archiver
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSelectedDoc(null)}
-                    className="px-4 py-1.5 rounded-xl bg-[#14291a] text-white font-semibold cursor-pointer"
-                  >
-                    Fermer
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )
-      })()}
-
-      {/* Saisie Guidée launched directly from a GED piece */}
+      {/* Saisie Guidée launched directly on GED piece click */}
       {guideeDoc && (
         <SaisieGuideeModal
           company={company}
@@ -987,6 +866,162 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
           onClose={() => setGuideeDoc(null)}
           onSaved={loadAll}
         />
+      )}
+
+      {/* Clean React Duplicate Decision Modal */}
+      {duplicateQueue.length > 0 && (
+        <div
+          className="fixed inset-0 z-[65] flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+          onClick={() => setDuplicateQueue([])}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[88vh] bg-white dark:bg-forest-900 rounded-2xl border border-amber-300 dark:border-amber-700 shadow-2xl flex flex-col overflow-hidden text-xs"
+          >
+            <div className="px-5 py-4 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-bold text-amber-950 dark:text-amber-100">
+                    Doublon{duplicateQueue.length > 1 ? 's' : ''} détecté{duplicateQueue.length > 1 ? 's' : ''} — Votre décision ({duplicateQueue.length})
+                  </h3>
+                  <p className="text-[11px] text-amber-900/90 dark:text-amber-300">
+                    Comparez chaque pièce détectée avec celle déjà enregistrée et choisissez de la garder ou de la supprimer.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDuplicateQueue([])}
+                className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {duplicateQueue.map((item) => {
+                const orig = item.duplicate_matches?.[0]
+                const itemOcr = item.ocr_data || {}
+                const itemStatus = STATUS_META[normalizeStatus(item)].label
+                const origStatus =
+                  orig && STATUS_META[(orig.status as GedStatus) || 'A_TRAITER']?.label
+                return (
+                  <div
+                    key={item.id}
+                    className="p-4 rounded-2xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafcf8] dark:bg-forest-950/60 space-y-3"
+                  >
+                    <div className="flex flex-wrap gap-1.5">
+                      {(item.duplicate_reasons || []).map((r: string) => (
+                        <span
+                          key={r}
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-950 border border-amber-300 text-[11px] font-semibold"
+                        >
+                          <AlertTriangle className="w-3 h-3 text-amber-600" />
+                          {r}
+                        </span>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="p-3 rounded-xl bg-white dark:bg-forest-900 border border-amber-200 dark:border-amber-800 space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                          Pièce en double
+                        </div>
+                        <div className="font-bold text-[#14291a] dark:text-white truncate">{item.filename}</div>
+                        <div className="text-[11px] text-[#5c7361]">
+                          {itemOcr.supplier_name || '—'} · N° {itemOcr.invoice_number || '—'}
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] pt-1">
+                          <span className="num font-bold text-[#14291a] dark:text-pistache-300">
+                            {itemOcr.amount_ttc ? fmtEur(itemOcr.amount_ttc) : '—'}
+                          </span>
+                          <span className="text-[#5c7361]">
+                            {itemStatus} · {String(item.uploaded_at || '').slice(0, 10)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-white dark:bg-forest-900 border border-pistache-300 dark:border-pistache-700 space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-pistache-700">
+                          Pièce déjà enregistrée
+                        </div>
+                        <div className="font-bold text-[#14291a] dark:text-white truncate">
+                          {orig?.filename || 'Pièce existante'}
+                        </div>
+                        <div className="text-[11px] text-[#5c7361]">
+                          {orig?.supplier_name || '—'} · N° {orig?.invoice_number || '—'}
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] pt-1">
+                          <span className="num font-bold text-[#14291a] dark:text-pistache-300">
+                            {orig?.amount_ttc ? fmtEur(orig.amount_ttc) : '—'}
+                          </span>
+                          <span className="text-[#5c7361]">
+                            {origStatus || orig?.status || '—'}
+                            {orig?.linked_entry_id ? ` · écriture #${orig.linked_entry_id}` : ''} ·{' '}
+                            {String(orig?.uploaded_at || '').slice(0, 10)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleResolveDuplicate(item, 'KEEP')}
+                        className="px-4 py-2 rounded-xl border border-[#cbd8be] bg-white hover:bg-[#f5f8f1] text-[#14291a] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        Garder
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleResolveDuplicate(item, 'DELETE')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        {item.linked_entry_id ? 'Détacher & Supprimer le doublon' : 'Supprimer le doublon'}
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+
+            <div className="px-5 py-3.5 bg-[#fafcf8] dark:bg-forest-950 border-t border-[#e6ece0] dark:border-forest-800 flex flex-wrap items-center justify-between gap-2">
+              {duplicateQueue.length > 1 ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleResolveAllDuplicates('KEEP')}
+                    className="px-3.5 py-2 rounded-xl border border-[#dce6d2] bg-white font-bold text-[#14291a] hover:bg-[#f5f8f1] cursor-pointer disabled:opacity-50"
+                  >
+                    Tout garder ({duplicateQueue.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleResolveAllDuplicates('DELETE')}
+                    className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Supprimer tous les doublons ({duplicateQueue.length})
+                  </button>
+                </div>
+              ) : (
+                <div />
+              )}
+              <button
+                type="button"
+                onClick={() => setDuplicateQueue([])}
+                className="px-4 py-2 rounded-xl border border-[#dce6d2] font-semibold text-[#5c7361] hover:bg-black/5 cursor-pointer"
+              >
+                Décider plus tard
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Clean React Delete Piece Confirmation Modal */}
@@ -1016,7 +1051,6 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                 onClick={async () => {
                   await api.deleteGedDoc(company.id, deleteConfirm.id)
                   setDeleteConfirm(null)
-                  setSelectedDoc(null)
                   setMsg('Pièce supprimée ✓')
                   await loadAll()
                 }}

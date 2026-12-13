@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { Company, FiscalYear } from '../types'
+import { FRENCH_TVA_RATES, parseTvaRate } from '../utils/tvaRates'
 
 interface Props {
   company: Company
@@ -44,7 +45,7 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
   const [docPartyId, setDocPartyId] = useState('')
   const [docDesc, setDocDesc] = useState('Prestation conseil & accompagnement')
   const [docHt, setDocHt] = useState('2500')
-  const docTvaRate = '20'
+  const [docTvaRate, setDocTvaRate] = useState('20')
 
   const load = () => {
     Promise.all([api.getCrm(company.id, fy.id), api.getAuxiliaryBalance(company.id, fy.id)])
@@ -150,7 +151,7 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
         due_date: `${fy.millesime}-12-15`,
         description: docDesc,
         amount_ht: parseFloat(docHt) || 0,
-        tva_rate: parseFloat(docTvaRate) || 20,
+        tva_rate: parseTvaRate(docTvaRate, 20),
       })
       setMsg(`${docType === 'DEVIS' ? 'Devis' : 'Facture'} ${res.doc_number} créé(e) (${fmtEur(res.amount_ttc)} TTC) ✓`)
       load()
@@ -330,7 +331,7 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
 
       {tab === 'DOCS' && (
         <div className="space-y-4">
-          <form onSubmit={handleCreateDoc} className="rounded-2xl bg-white dark:bg-forest-900 border border-[#e6ece0] p-4 grid grid-cols-1 md:grid-cols-6 gap-2.5 text-xs items-end">
+          <form onSubmit={handleCreateDoc} className="rounded-2xl bg-white dark:bg-forest-900 border border-[#e6ece0] p-4 grid grid-cols-1 md:grid-cols-7 gap-2.5 text-xs items-end">
             <div>
               <label className="block font-semibold text-[#5c7361] mb-1">Type</label>
               <select value={docType} onChange={(e) => setDocType(e.target.value as any)} className="w-full px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] bg-[#fafbf8]">
@@ -351,6 +352,16 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
             <div>
               <label className="block font-semibold text-[#5c7361] mb-1">Montant HT (€)</label>
               <input type="number" value={docHt} onChange={(e) => setDocHt(e.target.value)} className="w-full px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] bg-[#fafbf8] font-mono" />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#5c7361] mb-1">TVA</label>
+              <select value={docTvaRate} onChange={(e) => setDocTvaRate(e.target.value)} className="w-full num px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] bg-[#fafbf8]">
+                {FRENCH_TVA_RATES.map((r) => (
+                  <option key={r.value} value={String(r.value)}>
+                    {r.shortLabel}
+                  </option>
+                ))}
+              </select>
             </div>
             <button type="submit" className="py-2 px-3 rounded-xl bg-[#14291a] text-white font-semibold cursor-pointer">
               + Émettre

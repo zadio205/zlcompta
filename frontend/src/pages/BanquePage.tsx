@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { Company, FiscalYear } from '../types'
+import { FRENCH_TVA_RATES, formatTvaRate, parseTvaRate } from '../utils/tvaRates'
 
 interface Props {
   company: Company
@@ -126,7 +127,7 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
       await api.createBankRule(company.id, {
         keyword: ruleKw.trim(),
         target_account: ruleAcc.trim(),
-        tva_rate: parseFloat(ruleTva) || 0,
+        tva_rate: parseTvaRate(ruleTva, 0),
         label_override: ruleLabel.trim(),
       })
       setRuleKw('')
@@ -412,7 +413,7 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
                     <tr key={r.id}>
                       <td className="py-2 font-mono font-bold text-[#14291a] dark:text-white">{r.keyword}</td>
                       <td className="py-2 font-mono text-pistache-700 font-semibold">{r.target_account}</td>
-                      <td className="py-2 text-right">{r.tva_rate} %</td>
+                      <td className="py-2 text-right">{formatTvaRate(r.tva_rate)}</td>
                       <td className="py-2 pl-3 text-[#5c7361]">{r.label_override || '—'}</td>
                       <td className="py-2 text-right">
                         <button
@@ -458,12 +459,17 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
               </div>
               <div>
                 <label className="block font-semibold text-[#5c7361] mb-1">TVA %</label>
-                <input
-                  type="number"
+                <select
                   value={ruleTva}
                   onChange={(e) => setRuleTva(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] bg-[#fafbf8]"
-                />
+                  className="w-full num px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] bg-[#fafbf8]"
+                >
+                  {FRENCH_TVA_RATES.map((r) => (
+                    <option key={r.value} value={String(r.value)}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
             <div>

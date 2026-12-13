@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
 import { Account, Company, FiscalYear, Journal, JournalEntry } from '../../types'
+import { GedFilePreview } from '../GedFilePreview'
 
 interface FLine {
   account_num: string
@@ -598,10 +599,11 @@ export const EcritureEditorModal: React.FC<Props> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <iframe
-              src={api.getGedFileUrl(company.id, previewDoc.id)}
-              title={previewDoc.filename}
-              className="w-full h-[70vh] bg-[#fafbf8]"
+            <GedFilePreview
+              url={api.getGedFileUrl(company.id, previewDoc.id)}
+              filename={previewDoc.filename}
+              mimeType={previewDoc.mime_type}
+              className="w-full h-[70vh]"
             />
           </div>
         </div>

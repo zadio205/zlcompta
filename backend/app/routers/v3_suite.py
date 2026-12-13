@@ -8,6 +8,8 @@ Router unifié ZLCompta v3 — Tous les 6 packs du benchmark :
 6. Notes de Frais / IK, Multi-Devises (476/477), Consolidation Groupe & Conformité LAB/KYC
 """
 import json
+import mimetypes
+import shutil
 from datetime import date, datetime
 from pathlib import Path
 from typing import List, Optional
@@ -36,7 +38,16 @@ from ..services.crm_billing import (
     create_credit_note_from_invoice,
     lookup_siren_insee,
 )
-from ..services.ged_ocr import book_ged_documents_batch, save_ged_document, upsert_supplier_ocr_rule
+from ..services.ged_ocr import (
+    GED_DIR,
+    book_ged_documents_batch,
+    compute_company_ged_duplicates_map,
+    is_ged_doc_prefilled,
+    render_ged_pdf_preview_pages,
+    save_ged_document,
+    upsert_supplier_ocr_rule,
+)
+from ..services.ocr_engine import _FALSE_INVOICE_WORDS, extract_invoice_number_from_text
 from ..services.imports_mass import (
     apply_fec_post_import_suggestions,
     auto_lettrage_mass,
@@ -405,9 +416,42 @@ class GedAttachReq(BaseModel):
     entry_id: int
 
 
-def _serialize_ged_doc(d: GedDocument) -> dict:
+class GedDuplicateDecisionReq(BaseModel):
+    decision: str
+    detach_if_linked: bool = False
+
+
+def _delete_ged_doc_row_and_files(db: Session, doc: GedDocument) -> None:
+    doc_id = doc.id
+    p = Path(doc.file_path) if doc.file_path else None
+    db.delete(doc)
+    db.commit()
+    if p and p.exists():
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    shutil.rmtree(GED_DIR / "_previews" / f"doc_{doc_id}", ignore_errors=True)
+
+
+def _serialize_ged_doc(d: GedDocument, dup_info: Optional[dict] = None) -> dict:
     p = Path(d.file_path) if d.file_path else None
     file_size = p.stat().st_size if (p and p.exists()) else 0
+    ocr_data = json.loads(d.ocr_summary or "{}")
+    if isinstance(ocr_data, dict):
+        inv = str(ocr_data.get("invoice_number") or "").strip()
+        if not inv or inv.upper() in _FALSE_INVOICE_WORDS:
+            healed = extract_invoice_number_from_text(str(ocr_data.get("raw_excerpt") or ""), d.filename or "")
+            if healed:
+                ocr_data["invoice_number"] = healed
+    dup_decision = ocr_data.get("duplicate_decision") if isinstance(ocr_data, dict) else None
+    raw_status = str(d.status or "").strip().upper()
+    if d.linked_entry_id or raw_status in ("COMPTABILISE", "RATTACHEE", "ARCHIVEE"):
+        effective_status = d.status or "COMPTABILISE"
+    elif raw_status == "A_VALIDER" or is_ged_doc_prefilled(ocr_data):
+        effective_status = "A_VALIDER"
+    else:
+        effective_status = "A_TRAITER"
     return {
         "id": d.id,
         "folder": d.folder,
@@ -415,10 +459,14 @@ def _serialize_ged_doc(d: GedDocument) -> dict:
         "filename": d.filename,
         "mime_type": d.mime_type,
         "file_size": file_size,
-        "ocr_data": json.loads(d.ocr_summary or "{}"),
+        "ocr_data": ocr_data,
         "linked_entry_id": d.linked_entry_id,
-        "status": d.status or ("COMPTABILISE" if d.linked_entry_id else "A_TRAITER"),
+        "status": effective_status,
         "uploaded_at": d.uploaded_at.isoformat(),
+        "is_duplicate": bool((dup_info or {}).get("is_duplicate", False)),
+        "duplicate_decision": dup_decision,
+        "duplicate_reasons": list((dup_info or {}).get("reasons", [])),
+        "duplicate_matches": list((dup_info or {}).get("matches", [])),
     }
 
 
@@ -438,11 +486,15 @@ def _serialize_supplier_rule(r: SupplierOcrRule) -> dict:
 
 @router.get("/companies/{company_id}/v3/ged")
 def api_list_ged(company_id: int, folder: Optional[str] = None, db: Session = Depends(get_db)):
-    q = db.query(GedDocument).filter(GedDocument.company_id == company_id)
-    if folder:
-        q = q.filter(GedDocument.folder == folder)
-    docs = q.order_by(GedDocument.uploaded_at.desc()).all()
-    return [_serialize_ged_doc(d) for d in docs]
+    all_docs = (
+        db.query(GedDocument)
+        .filter(GedDocument.company_id == company_id)
+        .order_by(GedDocument.uploaded_at.desc())
+        .all()
+    )
+    dup_map = compute_company_ged_duplicates_map(all_docs)
+    docs = [d for d in all_docs if d.folder == folder] if folder else all_docs
+    return [_serialize_ged_doc(d, dup_map.get(d.id)) for d in docs]
 
 
 @router.post("/companies/{company_id}/v3/ged/upload")
@@ -456,7 +508,9 @@ async def api_upload_ged(
 ):
     raw = await file.read()
     doc = save_ged_document(db, company_id, fiscal_year_id, folder, category, file.filename or "document.pdf", file.content_type or "application/pdf", raw, run_ocr=(category.upper() in ("FACTURE", "ACHATS", "VENTES")))
-    return _serialize_ged_doc(doc)
+    all_docs = db.query(GedDocument).filter(GedDocument.company_id == company_id).all()
+    dup_map = compute_company_ged_duplicates_map(all_docs)
+    return _serialize_ged_doc(doc, dup_map.get(doc.id))
 
 
 @router.patch("/companies/{company_id}/v3/ged/{doc_id}")
@@ -498,7 +552,11 @@ def api_detach_ged(company_id: int, doc_id: int, db: Session = Depends(get_db)):
     if not doc:
         raise HTTPException(status_code=404, detail="Pièce GED introuvable.")
     doc.linked_entry_id = None
-    doc.status = "A_TRAITER"
+    try:
+        ocr_data = json.loads(doc.ocr_summary or "{}")
+    except Exception:
+        ocr_data = {}
+    doc.status = "A_VALIDER" if is_ged_doc_prefilled(ocr_data) else "A_TRAITER"
     db.commit()
     db.refresh(doc)
     return _serialize_ged_doc(doc)
@@ -511,15 +569,60 @@ def api_delete_ged(company_id: int, doc_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Pièce GED introuvable.")
     if doc.linked_entry_id:
         raise HTTPException(status_code=400, detail="Détachez d'abord la pièce de son écriture avant de la supprimer.")
-    p = Path(doc.file_path) if doc.file_path else None
-    db.delete(doc)
-    db.commit()
-    if p and p.exists():
-        try:
-            p.unlink()
-        except OSError:
-            pass
+    _delete_ged_doc_row_and_files(db, doc)
     return {"deleted": True, "id": doc_id}
+
+
+@router.post("/companies/{company_id}/v3/ged/{doc_id}/duplicate-decision")
+def api_ged_duplicate_decision(
+    company_id: int,
+    doc_id: int,
+    payload: GedDuplicateDecisionReq,
+    db: Session = Depends(get_db),
+):
+    decision = str(payload.decision or "").strip().upper()
+    if decision not in ("KEEP", "DELETE"):
+        raise HTTPException(status_code=400, detail="Décision invalide : utilisez KEEP ou DELETE.")
+    doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Pièce GED introuvable.")
+
+    if decision == "DELETE":
+        if doc.linked_entry_id and not payload.detach_if_linked:
+            raise HTTPException(
+                status_code=400,
+                detail="Cette pièce est rattachée à une écriture comptable. Confirmez le détachement pour la supprimer.",
+            )
+        if doc.linked_entry_id and payload.detach_if_linked:
+            doc.linked_entry_id = None
+            doc.status = "A_TRAITER"
+            db.flush()
+        _delete_ged_doc_row_and_files(db, doc)
+        return {"decision": "DELETE", "deleted": True, "id": doc_id}
+
+    all_docs = db.query(GedDocument).filter(GedDocument.company_id == company_id).all()
+    dup_map = compute_company_ged_duplicates_map(all_docs)
+    matched_ids = [
+        int(m["matched_doc_id"])
+        for m in (dup_map.get(doc.id, {}).get("matches") or [])
+        if m.get("matched_doc_id") is not None
+    ]
+    ocr_data = json.loads(doc.ocr_summary or "{}")
+    if not isinstance(ocr_data, dict):
+        ocr_data = {}
+    existing_kept = [int(x) for x in (ocr_data.get("duplicate_kept_ids") or []) if str(x).isdigit()]
+    ocr_data["duplicate_decision"] = "KEEP"
+    ocr_data["duplicate_kept_ids"] = sorted(set(existing_kept + matched_ids))
+    doc.ocr_summary = json.dumps(ocr_data, ensure_ascii=False)
+    db.commit()
+    db.refresh(doc)
+    return {
+        "decision": "KEEP",
+        "document": _serialize_ged_doc(
+            doc,
+            {"is_duplicate": False, "reasons": [], "matches": []},
+        ),
+    }
 
 
 @router.post("/companies/{company_id}/v3/ged/auto-match")
@@ -530,7 +633,7 @@ def api_auto_match_ged(company_id: int, fiscal_year_id: int = Query(...), db: Se
         .filter(
             GedDocument.company_id == company_id,
             GedDocument.linked_entry_id.is_(None),
-            GedDocument.status.in_(["A_TRAITER", None]),
+            GedDocument.status.in_(["A_TRAITER", "A_VALIDER", None]),
         )
         .all()
     )
@@ -582,7 +685,7 @@ async def api_upload_ged_batch(
     files: List[UploadFile] = File(...),
     db: Session = Depends(get_db),
 ):
-    docs_out = []
+    saved_docs = []
     for f in files:
         raw = await f.read()
         doc = save_ged_document(
@@ -596,8 +699,12 @@ async def api_upload_ged_batch(
             raw,
             run_ocr=(category.upper() in ("FACTURE", "ACHATS", "VENTES")),
         )
-        docs_out.append(_serialize_ged_doc(doc))
-    return {"uploaded_count": len(docs_out), "documents": docs_out}
+        saved_docs.append(doc)
+    all_docs = db.query(GedDocument).filter(GedDocument.company_id == company_id).all()
+    dup_map = compute_company_ged_duplicates_map(all_docs)
+    docs_out = [_serialize_ged_doc(doc, dup_map.get(doc.id)) for doc in saved_docs]
+    dup_count = sum(1 for x in docs_out if x.get("is_duplicate"))
+    return {"uploaded_count": len(docs_out), "duplicate_count": dup_count, "documents": docs_out}
 
 
 @router.post("/companies/{company_id}/v3/ged/book-batch")
@@ -662,7 +769,70 @@ def api_download_ged_file(company_id: int, doc_id: int, db: Session = Depends(ge
     doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
     if not doc or not Path(doc.file_path).exists():
         raise HTTPException(status_code=404, detail="Fichier GED introuvable.")
-    return FileResponse(doc.file_path, media_type=doc.mime_type, filename=doc.filename)
+    media_type = (doc.mime_type or "").strip()
+    if not media_type or media_type == "application/octet-stream":
+        media_type = mimetypes.guess_type(doc.filename or "")[0] or "application/pdf"
+    return FileResponse(
+        doc.file_path,
+        media_type=media_type,
+        filename=doc.filename,
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, max-age=60"},
+    )
+
+
+@router.get("/companies/{company_id}/v3/ged/{doc_id}/preview-info")
+def api_ged_preview_info(company_id: int, doc_id: int, db: Session = Depends(get_db)):
+    doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
+    if not doc or not Path(doc.file_path).exists():
+        raise HTTPException(status_code=404, detail="Fichier GED introuvable.")
+    media_type = (doc.mime_type or "").strip()
+    if not media_type or media_type == "application/octet-stream":
+        media_type = mimetypes.guess_type(doc.filename or "")[0] or "application/pdf"
+    low = (doc.filename or "").lower()
+    if media_type.startswith("image/") or low.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")):
+        return {
+            "kind": "image",
+            "page_count": 1,
+            "pages": [f"/api/companies/{company_id}/v3/ged/{doc_id}/file"],
+            "filename": doc.filename,
+            "mime_type": media_type,
+        }
+    if media_type.startswith("text/") or media_type == "application/xml" or low.endswith((".txt", ".xml", ".csv")):
+        return {
+            "kind": "text",
+            "page_count": 1,
+            "pages": [f"/api/companies/{company_id}/v3/ged/{doc_id}/file"],
+            "filename": doc.filename,
+            "mime_type": media_type,
+        }
+    pages = render_ged_pdf_preview_pages(doc.id, Path(doc.file_path), max_pages=10)
+    return {
+        "kind": "pdf",
+        "page_count": len(pages),
+        "pages": [f"/api/companies/{company_id}/v3/ged/{doc_id}/preview-page/{i + 1}" for i in range(len(pages))],
+        "filename": doc.filename,
+        "mime_type": media_type,
+    }
+
+
+@router.get("/companies/{company_id}/v3/ged/{doc_id}/preview-page/{page_num}")
+def api_ged_preview_page(company_id: int, doc_id: int, page_num: int, db: Session = Depends(get_db)):
+    if page_num < 1:
+        raise HTTPException(status_code=404, detail="Numéro de page invalide.")
+    doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
+    if not doc or not Path(doc.file_path).exists():
+        raise HTTPException(status_code=404, detail="Fichier GED introuvable.")
+    pages = render_ged_pdf_preview_pages(doc.id, Path(doc.file_path), max_pages=max(10, page_num))
+    if page_num > len(pages) or not pages[page_num - 1].exists():
+        raise HTTPException(status_code=404, detail="Page d'aperçu introuvable.")
+    return FileResponse(
+        pages[page_num - 1],
+        media_type="image/png",
+        filename=f"{Path(doc.filename).stem}_p{page_num}.png",
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, max-age=300"},
+    )
 
 
 # === 4. EMPRUNTS / ICNE & ANALYTIQUE / BUDGETS ===

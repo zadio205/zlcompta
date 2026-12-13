@@ -344,7 +344,7 @@ def compute_aged_balance(db: Session, company_id: int, fiscal_year_id: int) -> d
         .filter(
             JournalEntry.company_id == company_id,
             JournalEntry.fiscal_year_id == fiscal_year_id,
-            EntryLine.ecriture_let == "",
+            (EntryLine.ecriture_let == "") | (EntryLine.ecriture_let.is_(None)),
         )
         .all()
     )

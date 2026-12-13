@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
 import { Company, FiscalYear } from '../../types'
+import { FRENCH_TVA_RATES, parseTvaRate } from '../../utils/tvaRates'
 
 interface Props {
   company: Company
@@ -138,7 +139,7 @@ export const RevisionInventoryProPanel: React.FC<Props> = ({
         total_amount_ht: parseFloat(totalAmountHt) || 0,
         period_start: cutoffType === 'CCA' || cutoffType === 'PCA' ? periodStart : null,
         period_end: cutoffType === 'CCA' || cutoffType === 'PCA' ? periodEnd : null,
-        tva_rate: cutoffType === 'FNP' || cutoffType === 'FAE' ? parseFloat(cutoffTvaRate) || 0 : 0,
+        tva_rate: cutoffType === 'FNP' || cutoffType === 'FAE' ? parseTvaRate(cutoffTvaRate, 0) : 0,
         auto_extourne_n1: autoExtourne,
       })
       const extInfo = res.extourne_ecriture_num
@@ -168,7 +169,7 @@ export const RevisionInventoryProPanel: React.FC<Props> = ({
         client_name: clientName.trim(),
         comp_aux_num: compAuxNum.trim() || null,
         amount_ttc: parseFloat(amountTtc) || 0,
-        tva_rate: parseFloat(doubtfulTvaRate) || 20,
+        tva_rate: parseTvaRate(doubtfulTvaRate, 20),
         provision_pct: parseFloat(provisionPct) || 50,
       })
       onOdGenerated(
@@ -376,10 +377,11 @@ export const RevisionInventoryProPanel: React.FC<Props> = ({
                   onChange={(e) => setCutoffTvaRate(e.target.value)}
                   className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
                 >
-                  <option value="20">20 % (Normal)</option>
-                  <option value="10">10 % (Intermédiaire)</option>
-                  <option value="5.5">5,5 % (Réduit)</option>
-                  <option value="0">0 % (Exonéré)</option>
+                  {FRENCH_TVA_RATES.map((r) => (
+                    <option key={r.value} value={String(r.value)}>
+                      {r.label}
+                    </option>
+                  ))}
                 </select>
               </div>
             )}
@@ -498,10 +500,11 @@ export const RevisionInventoryProPanel: React.FC<Props> = ({
                 onChange={(e) => setDoubtfulTvaRate(e.target.value)}
                 className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
               >
-                <option value="20">20 %</option>
-                <option value="10">10 %</option>
-                <option value="5.5">5,5 %</option>
-                <option value="0">0 % (Exonéré)</option>
+                {FRENCH_TVA_RATES.map((r) => (
+                  <option key={r.value} value={String(r.value)}>
+                    {r.label}
+                  </option>
+                ))}
               </select>
             </div>
             <div className="sm:col-span-2">

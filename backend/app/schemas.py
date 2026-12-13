@@ -1,6 +1,6 @@
 from datetime import date
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class CompanyCreate(BaseModel):
@@ -218,6 +218,11 @@ class EntryLineOut(BaseModel):
     montant_devise: Optional[float]
     idevise: str
     tva_rate: Optional[float]
+
+    @field_validator("ecriture_let", "comp_aux_num", "comp_aux_lib", "idevise", mode="before")
+    @classmethod
+    def _coerce_null_str(cls, v):
+        return "" if v is None else v
 
     class Config:
         from_attributes = True

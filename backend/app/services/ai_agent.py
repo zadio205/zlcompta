@@ -670,7 +670,7 @@ AGENT_TOOL_SPECS: List[dict] = [
             "properties": {
                 "keyword": {"type": "string", "description": "Mot-clé présent dans le libellé bancaire (ex: OVH, URSSAF)"},
                 "target_account": {"type": "string", "description": "Compte PCG cible (ex: 626000)"},
-                "tva_rate": {"type": "number", "description": "Taux TVA (20, 10, 5.5 ou 0)"},
+                "tva_rate": {"type": "number", "description": "Taux TVA (20, 13, 10, 8.5, 5.5, 2.1, 1.75, 1.05, 0.9 ou 0)"},
             },
             "required": ["keyword", "target_account"],
         },

@@ -74,6 +74,50 @@ if args.count < 2 {
     exit(1)
 }
 
+if args.count >= 4 && args[1] == "--render-pages" {
+    let pdfPath = args[2]
+    let outDir = args[3]
+    let maxPages = args.count >= 5 ? (Int(args[4]) ?? 10) : 10
+    let fm = FileManager.default
+    try? fm.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+
+    let pdfUrl = URL(fileURLWithPath: pdfPath)
+    guard let pdfDoc = PDFDocument(url: pdfUrl) else {
+        fputs("{\"error\":\"invalid_pdf\",\"pages\":0,\"files\":[]}\n", stderr)
+        exit(1)
+    }
+
+    let total = min(pdfDoc.pageCount, maxPages)
+    var files: [String] = []
+    for i in 0..<total {
+        guard let page = pdfDoc.page(at: i),
+              let cg = renderPDFPage(page, scale: 1.8),
+              let pngData = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else {
+            continue
+        }
+        let filename = "page_\(i + 1).png"
+        let outUrl = URL(fileURLWithPath: outDir).appendingPathComponent(filename)
+        do {
+            try pngData.write(to: outUrl)
+            files.append(filename)
+        } catch {
+            fputs("WRITE_ERR: \(error)\n", stderr)
+        }
+    }
+    let payload: [String: Any] = [
+        "pages": files.count,
+        "total_pages": pdfDoc.pageCount,
+        "files": files
+    ]
+    if let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
+       let jsonStr = String(data: jsonData, encoding: .utf8) {
+        print(jsonStr)
+    } else {
+        print("{\"pages\":0,\"total_pages\":0,\"files\":[]}")
+    }
+    exit(files.isEmpty ? 1 : 0)
+}
+
 let filePath = args[1]
 let maxPages = args.count >= 3 ? (Int(args[2]) ?? 5) : 5
 let url = URL(fileURLWithPath: filePath)
