@@ -56,7 +56,7 @@ cd backend && .venv/bin/python -m pytest -q
 
 ## Licence
 
-Copyright (C) 2026 zadio (zadio205)
+Copyright (C) 2026 Masykonta
 
 ZLCompta est un logiciel libre distribué sous les termes de la **GNU Affero General Public License v3.0 ou toute version ultérieure** (`AGPL-3.0-or-later`). Le texte complet figure dans le fichier [`LICENSE`](LICENSE).
 
