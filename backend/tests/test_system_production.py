@@ -12,7 +12,7 @@ def test_system_info_and_backups():
         assert info.status_code == 200
         data = info.json()
         assert data["app"] == "ZLCompta"
-        assert data["version"] == "3.0.0"
+        assert data["version"] == "0.0.1"
         assert data["db_size_bytes"] > 0
 
         # Création d'un instantané local

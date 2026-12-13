@@ -14,6 +14,11 @@ import {
 } from 'lucide-react'
 import { api } from '../api/client'
 import { Company } from '../types'
+import {
+  DEFAULT_FEC_THIRD_PARTY_OPTIONS,
+  FecThirdPartyOptions,
+  FecThirdPartyRootsPanel,
+} from './FecThirdPartyRootsPanel'
 
 interface Props {
   initialMode?: 'MANUAL' | 'FEC'
@@ -63,6 +68,7 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
   const [reuseExisting, setReuseExisting] = useState(false)
   const [attachDocs, setAttachDocs] = useState(true)
   const [attachedFiles, setAttachedFiles] = useState<File[]>([])
+  const [tpOptions, setTpOptions] = useState<FecThirdPartyOptions>(DEFAULT_FEC_THIRD_PARTY_OPTIONS)
 
   const applyInseeResult = (res: any) => {
     if (!res) return
@@ -141,33 +147,39 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
     }
   }
 
+  const runFecPreview = async (fileToRead: File, opts: FecThirdPartyOptions, skipInsee = false) => {
+    setError('')
+    setFecLoading(true)
+    try {
+      const prev = await api.previewFec(fileToRead, opts)
+      setFecPreview(prev)
+      if (!skipInsee) {
+        if (prev.millesime) setMillesime(prev.millesime)
+        if (prev.detected_siren && prev.detected_siren.length === 9) {
+          lastFetchedSiren.current = prev.detected_siren
+          setSiren(prev.detected_siren)
+        }
+        if (prev.insee && prev.insee.found) {
+          applyInseeResult(prev.insee)
+        } else if (prev.detected_siren && prev.detected_siren.length === 9) {
+          await runInseeLookup(prev.detected_siren)
+        }
+      }
+    } catch (err: any) {
+      setError(err.message || 'Impossible de lire ce fichier FEC.')
+      if (!skipInsee) setFecFile(null)
+    } finally {
+      setFecLoading(false)
+    }
+  }
+
   const handleSelectFecFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
     e.target.value = ''
     if (!f) return
     setFecFile(f)
     setFecPreview(null)
-    setError('')
-    setFecLoading(true)
-    try {
-      const prev = await api.previewFec(f)
-      setFecPreview(prev)
-      if (prev.millesime) setMillesime(prev.millesime)
-      if (prev.detected_siren && prev.detected_siren.length === 9) {
-        lastFetchedSiren.current = prev.detected_siren
-        setSiren(prev.detected_siren)
-      }
-      if (prev.insee && prev.insee.found) {
-        applyInseeResult(prev.insee)
-      } else if (prev.detected_siren && prev.detected_siren.length === 9) {
-        await runInseeLookup(prev.detected_siren)
-      }
-    } catch (err: any) {
-      setError(err.message || 'Impossible de lire ce fichier FEC.')
-      setFecFile(null)
-    } finally {
-      setFecLoading(false)
-    }
+    await runFecPreview(f, tpOptions, false)
   }
 
   const handleAddAttachedFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -267,6 +279,11 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
         documents: attachDocs ? attachedFiles : [],
         attachDocuments: attachDocs && attachedFiles.length > 0,
         reuseExistingCompany: reuseExisting,
+        thirdPartyMode: tpOptions.thirdPartyMode,
+        supplierRoots: tpOptions.supplierRoots,
+        clientRoots: tpOptions.clientRoots,
+        targetSupplierPrefix: tpOptions.targetSupplierPrefix,
+        targetClientPrefix: tpOptions.targetClientPrefix,
         siren: cleanSiren,
         name,
         legalForm,
@@ -410,6 +427,21 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
                     Période détectée : du <strong>{fecPreview.start_date}</strong> au <strong>{fecPreview.end_date}</strong> • Séparateur :{' '}
                     <strong>{fecPreview.separator}</strong>
                   </div>
+                  <FecThirdPartyRootsPanel
+                    analysis={fecPreview.third_party_analysis}
+                    postImportHints={fecPreview.post_import_hints}
+                    options={tpOptions}
+                    loading={fecLoading}
+                    onChange={(next, refreshNow) => {
+                      setTpOptions(next)
+                      if (refreshNow && fecFile) {
+                        void runFecPreview(fecFile, next, true)
+                      }
+                    }}
+                    onRefreshPreview={() => {
+                      if (fecFile) void runFecPreview(fecFile, tpOptions, true)
+                    }}
+                  />
                 </div>
               )}
 

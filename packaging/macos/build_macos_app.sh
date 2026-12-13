@@ -3,21 +3,41 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_NAME="ZLCompta"
-APP_VERSION="3.0.0"
+APP_VERSION="${ZLCOMPTA_VERSION:-0.0.1}"
 ARCH="$(uname -m)"
 
 BUILD_DIR="$ROOT_DIR/build"
 DIST_DIR="$ROOT_DIR/dist"
-APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
-DMG_PATH="$DIST_DIR/${APP_NAME}-${APP_VERSION}-macOS-${ARCH}.dmg"
 PYINSTALLER_DIST="$BUILD_DIR/pyinstaller-dist/zlcompta-backend"
 
 SKIP_PYINSTALLER=0
-for arg in "$@"; do
-  if [[ "$arg" == "--skip-pyinstaller" ]]; then
-    SKIP_PYINSTALLER=1
-  fi
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --skip-pyinstaller)
+      SKIP_PYINSTALLER=1
+      shift
+      ;;
+    --version)
+      if [[ $# -lt 2 ]]; then
+        echo "Erreur: --version requiert une valeur (ex: --version 0.0.2)" >&2
+        exit 1
+      fi
+      APP_VERSION="$2"
+      shift 2
+      ;;
+    --version=*)
+      APP_VERSION="${1#--version=}"
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
 done
+
+APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
+DMG_PATH="$DIST_DIR/${APP_NAME}-${APP_VERSION}-macOS-${ARCH}.dmg"
+SHA256_PATH="${DMG_PATH}.sha256"
 
 echo "==> [1/6] Build production du frontend React/Vite..."
 npm run build --prefix "$ROOT_DIR/frontend"
@@ -44,6 +64,8 @@ mkdir -p "$APP_BUNDLE/Contents/Resources/bundled_data/millesimes"
 mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
 
 cp "$ROOT_DIR/packaging/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$APP_BUNDLE/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APP_VERSION" "$APP_BUNDLE/Contents/Info.plist"
 
 echo "==> [4/6] Génération de l'icône AppIcon.icns et compilation de l'enveloppe native Swift + OCR Vision..."
 "$ROOT_DIR/backend/.venv/bin/python" \
@@ -103,9 +125,13 @@ hdiutil create \
 
 rm -rf "$DMG_STAGING"
 
+(cd "$DIST_DIR" && shasum -a 256 "$(basename "$DMG_PATH")" > "$(basename "$SHA256_PATH")")
+
 echo ""
 echo "============================================================"
 echo "Build terminé avec succès !"
+echo "  Version     : $APP_VERSION"
 echo "  Application : $APP_BUNDLE"
 echo "  Installateur: $DMG_PATH"
+echo "  Empreinte   : $SHA256_PATH"
 echo "============================================================"

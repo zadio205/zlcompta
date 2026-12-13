@@ -25,7 +25,6 @@ from ..services.edi.crypto import encrypt_secret
 from ..services.edi.edificas_builder import (
     EdificasBuilderService,
     load_edificas_tva_2027_spec,
-    validate_edifact_syntax,
 )
 from ..services.edi.validator import EdiValidatorService
 from ..services.paf import append_audit_block

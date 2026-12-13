@@ -25,6 +25,7 @@ from ..models import (
     FxOperation,
     GedDocument,
     JournalEntry,
+    LeasingContract,
     Loan,
     SupplierOcrRule,
     ThirdParty,
@@ -37,13 +38,21 @@ from ..services.crm_billing import (
 )
 from ..services.ged_ocr import book_ged_documents_batch, save_ged_document, upsert_supplier_ocr_rule
 from ..services.imports_mass import (
+    apply_fec_post_import_suggestions,
     auto_lettrage_mass,
     decode_fec_bytes,
+    detect_fec_post_import_suggestions,
     import_fec_file,
     import_payroll_od,
     mass_reclassify_account,
 )
-from ..services.loans_analytics import book_loan_icne, book_loan_installment, get_analytics_and_budget, get_loans_overview
+from ..services.loans_analytics import (
+    book_loan_icne,
+    book_loan_installment,
+    get_analytics_and_budget,
+    get_leasings_overview,
+    get_loans_overview,
+)
 from ..services.nfe_fx_conso_lab import (
     book_expense_report,
     book_fx_conversion_entries,
@@ -301,6 +310,11 @@ async def api_import_fec(
     file: UploadFile = File(...),
     attach_documents: bool = Form(False),
     documents: List[UploadFile] = File(default=[]),
+    third_party_mode: str = Form("COLLECTIVE_ONLY"),
+    supplier_roots: str = Form("09,08,F,FRN,FOU"),
+    client_roots: str = Form("01,C,CLI,CLT"),
+    target_supplier_prefix: str = Form(""),
+    target_client_prefix: str = Form(""),
     db: Session = Depends(get_db),
 ):
     raw_bytes = await file.read()
@@ -318,6 +332,11 @@ async def api_import_fec(
         documents=doc_payloads,
         attach_documents=attach_documents,
         fec_filename=file.filename or "",
+        third_party_mode=third_party_mode,
+        supplier_roots=supplier_roots,
+        client_roots=client_roots,
+        target_supplier_prefix=target_supplier_prefix,
+        target_client_prefix=target_client_prefix,
     )
 
 
@@ -655,6 +674,26 @@ class LoanCreateReq(BaseModel):
     duration_months: int = 60
     start_date: date
     monthly_insurance: float = 0.0
+    account_loan: str = "164000"
+
+
+class LeasingCreateReq(BaseModel):
+    name: str
+    lessor: str = "Crédit-Bailleur"
+    contract_type: str = "MOBILIER"
+    account_num: str = "612200"
+    asset_original_value: float = 0.0
+    start_date: date
+    duration_months: int = 48
+    monthly_rent_ht: float = 0.0
+    residual_purchase_option: float = 0.0
+    deposit_amount: float = 0.0
+
+
+class FecSuggestionsApplyReq(BaseModel):
+    assets: List[dict] = []
+    loans: List[dict] = []
+    leasings: List[dict] = []
 
 
 class AnalyticAllocReq(BaseModel):
@@ -1332,6 +1371,58 @@ def api_book_installment(
     db: Session = Depends(get_db),
 ):
     return book_loan_installment(db, company_id, loan_id, fiscal_year_id, installment_num)
+
+
+@router.get("/companies/{company_id}/v3/leasings")
+def api_get_leasings(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    return get_leasings_overview(db, company_id, fiscal_year_id)
+
+
+@router.post("/companies/{company_id}/v3/leasings")
+def api_create_leasing(company_id: int, payload: LeasingCreateReq, db: Session = Depends(get_db)):
+    c = LeasingContract(company_id=company_id, **payload.model_dump())
+    db.add(c)
+    db.commit()
+    db.refresh(c)
+    return {"id": c.id, "name": c.name}
+
+
+@router.delete("/companies/{company_id}/v3/leasings/{contract_id}")
+def api_delete_leasing(company_id: int, contract_id: int, db: Session = Depends(get_db)):
+    c = (
+        db.query(LeasingContract)
+        .filter(LeasingContract.id == contract_id, LeasingContract.company_id == company_id)
+        .first()
+    )
+    if not c:
+        raise HTTPException(status_code=404, detail="Contrat de crédit-bail introuvable.")
+    db.delete(c)
+    db.commit()
+    return {"deleted": contract_id}
+
+
+@router.get("/companies/{company_id}/v3/fec-post-import-suggestions")
+def api_get_fec_post_import_suggestions(
+    company_id: int,
+    fiscal_year_id: int = Query(...),
+    db: Session = Depends(get_db),
+):
+    return detect_fec_post_import_suggestions(db, company_id, fiscal_year_id)
+
+
+@router.post("/companies/{company_id}/v3/fec-post-import-apply")
+def api_apply_fec_post_import_suggestions(
+    company_id: int,
+    payload: FecSuggestionsApplyReq,
+    db: Session = Depends(get_db),
+):
+    return apply_fec_post_import_suggestions(
+        db=db,
+        company_id=company_id,
+        assets_items=payload.assets,
+        loans_items=payload.loans,
+        leasings_items=payload.leasings,
+    )
 
 
 @router.patch("/companies/{company_id}/v3/crm/documents/{doc_id}/pay")

@@ -31,6 +31,11 @@ import {
 } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { EdiTransmitModal } from '../components/EdiTransmitModal'
+import {
+  DEFAULT_FEC_THIRD_PARTY_OPTIONS,
+  FecThirdPartyOptions,
+  FecThirdPartyRootsPanel,
+} from '../components/FecThirdPartyRootsPanel'
 import { PeriodicTvaPanel } from '../components/revision/PeriodicTvaPanel'
 import { RevisionInventoryProPanel } from '../components/revision/RevisionInventoryProPanel'
 import { Company, FiscalYear, RevisionDeepLink } from '../types'
@@ -92,6 +97,8 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
   const [fecDocs, setFecDocs] = useState<File[]>([])
   const [fecBusy, setFecBusy] = useState(false)
   const [fecReport, setFecReport] = useState<any>(null)
+  const [fecTpOptions, setFecTpOptions] = useState<FecThirdPartyOptions>(DEFAULT_FEC_THIRD_PARTY_OPTIONS)
+  const [fecPreviewBusy, setFecPreviewBusy] = useState(false)
 
   // Cadrage TVA OD generation state
   const [tvaOdPeriod, setTvaOdPeriod] = useState(`Clôture ${fy.millesime}`)
@@ -330,6 +337,22 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
     }
   }
 
+  const refreshFecPreview = async (f: File, opts: FecThirdPartyOptions, clearOnErr = false) => {
+    setFecPreviewBusy(true)
+    try {
+      const prev = await api.previewFec(f, opts)
+      setFecPreview(prev)
+    } catch (err: any) {
+      setMsg(err.message || 'Fichier FEC invalide.')
+      if (clearOnErr) {
+        setFecFile(null)
+        setFecPreview(null)
+      }
+    } finally {
+      setFecPreviewBusy(false)
+    }
+  }
+
   const handleSelectFecFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
     e.target.value = ''
@@ -337,14 +360,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
     setFecFile(f)
     setFecReport(null)
     setMsg('')
-    try {
-      const prev = await api.previewFec(f)
-      setFecPreview(prev)
-    } catch (err: any) {
-      setMsg(err.message || 'Fichier FEC invalide.')
-      setFecFile(null)
-      setFecPreview(null)
-    }
+    await refreshFecPreview(f, fecTpOptions, true)
   }
 
   const handleAddFecDocs = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -366,6 +382,11 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
       const res = await api.importFec(company.id, fy.id, fecFile, {
         attachDocuments: fecAttachDocs && fecDocs.length > 0,
         documents: fecDocs,
+        thirdPartyMode: fecTpOptions.thirdPartyMode,
+        supplierRoots: fecTpOptions.supplierRoots,
+        clientRoots: fecTpOptions.clientRoots,
+        targetSupplierPrefix: fecTpOptions.targetSupplierPrefix,
+        targetClientPrefix: fecTpOptions.targetClientPrefix,
       })
       setFecReport(res)
       setMsg(
@@ -1637,6 +1658,21 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                   <div className="num text-[#445949] dark:text-slate-300">
                     {fecPreview.entries_count} écritures • {fecPreview.lines_count} lignes • {fecPreview.journals_count} journaux • {fecPreview.piece_refs_count} pièces (<span className="font-semibold">PieceRef</span>) • Du {fecPreview.start_date} au {fecPreview.end_date}
                   </div>
+                  <FecThirdPartyRootsPanel
+                    analysis={fecPreview.third_party_analysis}
+                    postImportHints={fecPreview.post_import_hints}
+                    options={fecTpOptions}
+                    loading={fecPreviewBusy}
+                    onChange={(next, refreshNow) => {
+                      setFecTpOptions(next)
+                      if (refreshNow && fecFile) {
+                        void refreshFecPreview(fecFile, next, false)
+                      }
+                    }}
+                    onRefreshPreview={() => {
+                      if (fecFile) void refreshFecPreview(fecFile, fecTpOptions, false)
+                    }}
+                  />
                 </div>
               )}
 
@@ -1745,7 +1781,10 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                 </div>
                 <div className="num text-[11px] text-[#445949] dark:text-slate-200">
                   • <strong>{fecReport.imported_entries}</strong> écritures ({fecReport.imported_lines} lignes) •{' '}
-                  <strong>{fecReport.accounts_created || 0}</strong> comptes &amp; <strong>{fecReport.journals_created || 0}</strong> journaux créés
+                  <strong>{fecReport.accounts_created || 0}</strong> comptes, <strong>{fecReport.journals_created || 0}</strong> journaux &amp; <strong>{fecReport.third_parties_created || 0}</strong> fiches tiers créés
+                  {fecReport.third_party_analysis?.remapped_lines_count > 0 && (
+                    <span> ({fecReport.third_party_analysis.remapped_lines_count} ligne(s) normalisée(s))</span>
+                  )}
                 </div>
                 {fecReport.documents_provided > 0 && (
                   <div className="text-[11px] space-y-1">

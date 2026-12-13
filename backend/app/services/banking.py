@@ -18,7 +18,7 @@ from datetime import date, datetime
 from typing import List, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
-from ..models import BankConnection, BankRule, BankTransaction, Company, FiscalYear, JournalEntry
+from ..models import BankConnection, BankRule, BankTransaction
 from ..schemas import JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
 

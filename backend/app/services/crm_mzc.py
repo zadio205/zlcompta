@@ -39,7 +39,6 @@ from ..models import (
     CrmProspect,
     CrmReclamation,
     CrmTask,
-    FiscalYear,
     LocalUser,
     ThirdParty,
 )
@@ -142,7 +141,6 @@ def seed_crm_demo_for_company(db: Session, company_id: int) -> None:
     st_qual = st_by_name.get("Qualification", stages[1])
     st_prop = st_by_name.get("Proposition envoyée", stages[2])
     st_nego = st_by_name.get("Négociation", stages[3])
-    st_win = st_by_name.get("Gagnée", stages[4])
 
     p1 = CrmProspect(
         company_id=company_id,

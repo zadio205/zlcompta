@@ -4,10 +4,9 @@ Module d'Audit Forensique & Scoring Prédictif (peu répandu en France) :
 - Détection d'anomalies : doublons potentiels, montants ronds suspects, saisies week-end, incohérences TVA
 - Score Z d'Altman (PME non cotées Z'') & Score Conan-Holder (référence Banque de France)
 """
-import math
 from collections import Counter, defaultdict
 from sqlalchemy.orm import Session
-from ..models import EntryLine, JournalEntry
+from ..models import JournalEntry
 from .accounting import compute_financial_statements
 
 BENFORD_EXPECTED = {

@@ -672,7 +672,6 @@ def build_cerfa_plaquette_pdf(
         cols = f.get("columns", ["Case", "Libellé", "Montant"])
         rows_data = f.get("rows", [])
         # Build normalized table: [Code, Libellé, ...extra cols]
-        has_code_col = True
         first_row_cols = len(rows_data[0].get("cols", [])) if rows_data else 1
         header_row = ["Case", "Libellé officiel"] + (cols[-first_row_cols:] if len(cols) >= first_row_cols else ["Valeur"] * first_row_cols)
         if not is_cerfa:

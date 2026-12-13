@@ -1,4 +1,5 @@
 import Cocoa
+import CryptoKit
 import WebKit
 import Darwin
 
@@ -14,6 +15,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var healthTimer: Timer?
     private var healthAttempts: Int = 0
     private var activeDownloads: [WKDownload: URL] = [:]
+    private lazy var appUpdater = AppUpdater(appDelegate: self)
+
+    var currentAppVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.0.1"
+    }
+
+    var githubRepo: String {
+        let raw = (Bundle.main.infoDictionary?["ZLGitHubRepo"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (raw?.isEmpty == false) ? raw! : "zadio205/zlcompta"
+    }
+
+    var logsDirectoryURL: URL {
+        dataDirURL.appendingPathComponent("logs", isDirectory: true)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupDirectories()
@@ -25,6 +42,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         loadSplashHTML()
         startBackendProcess()
         startHealthPolling()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+            self?.appUpdater.checkForUpdates(interactive: false)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -144,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "À propos de ZLCompta", action: #selector(showAbout), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Rechercher des mises à jour…", action: #selector(checkForUpdatesManually), keyEquivalent: "u")
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Ouvrir le dossier des données…", action: #selector(openDataFolder), keyEquivalent: "d")
         appMenu.addItem(withTitle: "Voir les journaux serveur…", action: #selector(openLogsFolder), keyEquivalent: "")
@@ -207,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     @objc private func showAbout() {
         let alert = NSAlert()
-        alert.messageText = "ZLCompta v3.0.0"
+        alert.messageText = "ZLCompta v\(currentAppVersion)"
         alert.informativeText = """
         Suite Comptable & Fiscale Française Nouvelle Génération
         PCG 2025 (ANC 2022-06) • Liasses 2033 / 2050-2059 / 2065 / 2035 / 2072 • EDI-TDFC & EDI-TVA • FEC • Factur-X
@@ -218,6 +240,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         alert.alertStyle = .informational
         alert.addButton(withTitle: "OK")
         alert.runModal()
+    }
+
+    @objc private func checkForUpdatesManually() {
+        appUpdater.checkForUpdates(interactive: true)
+    }
+
+    func stopBackendForUpdate() {
+        healthTimer?.invalidate()
+        stopBackendProcess()
     }
 
     @objc private func openDataFolder() {
@@ -411,6 +442,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         proc.currentDirectoryURL = dataDirURL
 
         var env = ProcessInfo.processInfo.environment
+        let existingPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(existingPath)"
         env["ZLCOMPTA_ENV"] = "production"
         env["ZLCOMPTA_SEED_DEMO"] = "0"
         env["ZLCOMPTA_HOST"] = "127.0.0.1"
@@ -478,7 +511,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             if let http = response as? HTTPURLResponse, http.statusCode == 200 {
                 DispatchQueue.main.async {
                     self.healthTimer?.invalidate()
-                    self.webView.load(URLRequest(url: self.serverURL))
+                    let req = URLRequest(
+                        url: self.serverURL,
+                        cachePolicy: .reloadIgnoringLocalCacheData,
+                        timeoutInterval: 60.0
+                    )
+                    self.webView.load(req)
                 }
             }
         }.resume()
@@ -643,6 +681,797 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         alert.beginSheetModal(for: window) { resp in
             completionHandler(resp == .alertFirstButtonReturn)
         }
+    }
+}
+
+// MARK: - GitHub Releases In-App Updater (Option 1)
+
+private struct GitHubAsset: Codable {
+    let name: String
+    let browser_download_url: String
+    let size: Int64?
+    let digest: String?
+}
+
+private struct GitHubRelease: Codable {
+    let tag_name: String
+    let name: String?
+    let body: String?
+    let html_url: String
+    let assets: [GitHubAsset]
+}
+
+final class AppUpdater: NSObject, URLSessionDownloadDelegate {
+    private weak var appDelegate: AppDelegate?
+    private let skippedVersionKey = "ZLSkippedUpdateVersion"
+    private var isChecking = false
+    private var isUpdating = false
+
+    private var progressWindow: NSWindow?
+    private var progressLabel: NSTextField?
+    private var progressBar: NSProgressIndicator?
+    private var cancelButton: NSButton?
+    private var downloadTask: URLSessionDownloadTask?
+    private var downloadSession: URLSession?
+    private var activeTempDir: URL?
+    private var pendingAsset: GitHubAsset?
+    private var pendingRelease: GitHubRelease?
+    private var expectedSha256: String?
+    private var downloadedFileURL: URL?
+
+    init(appDelegate: AppDelegate) {
+        self.appDelegate = appDelegate
+        super.init()
+    }
+
+    // MARK: - Semantic Version & Asset Helpers
+
+    static func parseVersion(_ raw: String) -> (parts: [Int], isPrerelease: Bool) {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.lowercased().hasPrefix("v") {
+            cleaned.removeFirst()
+        }
+        let dashSplit = cleaned.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let core = String(dashSplit.first ?? "")
+        let isPrerelease = dashSplit.count > 1 && !dashSplit[1].isEmpty
+        let parts = core.split(separator: ".").map { seg -> Int in
+            let digits = seg.prefix { $0.isNumber }
+            return Int(digits) ?? 0
+        }
+        return (parts.isEmpty ? [0] : parts, isPrerelease)
+    }
+
+    static func isVersion(_ remote: String, newerThan local: String) -> Bool {
+        let r = parseVersion(remote)
+        let l = parseVersion(local)
+        let count = max(r.parts.count, l.parts.count)
+        for idx in 0..<count {
+            let rv = idx < r.parts.count ? r.parts[idx] : 0
+            let lv = idx < l.parts.count ? l.parts[idx] : 0
+            if rv != lv {
+                return rv > lv
+            }
+        }
+        // Même version numérique : stable > pré-release
+        return l.isPrerelease && !r.isPrerelease
+    }
+
+    private static var hostArchToken: String {
+        #if arch(arm64)
+        return "arm64"
+        #elseif arch(x86_64)
+        return "x86_64"
+        #else
+        return "arm64"
+        #endif
+    }
+
+    private static func selectAsset(from assets: [GitHubAsset]) -> GitHubAsset? {
+        let arch = hostArchToken
+        let dmgs = assets.filter { $0.name.lowercased().hasSuffix(".dmg") }
+        if let exactDmg = dmgs.first(where: { $0.name.lowercased().contains(arch) }) {
+            return exactDmg
+        }
+        if let anyDmg = dmgs.first {
+            return anyDmg
+        }
+        let zips = assets.filter { $0.name.lowercased().hasSuffix(".zip") }
+        if let exactZip = zips.first(where: { $0.name.lowercased().contains(arch) }) {
+            return exactZip
+        }
+        return zips.first
+    }
+
+    private static func extractSha256Hex(from text: String, preferredAssetName: String) -> String? {
+        let lines = text.components(separatedBy: .newlines)
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if trimmed.localizedCaseInsensitiveContains(preferredAssetName),
+               let hex = firstSha256Hex(in: trimmed) {
+                return hex
+            }
+        }
+        if lines.filter({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }).count == 1 {
+            return firstSha256Hex(in: text)
+        }
+        return nil
+    }
+
+    private static func firstSha256Hex(in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: "\\b([A-Fa-f0-9]{64})\\b") else {
+            return nil
+        }
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, range: nsRange),
+              let range = Range(match.range(at: 1), in: text) else {
+            return nil
+        }
+        return String(text[range]).lowercased()
+    }
+
+    private func resolveExpectedSha256(
+        for asset: GitHubAsset,
+        in assets: [GitHubAsset],
+        userAgent: String,
+        completion: @escaping (String?) -> Void
+    ) {
+        if let digest = asset.digest?.trimmingCharacters(in: .whitespacesAndNewlines),
+           digest.lowercased().hasPrefix("sha256:"),
+           let hex = Self.firstSha256Hex(in: digest) {
+            completion(hex)
+            return
+        }
+
+        let sidecar = assets.first(where: { $0.name.lowercased() == "\(asset.name.lowercased()).sha256" })
+            ?? assets.first(where: { $0.name.uppercased() == "SHA256SUMS.TXT" || $0.name.lowercased() == "sha256sums.txt" })
+
+        guard let sidecarAsset = sidecar, let url = URL(string: sidecarAsset.browser_download_url) else {
+            completion(nil)
+            return
+        }
+
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10.0
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let data = data,
+                  let text = String(data: data, encoding: .utf8) else {
+                completion(nil)
+                return
+            }
+            completion(Self.extractSha256Hex(from: text, preferredAssetName: asset.name))
+        }.resume()
+    }
+
+    // MARK: - Public Entry Point
+
+    func checkForUpdates(interactive: Bool) {
+        guard !isChecking, !isUpdating, let appDelegate = appDelegate else { return }
+        isChecking = true
+
+        let repo = appDelegate.githubRepo
+        let currentVersion = appDelegate.currentAppVersion
+        let userAgent = "ZLCompta-macOS-Updater/\(currentVersion)"
+        guard let apiURL = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
+            isChecking = false
+            return
+        }
+
+        var req = URLRequest(url: apiURL)
+        req.timeoutInterval = 15.0
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isChecking = false
+
+                if let error = error {
+                    if interactive {
+                        self.showInfoAlert(
+                            title: "Impossible de vérifier les mises à jour",
+                            message: "Connexion à GitHub impossible (\(error.localizedDescription)). Vérifiez votre accès Internet et réessayez."
+                        )
+                    }
+                    return
+                }
+
+                guard let http = response as? HTTPURLResponse else {
+                    if interactive {
+                        self.showInfoAlert(
+                            title: "Réponse invalide",
+                            message: "Le serveur de mises à jour n'a pas renvoyé de réponse valide."
+                        )
+                    }
+                    return
+                }
+
+                guard (200..<300).contains(http.statusCode), let data = data else {
+                    if interactive {
+                        let detail = http.statusCode == 404
+                            ? "Aucune version publiée n'a encore été trouvée sur GitHub Releases."
+                            : "GitHub a renvoyé le code HTTP \(http.statusCode)."
+                        self.showInfoAlert(title: "Vérification des mises à jour", message: detail)
+                    }
+                    return
+                }
+
+                guard let release = try? JSONDecoder().decode(GitHubRelease.self, from: data) else {
+                    if interactive {
+                        self.showInfoAlert(
+                            title: "Format inattendu",
+                            message: "Impossible de lire les informations de la dernière version."
+                        )
+                    }
+                    return
+                }
+
+                guard Self.isVersion(release.tag_name, newerThan: currentVersion) else {
+                    if interactive {
+                        self.showInfoAlert(
+                            title: "ZLCompta est à jour",
+                            message: "Vous utilisez déjà la dernière version disponible (v\(currentVersion))."
+                        )
+                    }
+                    return
+                }
+
+                if !interactive {
+                    let skipped = UserDefaults.standard.string(forKey: self.skippedVersionKey) ?? ""
+                    if !skipped.isEmpty && !Self.isVersion(release.tag_name, newerThan: skipped) {
+                        return
+                    }
+                }
+
+                self.presentUpdatePrompt(release: release, currentVersion: currentVersion, interactive: interactive)
+            }
+        }.resume()
+    }
+
+    private func presentUpdatePrompt(release: GitHubRelease, currentVersion: String, interactive: Bool) {
+        let asset = Self.selectAsset(from: release.assets)
+        let remoteVersion = release.tag_name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notesRaw = (release.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let notesExcerpt: String
+        if notesRaw.isEmpty {
+            notesExcerpt = "Nouvelle version disponible sur GitHub Releases."
+        } else if notesRaw.count > 500 {
+            notesExcerpt = String(notesRaw.prefix(500)) + "…"
+        } else {
+            notesExcerpt = notesRaw
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Nouvelle version disponible : ZLCompta \(remoteVersion)"
+        alert.informativeText = """
+        Version installée : v\(currentVersion) → Nouvelle version : \(remoteVersion)
+
+        \(notesExcerpt)
+
+        Vos dossiers comptables (~/Library/Application Support/ZLCompta) sont intégralement conservés lors de la mise à jour.
+        """
+
+        if asset != nil {
+            alert.addButton(withTitle: "Mettre à jour et relancer")
+        } else {
+            alert.addButton(withTitle: "Ouvrir la page de téléchargement")
+        }
+        alert.addButton(withTitle: "Plus tard")
+        if !interactive {
+            alert.addButton(withTitle: "Ignorer cette version")
+        }
+
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            if let asset = asset {
+                startInPlaceUpdate(release: release, asset: asset)
+            } else if let pageURL = URL(string: release.html_url) {
+                NSWorkspace.shared.open(pageURL)
+            }
+        } else if response == .alertThirdButtonReturn {
+            UserDefaults.standard.set(remoteVersion, forKey: skippedVersionKey)
+        }
+    }
+
+    // MARK: - Pre-flight, Download & Atomic Replace
+
+    private func startInPlaceUpdate(release: GitHubRelease, asset: GitHubAsset) {
+        let bundleURL = Bundle.main.bundleURL.standardizedFileURL
+        let bundlePath = bundleURL.path
+
+        if bundlePath.hasPrefix("/Volumes/") || bundlePath.contains("AppTranslocation") {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Déplacez d'abord ZLCompta dans Applications"
+            alert.informativeText = """
+            ZLCompta est actuellement lancée depuis une image disque ou un emplacement temporaire (\(bundlePath)).
+            Glissez d'abord ZLCompta.app dans le dossier Applications, puis relancez la mise à jour depuis Applications.
+            """
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return
+        }
+
+        let parentDir = bundleURL.deletingLastPathComponent()
+        guard FileManager.default.isWritableFile(atPath: parentDir.path) else {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Droits insuffisants sur \(parentDir.lastPathComponent)"
+            alert.informativeText = "ZLCompta ne peut pas remplacer automatiquement l'application dans \(parentDir.path). Voulez-vous ouvrir la page de téléchargement GitHub ?"
+            alert.addButton(withTitle: "Ouvrir GitHub Releases")
+            alert.addButton(withTitle: "Annuler")
+            if alert.runModal() == .alertFirstButtonReturn, let url = URL(string: release.html_url) {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
+
+        guard let downloadURL = URL(string: asset.browser_download_url) else {
+            showErrorAlert(title: "URL invalide", message: "Le lien de téléchargement de \(asset.name) est invalide.")
+            return
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ZLCompta-Update-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        } catch {
+            showErrorAlert(title: "Erreur temporaire", message: "Impossible de créer le dossier temporaire : \(error.localizedDescription)")
+            return
+        }
+
+        isUpdating = true
+        activeTempDir = tempDir
+        pendingAsset = asset
+        pendingRelease = release
+        expectedSha256 = nil
+        downloadedFileURL = nil
+
+        showProgressWindow(initialStatus: "Préparation de la mise à jour \(release.tag_name)…")
+
+        let currentVersion = appDelegate?.currentAppVersion ?? "0.0.1"
+        let userAgent = "ZLCompta-macOS-Updater/\(currentVersion)"
+
+        resolveExpectedSha256(for: asset, in: release.assets, userAgent: userAgent) { [weak self] shaHex in
+            DispatchQueue.main.async {
+                guard let self = self, self.isUpdating else { return }
+                self.expectedSha256 = shaHex
+
+                let cfg = URLSessionConfiguration.ephemeral
+                cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+                let session = URLSession(configuration: cfg, delegate: self, delegateQueue: .main)
+                self.downloadSession = session
+
+                var req = URLRequest(url: downloadURL)
+                req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+                let task = session.downloadTask(with: req)
+                self.downloadTask = task
+                self.updateProgressUI(status: "Téléchargement de \(asset.name)…", fraction: nil)
+                task.resume()
+            }
+        }
+    }
+
+    private func showProgressWindow(initialStatus: String) {
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 130),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "Mise à jour ZLCompta"
+        win.center()
+        win.isReleasedWhenClosed = false
+
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 130))
+
+        let label = NSTextField(labelWithString: initialStatus)
+        label.frame = NSRect(x: 20, y: 84, width: 380, height: 22)
+        label.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        label.lineBreakMode = .byTruncatingMiddle
+        content.addSubview(label)
+
+        let bar = NSProgressIndicator(frame: NSRect(x: 20, y: 54, width: 380, height: 18))
+        bar.isIndeterminate = true
+        bar.minValue = 0
+        bar.maxValue = 1
+        bar.startAnimation(nil)
+        content.addSubview(bar)
+
+        let btn = NSButton(title: "Annuler", target: self, action: #selector(cancelActiveUpdate))
+        btn.frame = NSRect(x: 310, y: 14, width: 90, height: 28)
+        btn.bezelStyle = .rounded
+        content.addSubview(btn)
+
+        win.contentView = content
+        win.makeKeyAndOrderFront(nil)
+
+        progressWindow = win
+        progressLabel = label
+        progressBar = bar
+        cancelButton = btn
+    }
+
+    private func updateProgressUI(status: String, fraction: Double?) {
+        progressLabel?.stringValue = status
+        guard let bar = progressBar else { return }
+        if let fraction = fraction {
+            if bar.isIndeterminate {
+                bar.stopAnimation(nil)
+                bar.isIndeterminate = false
+            }
+            bar.doubleValue = max(0.0, min(1.0, fraction))
+        } else if !bar.isIndeterminate {
+            bar.isIndeterminate = true
+            bar.startAnimation(nil)
+        }
+    }
+
+    private func closeProgressWindow() {
+        progressWindow?.orderOut(nil)
+        progressWindow = nil
+        progressLabel = nil
+        progressBar = nil
+        cancelButton = nil
+    }
+
+    @objc private func cancelActiveUpdate() {
+        downloadTask?.cancel()
+        downloadSession?.invalidateAndCancel()
+        cleanupUpdaterState(removeTempDir: true)
+    }
+
+    private func cleanupUpdaterState(removeTempDir: Bool) {
+        downloadTask = nil
+        downloadSession?.invalidateAndCancel()
+        downloadSession = nil
+        if removeTempDir, let dir = activeTempDir {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        activeTempDir = nil
+        pendingAsset = nil
+        pendingRelease = nil
+        expectedSha256 = nil
+        downloadedFileURL = nil
+        isUpdating = false
+        closeProgressWindow()
+    }
+
+    // MARK: - URLSessionDownloadDelegate
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let totalExpected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : (pendingAsset?.size ?? 0)
+        let writtenMB = Double(totalBytesWritten) / (1024.0 * 1024.0)
+        if totalExpected > 0 {
+            let totalMB = Double(totalExpected) / (1024.0 * 1024.0)
+            let pct = Int((Double(totalBytesWritten) / Double(totalExpected)) * 100.0)
+            updateProgressUI(
+                status: String(format: "Téléchargement… %d %% (%.1f Mo / %.1f Mo)", pct, writtenMB, totalMB),
+                fraction: Double(totalBytesWritten) / Double(totalExpected)
+            )
+        } else {
+            updateProgressUI(
+                status: String(format: "Téléchargement… %.1f Mo reçus", writtenMB),
+                fraction: nil
+            )
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard let tempDir = activeTempDir, let asset = pendingAsset else { return }
+        let dest = tempDir.appendingPathComponent(asset.name)
+        do {
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: location, to: dest)
+            downloadedFileURL = dest
+        } catch {
+            downloadedFileURL = nil
+            DispatchQueue.main.async { [weak self] in
+                self?.cleanupUpdaterState(removeTempDir: true)
+                self?.showErrorAlert(title: "Erreur de téléchargement", message: "Impossible d'enregistrer l'archive : \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error = error {
+            let nsErr = error as NSError
+            let cancelled = nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled
+            cleanupUpdaterState(removeTempDir: true)
+            if !cancelled {
+                showErrorAlert(title: "Échec du téléchargement", message: error.localizedDescription)
+            }
+            return
+        }
+
+        guard let fileURL = downloadedFileURL,
+              let tempDir = activeTempDir,
+              let asset = pendingAsset else {
+            cleanupUpdaterState(removeTempDir: true)
+            showErrorAlert(title: "Mise à jour interrompue", message: "Le fichier téléchargé est introuvable.")
+            return
+        }
+
+        let expectedHash = expectedSha256
+        cancelButton?.isEnabled = false
+        updateProgressUI(status: "Vérification de l'intégrité et extraction…", fraction: nil)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.verifyExtractAndApply(
+                downloadedFile: fileURL,
+                assetName: asset.name,
+                expectedSha256: expectedHash,
+                tempDir: tempDir
+            )
+        }
+    }
+
+    // MARK: - Verification, Extraction & Relaunch
+
+    private static func computeSha256(fileURL: URL) throws -> String {
+        let fh = try FileHandle(forReadingFrom: fileURL)
+        defer { try? fh.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try fh.read(upToCount: 1024 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    @discardableResult
+    private static func runProcess(_ launchPath: String, _ arguments: [String]) -> (status: Int32, output: String) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: launchPath)
+        proc.arguments = arguments
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            let text = String(data: data, encoding: .utf8) ?? ""
+            return (proc.terminationStatus, text)
+        } catch {
+            return (-1, error.localizedDescription)
+        }
+    }
+
+    private static func findAppBundle(in rootDir: URL) -> URL? {
+        let fm = FileManager.default
+        let preferred = rootDir.appendingPathComponent("ZLCompta.app")
+        if fm.fileExists(atPath: preferred.path) {
+            return preferred
+        }
+        if let entries = try? fm.contentsOfDirectory(at: rootDir, includingPropertiesForKeys: nil) {
+            if let top = entries.first(where: { $0.pathExtension.lowercased() == "app" }) {
+                return top
+            }
+            for sub in entries {
+                if let subEntries = try? fm.contentsOfDirectory(at: sub, includingPropertiesForKeys: nil),
+                   let nested = subEntries.first(where: { $0.pathExtension.lowercased() == "app" }) {
+                    return nested
+                }
+            }
+        }
+        return nil
+    }
+
+    private func verifyExtractAndApply(
+        downloadedFile: URL,
+        assetName: String,
+        expectedSha256: String?,
+        tempDir: URL
+    ) {
+        do {
+            if let expected = expectedSha256 {
+                let actual = try Self.computeSha256(fileURL: downloadedFile)
+                guard actual.lowercased() == expected.lowercased() else {
+                    throw NSError(
+                        domain: "ZLComptaUpdater",
+                        code: 10,
+                        userInfo: [NSLocalizedDescriptionKey: "Empreinte SHA-256 invalide (attendue : \(expected.prefix(12))…, obtenue : \(actual.prefix(12))…)."]
+                    )
+                }
+            }
+
+            let stagedDir = tempDir.appendingPathComponent("staged", isDirectory: true)
+            try FileManager.default.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+            let stagedApp = stagedDir.appendingPathComponent("ZLCompta.app", isDirectory: true)
+
+            if assetName.lowercased().hasSuffix(".dmg") {
+                let mountDir = tempDir.appendingPathComponent("mount", isDirectory: true)
+                try FileManager.default.createDirectory(at: mountDir, withIntermediateDirectories: true)
+
+                let attachRes = Self.runProcess(
+                    "/usr/bin/hdiutil",
+                    ["attach", downloadedFile.path, "-nobrowse", "-readonly", "-mountpoint", mountDir.path]
+                )
+                guard attachRes.status == 0 else {
+                    throw NSError(
+                        domain: "ZLComptaUpdater",
+                        code: 20,
+                        userInfo: [NSLocalizedDescriptionKey: "Impossible de monter l'image disque : \(attachRes.output)"]
+                    )
+                }
+                defer {
+                    _ = Self.runProcess("/usr/bin/hdiutil", ["detach", mountDir.path, "-force"])
+                }
+
+                guard let mountedApp = Self.findAppBundle(in: mountDir) else {
+                    throw NSError(
+                        domain: "ZLComptaUpdater",
+                        code: 21,
+                        userInfo: [NSLocalizedDescriptionKey: "ZLCompta.app est introuvable dans l'image disque."]
+                    )
+                }
+
+                let dittoRes = Self.runProcess("/usr/bin/ditto", [mountedApp.path, stagedApp.path])
+                guard dittoRes.status == 0 else {
+                    throw NSError(
+                        domain: "ZLComptaUpdater",
+                        code: 22,
+                        userInfo: [NSLocalizedDescriptionKey: "Échec de copie de la mise à jour : \(dittoRes.output)"]
+                    )
+                }
+            } else {
+                let extractDir = tempDir.appendingPathComponent("extract", isDirectory: true)
+                try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+                let unzipRes = Self.runProcess("/usr/bin/ditto", ["-xk", downloadedFile.path, extractDir.path])
+                guard unzipRes.status == 0 else {
+                    throw NSError(
+                        domain: "ZLComptaUpdater",
+                        code: 23,
+                        userInfo: [NSLocalizedDescriptionKey: "Impossible d'extraire l'archive ZIP : \(unzipRes.output)"]
+                    )
+                }
+                guard let foundApp = Self.findAppBundle(in: extractDir) else {
+                    throw NSError(
+                        domain: "ZLComptaUpdater",
+                        code: 24,
+                        userInfo: [NSLocalizedDescriptionKey: "ZLCompta.app est introuvable dans l'archive ZIP."]
+                    )
+                }
+                if foundApp.standardizedFileURL != stagedApp.standardizedFileURL {
+                    let moveRes = Self.runProcess("/usr/bin/ditto", [foundApp.path, stagedApp.path])
+                    guard moveRes.status == 0 else {
+                        throw NSError(
+                            domain: "ZLComptaUpdater",
+                            code: 25,
+                            userInfo: [NSLocalizedDescriptionKey: "Échec de préparation du bundle : \(moveRes.output)"]
+                        )
+                    }
+                }
+            }
+
+            let fm = FileManager.default
+            let execMain = stagedApp.appendingPathComponent("Contents/MacOS/ZLCompta").path
+            let execBackend = stagedApp.appendingPathComponent("Contents/Resources/backend/zlcompta-backend").path
+            guard fm.isExecutableFile(atPath: execMain), fm.isExecutableFile(atPath: execBackend) else {
+                throw NSError(
+                    domain: "ZLComptaUpdater",
+                    code: 30,
+                    userInfo: [NSLocalizedDescriptionKey: "Le nouveau bundle ZLCompta.app est incomplet ou non exécutable."]
+                )
+            }
+
+            let targetApp = Bundle.main.bundleURL.standardizedFileURL
+            let scriptURL = tempDir.appendingPathComponent("apply_update.sh")
+            let scriptBody = """
+            #!/bin/sh
+            APP_PID="$1"
+            STAGED_APP="$2"
+            TARGET_APP="$3"
+            TEMP_DIR="$4"
+            LOG_FILE="$5"
+            BACKUP_APP="${TARGET_APP}.backup-update"
+
+            i=0
+            while [ "$i" -lt 150 ]; do
+              if ! /bin/kill -0 "$APP_PID" 2>/dev/null; then
+                break
+              fi
+              /bin/sleep 0.1
+              i=$((i + 1))
+            done
+
+            /bin/rm -rf "$BACKUP_APP"
+            if [ -e "$TARGET_APP" ]; then
+              if ! /bin/mv "$TARGET_APP" "$BACKUP_APP" 2>>"$LOG_FILE"; then
+                echo "Erreur de sauvegarde avant remplacement de $TARGET_APP" >> "$LOG_FILE"
+                /bin/rm -rf "$TEMP_DIR"
+                exit 1
+              fi
+            fi
+
+            if /usr/bin/ditto "$STAGED_APP" "$TARGET_APP" 2>>"$LOG_FILE"; then
+              /bin/rm -rf "$BACKUP_APP"
+              /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
+              /bin/rm -rf "$TEMP_DIR"
+              /usr/bin/open -n "$TARGET_APP"
+              exit 0
+            else
+              echo "Échec de copie vers $TARGET_APP — restauration automatique." >> "$LOG_FILE"
+              /bin/rm -rf "$TARGET_APP"
+              if [ -e "$BACKUP_APP" ]; then
+                /bin/mv "$BACKUP_APP" "$TARGET_APP" 2>>"$LOG_FILE" || true
+              fi
+              /bin/rm -rf "$TEMP_DIR"
+              exit 1
+            fi
+            """
+            try scriptBody.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.updateProgressUI(status: "Installation de la mise à jour et redémarrage…", fraction: 1.0)
+                let updateLog = self.appDelegate?.logsDirectoryURL.appendingPathComponent("updater.log").path
+                    ?? "/tmp/zlcompta-updater.log"
+
+                self.appDelegate?.stopBackendForUpdate()
+
+                let relay = Process()
+                relay.executableURL = URL(fileURLWithPath: "/bin/sh")
+                relay.arguments = [
+                    scriptURL.path,
+                    String(ProcessInfo.processInfo.processIdentifier),
+                    stagedApp.path,
+                    targetApp.path,
+                    tempDir.path,
+                    updateLog,
+                ]
+                relay.standardInput = FileHandle.nullDevice
+                relay.standardOutput = FileHandle.nullDevice
+                relay.standardError = FileHandle.nullDevice
+
+                do {
+                    try relay.run()
+                    self.cleanupUpdaterState(removeTempDir: false)
+                    NSApp.terminate(nil)
+                } catch {
+                    self.cleanupUpdaterState(removeTempDir: true)
+                    self.showErrorAlert(title: "Échec du redémarrage", message: error.localizedDescription)
+                }
+            }
+        } catch {
+            DispatchQueue.main.async { [weak self] in
+                self?.cleanupUpdaterState(removeTempDir: true)
+                self?.showErrorAlert(title: "Échec de la mise à jour", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func showInfoAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    private func showErrorAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 }
 

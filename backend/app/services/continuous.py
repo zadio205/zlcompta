@@ -5,7 +5,6 @@ Continuous Accounting (Comptabilité Continue) :
 - Génération automatique des écritures de cut-off (CCA 486, PCA 487, FNP 4081, FAE 4181)
 - Trésorerie prédictive 3-états (Scénarios Central / Optimiste / Stress Test sur 6 mois)
 """
-from datetime import date
 from sqlalchemy.orm import Session
 from ..models import FixedAsset, FiscalYear, JournalEntry
 from ..schemas import CutoffCreateRequest, JournalEntryCreate

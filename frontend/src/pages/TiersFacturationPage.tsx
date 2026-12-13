@@ -44,7 +44,7 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
   const [docPartyId, setDocPartyId] = useState('')
   const [docDesc, setDocDesc] = useState('Prestation conseil & accompagnement')
   const [docHt, setDocHt] = useState('2500')
-  const [docTvaRate, setDocTvaRate] = useState('20')
+  const docTvaRate = '20'
 
   const load = () => {
     Promise.all([api.getCrm(company.id, fy.id), api.getAuxiliaryBalance(company.id, fy.id)])

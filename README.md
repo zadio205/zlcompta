@@ -7,13 +7,14 @@
 
 La version installable native pour **macOS (Apple Silicon M1/M2/M3/M4 — macOS 13.0+)** est disponible en téléchargement direct :
 
-- **[Télécharger ZLCompta pour macOS (.dmg — Apple Silicon)](https://github.com/zadio205/zlcompta/releases/latest/download/ZLCompta-3.0.0-macOS-arm64.dmg)**
+- **[Télécharger ZLCompta pour macOS (.dmg — Apple Silicon)](https://github.com/zadio205/zlcompta/releases/latest/download/ZLCompta-0.0.1-macOS-arm64.dmg)**
 - [Voir toutes les versions et notes de publication (GitHub Releases)](https://github.com/zadio205/zlcompta/releases/latest)
 
-### Installation sur macOS
-1. Téléchargez et ouvrez le fichier **`ZLCompta-3.0.0-macOS-arm64.dmg`**.
+### Installation et mise à jour sur macOS
+1. Téléchargez et ouvrez le fichier **`ZLCompta-0.0.1-macOS-arm64.dmg`**.
 2. Glissez **`ZLCompta.app`** dans le dossier **`Applications`**.
 3. Au premier lancement (application signée localement hors App Store) : faites un **clic droit → Ouvrir** sur `ZLCompta.app` dans `Applications` (ou autorisez-la dans *Réglages Système → Confidentialité et sécurité*).
+4. **Mises à jour intégrées en 1 clic** : une fois installée dans `Applications`, ZLCompta vérifie automatiquement les nouvelles versions sur GitHub Releases au démarrage (ou manuellement via le menu **ZLCompta → Rechercher des mises à jour…** / `⌘U`), télécharge et vérifie l'empreinte SHA-256, remplace l'application sans toucher à vos données et redémarre automatiquement.
 
 > Aucune installation de Python ou Node.js n'est requise : le backend FastAPI, l'interface React et les référentiels fiscaux sont intégrés dans l'application. Vos données comptables restent **100 % locales** dans `~/Library/Application Support/ZLCompta/`.
 
@@ -53,8 +54,10 @@ cd backend && .venv/bin/python -m pytest -q
 ## Build macOS (`.app` + `.dmg`)
 
 ```bash
-./packaging/macos/build_macos_app.sh
+./packaging/macos/build_macos_app.sh --version 0.0.2
 ```
+
+Génère `dist/ZLCompta.app`, `dist/ZLCompta-<version>-macOS-arm64.dmg` et `dist/ZLCompta-<version>-macOS-arm64.dmg.sha256` prêts à joindre à une GitHub Release.
 
 ## Licence
 

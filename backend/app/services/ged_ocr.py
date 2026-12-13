@@ -3,20 +3,17 @@ OCR Factures & GED (Dossier Permanent / Dossier Annuel) — inspiré de Pennylan
 - Extraction automatique depuis PDF (via pypdf) ou texte : Fournisseur, SIREN, Date, N° Facture, HT, TVA, TTC, compte PCG suggéré
 - Stockage GED local (`backend/data/ged/`) avec consultation inline côte-à-côte en saisie
 """
-import io
 import json
 import re
 from datetime import date, datetime
-from pathlib import Path
 from typing import List, Optional
 from fastapi import HTTPException
-from pypdf import PdfReader
 from sqlalchemy.orm import Session
 from ..database import DATA_DIR
 from ..models import Account, FiscalYear, GedDocument, SupplierOcrRule, ThirdParty
 from ..schemas import JournalEntryCreate
 from .accounting import create_journal_entry
-from .ocr_engine import extract_invoice_with_free_ocr, get_ocr_engine_status
+from .ocr_engine import extract_invoice_with_free_ocr
 from .paf import append_audit_block
 
 GED_DIR = DATA_DIR / "ged"
@@ -28,19 +25,6 @@ def normalize_siren(raw: Optional[str]) -> str:
     if len(digits) >= 9:
         return digits[:9]
     return digits
-
-
-def _infer_supplier_name(text: str, filename: str) -> str:
-    for line in (text or "").splitlines():
-        clean = line.strip()
-        if not clean or len(clean) < 3:
-            continue
-        low = clean.lower()
-        if low.startswith(("facture", "siren", "siret", "date", "total", "montant", "ht", "tva", "ttc", "n°", "ref")):
-            continue
-        return clean[:120]
-    stem = Path(filename or "Fournisseur").stem
-    return re.sub(r"[_\-]+", " ", stem).strip()[:120] or "Fournisseur OCR"
 
 
 def extract_invoice_ocr_from_bytes(file_bytes: bytes, filename: str, db: Optional[Session] = None) -> dict:

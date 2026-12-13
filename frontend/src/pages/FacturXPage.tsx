@@ -17,7 +17,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
   const [party, setParty] = useState('')
   const [siren, setSiren] = useState('552100554')
   const [ht, setHt] = useState('')
-  const [tvaRate, setTvaRate] = useState('20')
+  const tvaRate = '20'
   const [opCat, setOpCat] = useState('SERVICES')
   const [eRep, setERep] = useState(false)
   const [xmlInput, setXmlInput] = useState('')

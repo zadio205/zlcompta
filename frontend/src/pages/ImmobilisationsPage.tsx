@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Download, Plus, CheckCircle2, AlertTriangle, ArrowRightLeft, X } from 'lucide-react'
+import { Download, Plus, CheckCircle2, AlertTriangle, ArrowRightLeft, Upload, Sparkles, X } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { Company, FiscalYear } from '../types'
 
@@ -23,9 +23,23 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
   const [disposeDate, setDisposeDate] = useState(fy.end_date)
   const [disposePrice, setDisposePrice] = useState('5000')
   const [disposing, setDisposing] = useState(false)
+  const [suggestions, setSuggestions] = useState<any[]>([])
+  const [selectedKeys, setSelectedKeys] = useState<Record<string, boolean>>({})
+  const [applyingSuggestions, setApplyingSuggestions] = useState(false)
+  const [importingFile, setImportingFile] = useState(false)
 
   const load = () => {
-    api.getAssetsFull(company.id, fy.id).then(setData)
+    Promise.all([
+      api.getAssetsFull(company.id, fy.id),
+      api.getFecPostImportSuggestions(company.id, fy.id).catch(() => ({ assets: [] })),
+    ]).then(([ov, sug]) => {
+      setData(ov)
+      const list = sug?.assets || []
+      setSuggestions(list)
+      const nextSel: Record<string, boolean> = {}
+      for (const s of list) nextSel[s.key] = true
+      setSelectedKeys(nextSel)
+    })
   }
 
   useEffect(() => {
@@ -49,6 +63,41 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
     setName('')
     setVal('')
     load()
+  }
+
+  const handleImportTabular = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    setImportingFile(true)
+    setMsg('')
+    try {
+      const res = await api.importAssetsFile(company.id, f)
+      setMsg(
+        `Import fichier d'immobilisations : ${res.imported_count} bien(s) créé(s), ${res.skipped_count} doublon(s) ignoré(s) ✓`
+      )
+      load()
+    } catch (err: any) {
+      setMsg(err.message || 'Erreur import fichier immobilisations.')
+    } finally {
+      setImportingFile(false)
+    }
+  }
+
+  const handleApplyAssetSuggestions = async () => {
+    const chosen = suggestions.filter((s) => selectedKeys[s.key])
+    if (!chosen.length) return
+    setApplyingSuggestions(true)
+    setMsg('')
+    try {
+      const res = await api.applyFecPostImportSuggestions(company.id, { assets: chosen })
+      setMsg(`${res.assets_created} fiche(s) d'immobilisation générée(s) depuis le FEC en 1 clic ✓`)
+      load()
+    } catch (err: any) {
+      setMsg(err.message || 'Erreur création fiches FEC.')
+    } finally {
+      setApplyingSuggestions(false)
+    }
   }
 
   const openDisposeModal = (asset: any) => {
@@ -104,20 +153,123 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
         </p>
       </div>
 
-      {/* 5 PDF Export Bar */}
-      <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 flex flex-wrap gap-2.5">
-        {pdfButtons.map((b) => (
+      {/* 5 PDF Export + Import CSV/Excel Bar */}
+      <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap gap-2">
+          {pdfButtons.map((b) => (
+            <a
+              key={b.id}
+              href={api.getAssetPdfUrl(company.id, fy.id, b.id)}
+              download
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-pistache-100 dark:bg-pistache-500/20 text-pistache-900 dark:text-pistache-200 hover:bg-pistache-200 transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {b.label}
+            </a>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
           <a
-            key={b.id}
-            href={api.getAssetPdfUrl(company.id, fy.id, b.id)}
+            href={api.getAssetImportTemplateUrl(company.id)}
             download
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-pistache-100 dark:bg-pistache-500/20 text-pistache-900 dark:text-pistache-200 hover:bg-pistache-200 transition"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-[#dce6d2] dark:border-forest-700 hover:bg-[#f5f8f1] dark:hover:bg-forest-800 text-[#445949] dark:text-slate-200 transition"
           >
             <Download className="w-3.5 h-3.5" />
-            {b.label}
+            Modèle CSV
           </a>
-        ))}
+          <label className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-90 cursor-pointer transition">
+            <Upload className="w-3.5 h-3.5" />
+            {importingFile ? 'Import...' : 'Importer CSV / Excel (.xlsx)'}
+            <input type="file" accept=".csv,.xlsx,.xlsm,.txt" onChange={handleImportTabular} className="hidden" />
+          </label>
+        </div>
       </div>
+
+      {/* Assistant Reprise FEC : pré-création 1 clic depuis comptes 20x / 21x / 23x */}
+      {suggestions.length > 0 && (
+        <div className="bg-pistache-50/70 dark:bg-pistache-500/10 rounded-2xl border border-pistache-300 dark:border-pistache-700 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold text-[#14291a] dark:text-white flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-pistache-700" />
+                {suggestions.length} immobilisation(s) détectée(s) dans le FEC / Comptabilité (20x / 21x / 23x) sans fiche
+              </div>
+              <div className="text-[11px] text-[#5c7361] dark:text-slate-400">
+                Ajustez si besoin la durée ou le mode d'amortissement puis cliquez sur Créer pour résorber les écarts de rapprochement.
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={applyingSuggestions || !suggestions.some((s) => selectedKeys[s.key])}
+              onClick={handleApplyAssetSuggestions}
+              className="px-3.5 py-2 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-45"
+            >
+              {applyingSuggestions ? 'Création...' : `Créer en 1 clic (${suggestions.filter((s) => selectedKeys[s.key]).length})`}
+            </button>
+          </div>
+          <div className="max-h-52 overflow-y-auto rounded-xl bg-white dark:bg-forest-900 border border-[#dce6d2] dark:border-forest-700">
+            <table className="w-full text-[11px]">
+              <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase text-[#5c7361]">
+                <tr>
+                  <th className="px-3 py-2 text-left">Sel.</th>
+                  <th className="px-3 py-2 text-left">Libellé</th>
+                  <th className="px-3 py-2 text-left">Compte</th>
+                  <th className="px-3 py-2 text-left">Origine / Date</th>
+                  <th className="px-3 py-2 text-right">Brut (€)</th>
+                  <th className="px-3 py-2 text-left">Durée & Mode</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
+                {suggestions.map((s, idx) => (
+                  <tr key={s.key}>
+                    <td className="px-3 py-1.5">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedKeys[s.key])}
+                        onChange={(e) => setSelectedKeys((prev) => ({ ...prev, [s.key]: e.target.checked }))}
+                        className="accent-pistache-600"
+                      />
+                    </td>
+                    <td className="px-3 py-1.5 font-semibold truncate max-w-[200px]">{s.name}</td>
+                    <td className="px-3 py-1.5 num">{s.asset_account}</td>
+                    <td className="px-3 py-1.5 num text-[#5c7361]">
+                      {s.origin === 'A_NOUVEAU' ? 'AN' : 'Acq.'} • {s.acquisition_date}
+                    </td>
+                    <td className="px-3 py-1.5 num text-right font-bold">{fmtEur(s.acquisition_value)}</td>
+                    <td className="px-3 py-1.5">
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="number"
+                          min={1}
+                          max={40}
+                          value={s.useful_life_years}
+                          onChange={(e) => {
+                            const v = Math.max(1, parseInt(e.target.value) || 5)
+                            setSuggestions((prev) => prev.map((it, i) => (i === idx ? { ...it, useful_life_years: v } : it)))
+                          }}
+                          className="w-12 num px-1.5 py-0.5 rounded border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                        />
+                        <select
+                          value={s.method}
+                          onChange={(e) => {
+                            const m = e.target.value
+                            setSuggestions((prev) => prev.map((it, i) => (i === idx ? { ...it, method: m } : it)))
+                          }}
+                          className="px-1.5 py-0.5 rounded border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                        >
+                          <option value="LINEAIRE">Linéaire</option>
+                          <option value="DEGRESSIF">Dégressif</option>
+                          <option value="DEROGATOIRE">Dérog.</option>
+                        </select>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {msg && (
         <div className="p-3.5 rounded-xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-300 text-xs font-semibold text-pistache-900 dark:text-pistache-200">

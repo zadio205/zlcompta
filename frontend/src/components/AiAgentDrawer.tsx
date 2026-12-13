@@ -3,8 +3,6 @@ import {
   ArrowRight,
   Bot,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Cloud,
   Cpu,
   KeyRound,
@@ -15,7 +13,6 @@ import {
   Settings2,
   Sparkles,
   Trash2,
-  Wrench,
   X,
 } from 'lucide-react'
 import { api } from '../api/client'
@@ -37,7 +34,6 @@ interface ChatItem {
   content: string
   modelUsed?: string
   mode?: string
-  toolsUsed?: { tool: string; args: any; result: any }[]
   uiActions?: { type: string; page?: PageId; reason?: string }[]
 }
 
@@ -50,27 +46,256 @@ const QUICK_PROMPTS = [
   { label: 'Lettrage auto 401/411', prompt: 'Lance le lettrage automatique en masse sur les comptes clients 411 et fournisseurs 401.' },
 ]
 
+function sanitizeAgentContent(text: string): string {
+  return String(text || '')
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+    .replace(/<\/?think\b[^>]*>/gi, '')
+    .replace(/\r\n/g, '\n')
+    .trim()
+}
+
+function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[] {
+  const tokenRe = /(`[^`]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|(?:^|(?<=[\s(]))_[^_\n]+_(?=$|[\s.,;:!?)]))/g
+  const nodes: React.ReactNode[] = []
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  let idx = 0
+
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(<React.Fragment key={`${keyPrefix}_t_${idx++}`}>{text.slice(lastIndex, match.index)}</React.Fragment>)
+    }
+    const tok = match[0]
+    if (tok.startsWith('`') && tok.endsWith('`') && tok.length >= 2) {
+      nodes.push(
+        <code key={`${keyPrefix}_c_${idx++}`} className="num px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[11px]">
+          {tok.slice(1, -1)}
+        </code>
+      )
+    } else if ((tok.startsWith('**') && tok.endsWith('**')) || (tok.startsWith('__') && tok.endsWith('__'))) {
+      nodes.push(
+        <strong key={`${keyPrefix}_b_${idx++}`} className="font-semibold">
+          {tok.slice(2, -2)}
+        </strong>
+      )
+    } else if ((tok.startsWith('*') && tok.endsWith('*')) || (tok.startsWith('_') && tok.endsWith('_'))) {
+      nodes.push(
+        <em key={`${keyPrefix}_i_${idx++}`} className="italic">
+          {tok.slice(1, -1)}
+        </em>
+      )
+    } else {
+      nodes.push(<React.Fragment key={`${keyPrefix}_r_${idx++}`}>{tok}</React.Fragment>)
+    }
+    lastIndex = tokenRe.lastIndex
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(<React.Fragment key={`${keyPrefix}_end_${idx}`}>{text.slice(lastIndex)}</React.Fragment>)
+  }
+  return nodes
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim()
+  return trimmed.includes('|') && /^\|?[\s:-]+(\|[\s:-]+)+\|?$/.test(trimmed)
+}
+
+function splitTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((c) => c.trim())
+}
+
 function renderFormattedText(text: string): React.ReactNode {
-  return text.split('\n').map((line, idx) => {
-    const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((seg, si) => {
-      if (seg.startsWith('**') && seg.endsWith('**')) {
-        return <strong key={si}>{seg.slice(2, -2)}</strong>
+  const cleaned = sanitizeAgentContent(text)
+  if (!cleaned) return null
+
+  const lines = cleaned.split('\n')
+  const blocks: React.ReactNode[] = []
+  let i = 0
+  let keyIdx = 0
+
+  while (i < lines.length) {
+    const line = lines[i]
+    const trimmed = line.trim()
+
+    if (!trimmed) {
+      i += 1
+      continue
+    }
+
+    // Bloc de code ```
+    if (trimmed.startsWith('```')) {
+      const codeLines: string[] = []
+      i += 1
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i])
+        i += 1
       }
-      if (seg.startsWith('`') && seg.endsWith('`')) {
-        return (
-          <code key={si} className="num px-1 py-0.2 rounded bg-black/5 dark:bg-white/10 text-[11px]">
-            {seg.slice(1, -1)}
-          </code>
-        )
+      if (i < lines.length) i += 1
+      blocks.push(
+        <pre
+          key={`b_${keyIdx++}`}
+          className="p-2.5 rounded-lg bg-black/5 dark:bg-white/5 border border-[#dce6d2] dark:border-forest-700 text-[11px] overflow-x-auto font-mono leading-snug"
+        >
+          <code>{codeLines.join('\n')}</code>
+        </pre>
+      )
+      continue
+    }
+
+    // Tableau Markdown
+    if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+      const headers = splitTableRow(trimmed)
+      i += 2
+      const rows: string[][] = []
+      while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim() !== '') {
+        rows.push(splitTableRow(lines[i]))
+        i += 1
       }
-      return <React.Fragment key={si}>{seg}</React.Fragment>
-    })
-    return (
-      <div key={idx} className={line.trim() === '' ? 'h-2' : 'leading-relaxed'}>
-        {parts}
-      </div>
+      const k = keyIdx++
+      blocks.push(
+        <div key={`b_${k}`} className="overflow-x-auto rounded-lg border border-[#dce6d2] dark:border-forest-700 my-1">
+          <table className="w-full text-[11px] border-collapse">
+            <thead>
+              <tr className="bg-pistache-100/70 dark:bg-forest-700/60 border-b border-[#dce6d2] dark:border-forest-700">
+                {headers.map((h, hi) => (
+                  <th key={hi} className="px-2 py-1 text-left font-bold whitespace-nowrap">
+                    {renderInlineMarkdown(h, `th_${k}_${hi}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, ri) => (
+                <tr key={ri} className="border-t border-[#e6ece0] dark:border-forest-700/70">
+                  {headers.map((_, ci) => (
+                    <td key={ci} className="px-2 py-1 align-top">
+                      {renderInlineMarkdown(r[ci] ?? '', `td_${k}_${ri}_${ci}`)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+      continue
+    }
+
+    // Séparateur horizontal --- / ***
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      blocks.push(<hr key={`b_${keyIdx++}`} className="my-2 border-[#dce6d2] dark:border-forest-700" />)
+      i += 1
+      continue
+    }
+
+    // Titres # ## ### ####
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/)
+    if (headingMatch) {
+      const level = headingMatch[1].length
+      const sizeClass = level === 1 ? 'text-[13px]' : level === 2 ? 'text-xs' : 'text-[11.5px]'
+      const k = keyIdx++
+      blocks.push(
+        <div key={`b_${k}`} className={`${sizeClass} font-bold pt-1 text-[#14291a] dark:text-pistache-200`}>
+          {renderInlineMarkdown(headingMatch[2], `h_${k}`)}
+        </div>
+      )
+      i += 1
+      continue
+    }
+
+    // Citations > ...
+    if (trimmed.startsWith('>')) {
+      const quoteLines: string[] = []
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''))
+        i += 1
+      }
+      const k = keyIdx++
+      blocks.push(
+        <blockquote
+          key={`b_${k}`}
+          className="pl-2.5 border-l-2 border-pistache-500 text-[#445949] dark:text-slate-300 italic space-y-0.5"
+        >
+          {quoteLines.map((ql, qi) => (
+            <div key={qi}>{renderInlineMarkdown(ql, `q_${k}_${qi}`)}</div>
+          ))}
+        </blockquote>
+      )
+      continue
+    }
+
+    // Liste à puces (- / * / •)
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const items: string[] = []
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*•]\s+/, ''))
+        i += 1
+      }
+      const k = keyIdx++
+      blocks.push(
+        <ul key={`b_${k}`} className="list-disc pl-4 space-y-0.5 leading-relaxed">
+          {items.map((it, ii) => (
+            <li key={ii}>{renderInlineMarkdown(it, `ul_${k}_${ii}`)}</li>
+          ))}
+        </ul>
+      )
+      continue
+    }
+
+    // Liste numérotée (1. / 2. ...)
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: string[] = []
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+\.\s+/, ''))
+        i += 1
+      }
+      const k = keyIdx++
+      blocks.push(
+        <ol key={`b_${k}`} className="list-decimal pl-4 space-y-0.5 leading-relaxed">
+          {items.map((it, ii) => (
+            <li key={ii}>{renderInlineMarkdown(it, `ol_${k}_${ii}`)}</li>
+          ))}
+        </ol>
+      )
+      continue
+    }
+
+    // Paragraphe normal (regroupe lignes continues non structurées)
+    const paraLines: string[] = []
+    while (
+      i < lines.length &&
+      lines[i].trim() !== '' &&
+      !lines[i].trim().startsWith('```') &&
+      !/^(#{1,4})\s+/.test(lines[i].trim()) &&
+      !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim()) &&
+      !lines[i].trim().startsWith('>') &&
+      !/^[-*•]\s+/.test(lines[i].trim()) &&
+      !/^\d+\.\s+/.test(lines[i].trim()) &&
+      !(lines[i].trim().includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1]))
+    ) {
+      paraLines.push(lines[i].trim())
+      i += 1
+    }
+    const k = keyIdx++
+    blocks.push(
+      <p key={`b_${k}`} className="leading-relaxed">
+        {paraLines.map((pl, pi) => (
+          <React.Fragment key={pi}>
+            {pi > 0 && <br />}
+            {renderInlineMarkdown(pl, `p_${k}_${pi}`)}
+          </React.Fragment>
+        ))}
+      </p>
     )
-  })
+  }
+
+  return blocks
 }
 
 export const AiAgentDrawer: React.FC<Props> = ({
@@ -108,7 +333,6 @@ export const AiAgentDrawer: React.FC<Props> = ({
   const [messages, setMessages] = useState<ChatItem[]>([])
   const [input, setInput] = useState<string>('')
   const [sending, setSending] = useState<boolean>(false)
-  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({})
   const chatEndRef = useRef<HTMLDivElement | null>(null)
 
   const selectedProviderMeta = useMemo(
@@ -266,7 +490,6 @@ export const AiAgentDrawer: React.FC<Props> = ({
         content: res.reply || 'Aucune réponse générée.',
         modelUsed: res.model_used,
         mode: res.mode,
-        toolsUsed: res.tools_used || [],
         uiActions: res.ui_actions || [],
       }
       setMessages((prev) => [...prev, assistantItem])
@@ -456,42 +679,7 @@ export const AiAgentDrawer: React.FC<Props> = ({
                           : 'bg-[#f6f9f2] dark:bg-forest-800 border border-[#e3ecd9] dark:border-forest-700 text-[#14291a] dark:text-slate-100'
                       }`}
                     >
-                      {m.toolsUsed && m.toolsUsed.length > 0 && (
-                        <div className="mb-2 pb-2 border-b border-[#e3ecd9] dark:border-forest-700 space-y-1">
-                          <div className="flex flex-wrap gap-1">
-                            {m.toolsUsed.map((tu, idx) => {
-                              const k = `${m.id}_${idx}`
-                              const isExp = Boolean(expandedTools[k])
-                              return (
-                                <button
-                                  key={k}
-                                  type="button"
-                                  onClick={() => setExpandedTools((prev) => ({ ...prev, [k]: !prev[k] }))}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-pistache-100 dark:bg-pistache-500/20 text-pistache-900 dark:text-pistache-200 text-[10px] font-bold cursor-pointer"
-                                >
-                                  <Wrench className="w-2.5 h-2.5" />
-                                  {tu.tool}
-                                  {isExp ? <ChevronDown className="w-2.5 h-2.5" /> : <ChevronRight className="w-2.5 h-2.5" />}
-                                </button>
-                              )
-                            })}
-                          </div>
-                          {m.toolsUsed.map((tu, idx) => {
-                            const k = `${m.id}_${idx}`
-                            if (!expandedTools[k]) return null
-                            return (
-                              <pre
-                                key={`${k}_pre`}
-                                className="p-2 rounded-lg bg-white dark:bg-forest-950 border border-[#dce6d2] dark:border-forest-700 text-[10px] overflow-x-auto max-h-40"
-                              >
-                                {JSON.stringify(tu.result, null, 2)}
-                              </pre>
-                            )
-                          })}
-                        </div>
-                      )}
-
-                      <div>{renderFormattedText(m.content)}</div>
+                      <div className="space-y-1.5 break-words">{renderFormattedText(m.content)}</div>
 
                       {m.modelUsed && (
                         <div className="mt-1.5 text-[10px] text-[#7a8f7e] flex items-center justify-between gap-2">

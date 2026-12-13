@@ -3,7 +3,7 @@ from datetime import date
 from typing import Dict, List, Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
-from ..models import Account, Company, EntryLine, FiscalYear, GedDocument, Journal, JournalEntry, TvaPeriodLock
+from ..models import Account, EntryLine, FiscalYear, GedDocument, Journal, JournalEntry, TvaPeriodLock
 from ..schemas import GuidedInvoiceCreate, JournalEntryCreate
 from .paf import append_audit_block
 
@@ -486,11 +486,13 @@ def compute_auxiliary_and_aged_balance(db: Session, company_id: int, fiscal_year
     suppliers_map: Dict[str, dict] = {}
 
     for line, entry in q:
-        if not (line.account_num.startswith("411") or line.account_num.startswith("401")):
+        is_client = line.account_num.startswith(("411", "416", "419"))
+        is_supplier = line.account_num.startswith(("401", "404", "409"))
+        if not (is_client or is_supplier):
             continue
-        is_client = line.account_num.startswith("411")
         bucket_map = clients_map if is_client else suppliers_map
-        aux_key = (line.comp_aux_num or "").strip() or f"{line.account_num}-GEN"
+        is_subaccount = len(line.account_num) > 3 and not all(ch == "0" for ch in line.account_num[3:])
+        aux_key = (line.comp_aux_num or "").strip() or (line.account_num if is_subaccount else f"{line.account_num}-GEN")
         aux_lib = (line.comp_aux_lib or "").strip() or line.account_label or ("Clients divers" if is_client else "Fournisseurs divers")
 
         if aux_key not in bucket_map:

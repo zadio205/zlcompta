@@ -4,8 +4,9 @@ Module Emprunts (Tableaux d'amortissement financiers + ICNE 168840 + Rapprocheme
 """
 from collections import defaultdict
 from datetime import date
+from typing import List
 from sqlalchemy.orm import Session
-from ..models import AnalyticAllocation, BudgetLine, FiscalYear, Loan
+from ..models import AnalyticAllocation, BudgetLine, FiscalYear, LeasingContract, Loan
 from ..schemas import JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
 
@@ -48,6 +49,7 @@ def compute_loan_schedule(loan: Loan) -> dict:
         "id": loan.id,
         "name": loan.name,
         "lender": loan.lender,
+        "account_loan": loan.account_loan or "164000",
         "principal": loan.principal,
         "annual_rate": loan.annual_rate,
         "duration_months": loan.duration_months,
@@ -63,11 +65,19 @@ def compute_loan_schedule(loan: Loan) -> dict:
 def get_loans_overview(db: Session, company_id: int, fiscal_year_id: int) -> dict:
     loans = db.query(Loan).filter(Loan.company_id == company_id).all()
     balance = compute_trial_balance(db, company_id, fiscal_year_id)
-    bal_164 = next((r for r in balance if r["account_num"] == "164000"), None)
-    compta_164 = round((bal_164["credit"] - bal_164["debit"]), 2) if bal_164 else 0.0
+    bal_164_rows = [r for r in balance if r["account_num"].startswith("164")]
+    accounts_164_detail = [
+        {
+            "account_num": r["account_num"],
+            "label": r["account_label"],
+            "solde": round(float(r["credit"]) - float(r["debit"]), 2),
+        }
+        for r in bal_164_rows
+    ]
+    compta_164 = round(sum(x["solde"] for x in accounts_164_detail), 2)
 
     fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id).first()
-    cutoff_ym = f"{fy.millesime}-12"
+    cutoff_ym = f"{fy.millesime}-12" if fy else f"{date.today().year}-12"
     schedules = [compute_loan_schedule(l) for l in loans]
 
     crd_theorique = 0.0
@@ -80,6 +90,8 @@ def get_loans_overview(db: Session, company_id: int, fiscal_year_id: int) -> dic
         "reconciliation_164": {
             "capital_restant_du_tableaux": round(crd_theorique, 2),
             "solde_comptable_164000": compta_164,
+            "solde_comptable_164_total": compta_164,
+            "accounts_164_detail": accounts_164_detail,
             "ecart": round(crd_theorique - compta_164, 2),
         },
     }
@@ -197,3 +209,121 @@ def book_loan_installment(db: Session, company_id: int, loan_id: int, fiscal_yea
         ),
     )
     return {"ecriture_num": entry.ecriture_num, "installment": installment_num, "total_payment": row["total_payment"]}
+
+
+def _add_months(year: int, month: int, delta: int) -> tuple[int, int]:
+    total = (year * 12 + (month - 1)) + delta
+    return total // 12, (total % 12) + 1
+
+
+def compute_leasing_schedule_summary(contract: LeasingContract, fy: FiscalYear) -> dict:
+    """Calcule les loyers de l'exercice et la ventilation réglementaire des engagements restants (< 1 an, 1-5 ans, > 5 ans)."""
+    n_months = max(1, int(contract.duration_months or 48))
+    monthly = round(float(contract.monthly_rent_ht or 0.0), 2)
+    start_ym = contract.start_date.year * 12 + (contract.start_date.month - 1)
+    end_ym = start_ym + n_months - 1
+
+    fy_start_ym = fy.start_date.year * 12 + (fy.start_date.month - 1)
+    fy_end_ym = fy.end_date.year * 12 + (fy.end_date.month - 1)
+
+    months_in_fy = max(0, min(end_ym, fy_end_ym) - max(start_ym, fy_start_ym) + 1)
+    rent_fy = round(months_in_fy * monthly, 2)
+
+    months_elapsed = max(0, min(end_ym, fy_end_ym) - start_ym + 1)
+    rents_paid_cumul = round(months_elapsed * monthly, 2)
+
+    rem_start = max(start_ym, fy_end_ym + 1)
+    rem_months = max(0, end_ym - rem_start + 1)
+    m_lt_1y = min(12, rem_months)
+    m_1_5y = min(48, max(0, rem_months - 12))
+    m_gt_5y = max(0, rem_months - 60)
+
+    rem_lt_1y = round(m_lt_1y * monthly, 2)
+    rem_1_to_5y = round(m_1_5y * monthly, 2)
+    rem_gt_5y = round(m_gt_5y * monthly, 2)
+    total_rem_rents = round(rem_lt_1y + rem_1_to_5y + rem_gt_5y, 2)
+    option_val = round(float(contract.residual_purchase_option or 0.0), 2) if contract.is_active else 0.0
+
+    ey, em = _add_months(contract.start_date.year, contract.start_date.month, n_months - 1)
+    years_total = max(1.0, n_months / 12.0)
+    theo_annual_dep = round(float(contract.asset_original_value or 0.0) / years_total, 2)
+
+    return {
+        "id": contract.id,
+        "name": contract.name,
+        "lessor": contract.lessor,
+        "contract_type": contract.contract_type or "MOBILIER",
+        "account_num": contract.account_num or "612200",
+        "asset_original_value": round(float(contract.asset_original_value or 0.0), 2),
+        "start_date": str(contract.start_date),
+        "end_month": f"{ey}-{em:02d}",
+        "duration_months": n_months,
+        "monthly_rent_ht": monthly,
+        "residual_purchase_option": option_val,
+        "deposit_amount": round(float(contract.deposit_amount or 0.0), 2),
+        "is_active": bool(contract.is_active),
+        "rent_fy": rent_fy,
+        "rents_paid_cumul": rents_paid_cumul,
+        "remaining_months": rem_months,
+        "remaining_lt_1y": rem_lt_1y,
+        "remaining_1_to_5y": rem_1_to_5y,
+        "remaining_gt_5y": rem_gt_5y,
+        "total_remaining_rents": total_rem_rents,
+        "total_off_balance_commitment": round(total_rem_rents + option_val, 2),
+        "theoretical_annual_depreciation": theo_annual_dep,
+    }
+
+
+def get_leasings_overview(db: Session, company_id: int, fiscal_year_id: int) -> dict:
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not fy:
+        fy = db.query(FiscalYear).filter(FiscalYear.company_id == company_id).first()
+
+    contracts = (
+        db.query(LeasingContract)
+        .filter(LeasingContract.company_id == company_id)
+        .order_by(LeasingContract.start_date.asc(), LeasingContract.id.asc())
+        .all()
+    )
+    items: List[dict] = [compute_leasing_schedule_summary(c, fy) for c in contracts] if fy else []
+
+    balance = compute_trial_balance(db, company_id, fiscal_year_id) if fy else []
+    bal_612_rows = [r for r in balance if r["account_num"].startswith("612")]
+    accounts_612_detail = [
+        {
+            "account_num": r["account_num"],
+            "label": r["account_label"],
+            "solde": round(float(r["debit"]) - float(r["credit"]), 2),
+        }
+        for r in bal_612_rows
+    ]
+    compta_612 = round(sum(x["solde"] for x in accounts_612_detail), 2)
+    theo_fy = round(sum(x["rent_fy"] for x in items), 2)
+
+    rem_lt_1y = round(sum(x["remaining_lt_1y"] for x in items), 2)
+    rem_1_5y = round(sum(x["remaining_1_to_5y"] for x in items), 2)
+    rem_gt_5y = round(sum(x["remaining_gt_5y"] for x in items), 2)
+    tot_rem = round(rem_lt_1y + rem_1_5y + rem_gt_5y, 2)
+    tot_opt = round(sum(x["residual_purchase_option"] for x in items), 2)
+
+    return {
+        "contracts": items,
+        "summary": {
+            "contracts_count": len(items),
+            "total_original_value": round(sum(x["asset_original_value"] for x in items), 2),
+            "total_rent_fy": theo_fy,
+            "total_rents_paid_cumul": round(sum(x["rents_paid_cumul"] for x in items), 2),
+            "remaining_lt_1y": rem_lt_1y,
+            "remaining_1_to_5y": rem_1_5y,
+            "remaining_gt_5y": rem_gt_5y,
+            "total_remaining_rents": tot_rem,
+            "total_purchase_options": tot_opt,
+            "total_off_balance_commitment": round(tot_rem + tot_opt, 2),
+        },
+        "reconciliation_612": {
+            "loyers_theoriques_contrats": theo_fy,
+            "solde_comptable_612": compta_612,
+            "ecart": round(theo_fy - compta_612, 2),
+            "accounts_612_detail": accounts_612_detail,
+        },
+    }

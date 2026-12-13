@@ -21,6 +21,7 @@ from reportlab.platypus import KeepTogether, Paragraph, Spacer, Table, TableStyl
 from sqlalchemy.orm import Session
 
 from ..models import Company, EdiConfiguration, FiscalYear, FixedAsset, Loan, LocalUser
+from .loans_analytics import get_leasings_overview
 
 FOREST = colors.HexColor("#14291a")
 FOREST_MED = colors.HexColor("#24472d")
@@ -152,7 +153,6 @@ def compute_plaquette_legal_bundle(
     actif = stmts["bilan"]["actif"]
     passif = stmts["bilan"]["passif"]
     cr = stmts["compte_de_resultat"]
-    sig = stmts["sig"]
 
     actif_n1 = stmts_n1["bilan"]["actif"] if stmts_n1 else None
     passif_n1 = stmts_n1["bilan"]["passif"] if stmts_n1 else None
@@ -408,7 +408,11 @@ def compute_plaquette_legal_bundle(
         salaires_bruts = round(float(cr["charges_personnel"]) * 0.70, 2)
         charges_soc = round(float(cr["charges_personnel"]) - salaires_bruts, 2)
     effectif = int(adj.get("effectif_moyen", 0) or 0)
-    credit_bail = round(max(0.0, _sum_bal_debit(bal, ("612",))), 2)
+    credit_bail_compta = round(max(0.0, _sum_bal_debit(bal, ("612",))), 2)
+    leasings_ov = get_leasings_overview(db, company.id, fy.id)
+    leasing_summary = leasings_ov["summary"]
+    leasing_contracts = leasings_ov["contracts"]
+    credit_bail = round(max(credit_bail_compta, float(leasing_summary.get("total_rent_fy", 0.0))), 2)
 
     ca_var_txt = (
         f"en évolution de {((ca_ht - ca_ht_n1) / ca_ht_n1 * 100):+.1f} % par rapport à l'exercice précédent ({_eur2(ca_ht_n1)})"
@@ -534,6 +538,8 @@ def compute_plaquette_legal_bundle(
             ["TOTAL IMPÔT SUR LES SOCIÉTÉS DÛ", _eur2(is_calc["is_total"])],
         ],
         "credit_bail": credit_bail,
+        "leasing_summary": leasing_summary,
+        "leasing_contracts": leasing_contracts,
         "effectif": effectif,
     }
 
@@ -549,7 +555,7 @@ def compute_plaquette_legal_bundle(
             {"code": "N5", "label": "Note 5 — Capital Social & Variation des Capitaux Propres", "cols": [f"Capitaux propres : {_eur2(tot_cp_n1)} (N-1) → {_eur2(tot_cp_n)} (N) — Capital {_eur2(cap_soc_n)}, Réserves {_eur2(reserves_n)}, RAN {_eur2(ran_n)}, Résultat {_eur2(res_ex_n)}."]},
             {"code": "N6", "label": "Note 6 — Provisions, Dépréciations & Régularisations", "cols": [f"Provisions risques/charges {_eur2(prov_rc)}, Dépréciations {_eur2(deprec_act)} • FAE (418) {_eur2(fae)}, CCA (486) {_eur2(cca)}, FNP (408) {_eur2(fnp)}, CAP sociales/fiscales {_eur2(cap_soc_fisc)}, PCA (487) {_eur2(pca)}."]},
             {"code": "N7", "label": "Note 7 — Ventilation CA HT, Effectif Moyen & Personnel", "cols": [f"CA HT {_eur2(ca_ht)} (Marchandises {_eur2(ca_march)}, Biens {_eur2(ca_biens)}, Services {_eur2(ca_serv)}, Annexes {_eur2(ca_annex)}) • Effectif moyen : {effectif} ETP • Charges de personnel : {_eur2(round(salaires_bruts + charges_soc, 2))}."]},
-            {"code": "N8", "label": "Note 8 — Fiscalité (IS), Engagements Hors Bilan & IDR", "cols": [f"Résultat fiscal {_eur2(res_fisc)} → IS dû {_eur2(is_calc['is_total'])} (15 % : {_eur2(is_calc['is_15'])} ; 25 % : {_eur2(is_calc['is_25'])}) • Crédit-bail : {_eur2(credit_bail)} • IDR : engagement non significatif au regard de l'ancienneté et de l'effectif ({effectif} ETP)."], "is_total": True},
+            {"code": "N8", "label": "Note 8 — Fiscalité (IS), Engagements Hors Bilan & IDR", "cols": [f"Résultat fiscal {_eur2(res_fisc)} → IS dû {_eur2(is_calc['is_total'])} (15 % : {_eur2(is_calc['is_15'])} ; 25 % : {_eur2(is_calc['is_25'])}) • Crédit-bail : {_eur2(credit_bail)} (engagements restants {_eur2(leasing_summary.get('total_off_balance_commitment', 0.0))} sur {leasing_summary.get('contracts_count', 0)} contrat(s)) • IDR : engagement non significatif au regard de l'ancienneté et de l'effectif ({effectif} ETP)."], "is_total": True},
         ],
         "meta": annexe_meta,
     }
@@ -623,8 +629,6 @@ def render_page_de_garde_pdf(
     p_lbl = ParagraphStyle("cg_lbl", parent=base_styles["Normal"], fontName="Helvetica-Bold", fontSize=8, leading=10.5, textColor=FOREST)
     p_val = ParagraphStyle("cg_val", parent=base_styles["Normal"], fontName="Helvetica", fontSize=8.5, leading=11, textColor=TEXT_DARK)
     p_kpi_t = ParagraphStyle("cg_kt", parent=base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7.5, leading=9.5, alignment=1, textColor=TEXT_MUTED)
-    p_kpi_v = ParagraphStyle("cg_kv", parent=base_styles["Normal"], fontName="Helvetica-Bold", fontSize=11.5, leading=14, alignment=1, textColor=FOREST)
-    p_kpi_s = ParagraphStyle("cg_ks", parent=base_styles["Normal"], fontName="Helvetica", fontSize=7, leading=9, alignment=1, textColor=TEXT_MUTED)
     p_foot = ParagraphStyle("cg_ft", parent=base_styles["Normal"], fontName="Helvetica", fontSize=7, leading=9, alignment=1, textColor=TEXT_MUTED)
 
     # 1. Bandeau Cabinet en haut de page
@@ -1329,11 +1333,22 @@ def render_annexe_legale_pdf(
         cell_style=p_cell,
         bold_style=p_cbold,
     )
-    cb_txt = (
-        f"Redevances de crédit-bail comptabilisées en charges de l'exercice (compte 612) : {_eur2(meta.get('credit_bail', 0.0))}."
-        if float(meta.get("credit_bail", 0.0)) > 0
-        else "Néant — aucun contrat de crédit-bail significatif en cours à la clôture."
-    )
+    ls_sum = meta.get("leasing_summary") or {}
+    ls_contracts = meta.get("leasing_contracts") or []
+    if ls_contracts:
+        cb_txt = (
+            f"Redevances de crédit-bail de l'exercice (compte 612) : {_eur2(meta.get('credit_bail', 0.0))} "
+            f"sur {len(ls_contracts)} contrat(s) suivi(s) (valeur d'origine {_eur2(ls_sum.get('total_original_value', 0.0))}). "
+            f"Engagements hors bilan restants : {_eur2(ls_sum.get('remaining_lt_1y', 0.0))} à ≤ 1 an, "
+            f"{_eur2(ls_sum.get('remaining_1_to_5y', 0.0))} de 1 à 5 ans, "
+            f"{_eur2(ls_sum.get('remaining_gt_5y', 0.0))} à > 5 ans, "
+            f"et options d'achat résiduelles de {_eur2(ls_sum.get('total_purchase_options', 0.0))} "
+            f"(soit un engagement total hors bilan de {_eur2(ls_sum.get('total_off_balance_commitment', 0.0))})."
+        )
+    elif float(meta.get("credit_bail", 0.0)) > 0:
+        cb_txt = f"Redevances de crédit-bail comptabilisées en charges de l'exercice (compte 612) : {_eur2(meta.get('credit_bail', 0.0))}."
+    else:
+        cb_txt = "Néant — aucun contrat de crédit-bail significatif en cours à la clôture."
     story.append(KeepTogether([
         _section_banner("NOTE 8 — FISCALITÉ (IS), ENGAGEMENTS HORS BILAN & INFORMATIONS DIVERSES"),
         Spacer(1, 2.5 * mm),

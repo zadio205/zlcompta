@@ -17,7 +17,12 @@ from ..database import get_db
 from ..models import Company, FacturXInvoice, FiscalYear, LocalUser, TaxFormAdjustment
 from ..schemas import FacturXImportXMLRequest
 from ..services.accounting import compute_financial_statements, compute_general_ledger, compute_trial_balance
-from ..services.assets import dispose_fixed_asset, get_assets_full_overview
+from ..services.assets import (
+    dispose_fixed_asset,
+    generate_assets_csv_template,
+    get_assets_full_overview,
+    import_assets_from_tabular_file,
+)
 from ..services.closing import check_pre_closing, close_fiscal_year_and_open_next
 from ..services.edi import compute_liasse_fiscale, compute_tva_declaration
 from ..services.facturx import import_facturx_xml
@@ -152,6 +157,26 @@ def create_local_user(payload: LocalUserCreateRequest, db: Session = Depends(get
 @router.get("/companies/{company_id}/assets/full")
 def assets_overview(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
     return get_assets_full_overview(db, company_id, fiscal_year_id)
+
+
+@router.get("/companies/{company_id}/assets/import-template")
+def assets_import_template(company_id: int):
+    csv_bytes = generate_assets_csv_template()
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="modele_immobilisations_zlcompta.csv"'},
+    )
+
+
+@router.post("/companies/{company_id}/assets/import-file")
+async def assets_import_file(
+    company_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    raw = await file.read()
+    return import_assets_from_tabular_file(db, company_id, raw, file.filename or "immobilisations.csv")
 
 
 @router.post("/companies/{company_id}/assets/{asset_id}/dispose")

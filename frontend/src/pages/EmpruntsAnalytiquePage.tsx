@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Landmark, PieChart, CheckCircle2 } from 'lucide-react'
+import { Landmark, PieChart, CheckCircle2, FileText, Sparkles, Trash2 } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { Company, FiscalYear } from '../types'
 
@@ -9,15 +9,26 @@ interface Props {
 }
 
 export const EmpruntsAnalytiquePage: React.FC<Props> = ({ company, fy }) => {
-  const [tab, setTab] = useState<'EMPRUNTS' | 'ANALYTIQUE'>('EMPRUNTS')
+  const [tab, setTab] = useState<'EMPRUNTS' | 'CREDIT_BAIL' | 'ANALYTIQUE'>('EMPRUNTS')
   const [loans, setLoans] = useState<any>(null)
+  const [leasings, setLeasings] = useState<any>(null)
+  const [fecSug, setFecSug] = useState<any>({ loans: [], leasings: [] })
   const [ana, setAna] = useState<any>(null)
   const [msg, setMsg] = useState('')
   const [newLoanName, setNewLoanName] = useState('')
   const [newLender, setNewLender] = useState('BNP Paribas')
+  const [newLoanAccount, setNewLoanAccount] = useState('164000')
   const [newPrincipal, setNewPrincipal] = useState('25000')
   const [newRate, setNewRate] = useState('3.9')
   const [newMonths, setNewMonths] = useState('48')
+  const [cbName, setCbName] = useState('')
+  const [cbLessor, setCbLessor] = useState('BNP Paribas Lease Group')
+  const [cbType, setCbType] = useState<'MOBILIER' | 'IMMOBILIER'>('MOBILIER')
+  const [cbAccount, setCbAccount] = useState('612200')
+  const [cbOrigVal, setCbOrigVal] = useState('32000')
+  const [cbRent, setCbRent] = useState('680')
+  const [cbMonths, setCbMonths] = useState('48')
+  const [cbOption, setCbOption] = useState('320')
   const [newBudgetAcc, setNewBudgetAcc] = useState('622600')
   const [newBudgetLbl, setNewBudgetLbl] = useState('Budget Honoraires')
   const [newBudgetAmt, setNewBudgetAmt] = useState('12000')
@@ -27,9 +38,16 @@ export const EmpruntsAnalytiquePage: React.FC<Props> = ({ company, fy }) => {
   const [allocAmt, setAllocAmt] = useState('18500')
 
   const load = () => {
-    Promise.all([api.getLoans(company.id, fy.id), api.getAnalytics(company.id, fy.id)]).then(([l, a]) => {
+    Promise.all([
+      api.getLoans(company.id, fy.id),
+      api.getAnalytics(company.id, fy.id),
+      api.getLeasings(company.id, fy.id).catch(() => null),
+      api.getFecPostImportSuggestions(company.id, fy.id).catch(() => ({ loans: [], leasings: [] })),
+    ]).then(([l, a, ls, sug]) => {
       setLoans(l)
       setAna(a)
+      setLeasings(ls)
+      setFecSug(sug || { loans: [], leasings: [] })
     })
   }
 
@@ -42,6 +60,7 @@ export const EmpruntsAnalytiquePage: React.FC<Props> = ({ company, fy }) => {
     await api.createLoan(company.id, {
       name: newLoanName,
       lender: newLender,
+      account_loan: newLoanAccount || '164000',
       principal: parseFloat(newPrincipal) || 0,
       annual_rate: parseFloat(newRate) || 0,
       duration_months: parseInt(newMonths) || 48,
@@ -50,6 +69,42 @@ export const EmpruntsAnalytiquePage: React.FC<Props> = ({ company, fy }) => {
     })
     setMsg(`Emprunt « ${newLoanName} » ajouté avec échéancier complet ✓`)
     setNewLoanName('')
+    load()
+  }
+
+  const handleCreateLeasing = async (e: React.FormEvent) => {
+    e.preventDefault()
+    await api.createLeasing(company.id, {
+      name: cbName,
+      lessor: cbLessor,
+      contract_type: cbType,
+      account_num: cbAccount || (cbType === 'IMMOBILIER' ? '612500' : '612200'),
+      asset_original_value: parseFloat(cbOrigVal) || 0,
+      start_date: `${fy.millesime}-01-01`,
+      duration_months: parseInt(cbMonths) || 48,
+      monthly_rent_ht: parseFloat(cbRent) || 0,
+      residual_purchase_option: parseFloat(cbOption) || 0,
+    })
+    setMsg(`Contrat de crédit-bail « ${cbName} » créé (lié à la Note 8 de l'Annexe) ✓`)
+    setCbName('')
+    load()
+  }
+
+  const handleDeleteLeasing = async (id: number) => {
+    await api.deleteLeasing(company.id, id)
+    setMsg('Contrat de crédit-bail supprimé.')
+    load()
+  }
+
+  const handleApplyLoanSuggestion = async (s: any) => {
+    const res = await api.applyFecPostImportSuggestions(company.id, { loans: [s] })
+    setMsg(`Emprunt « ${s.name} » (${s.account_loan}) créé depuis le FEC (${res.loans_created}) ✓`)
+    load()
+  }
+
+  const handleApplyLeasingSuggestion = async (s: any) => {
+    const res = await api.applyFecPostImportSuggestions(company.id, { leasings: [s] })
+    setMsg(`Crédit-bail « ${s.name} » (${s.account_num}) créé depuis le FEC (${res.leasings_created}) ✓`)
     load()
   }
 
@@ -98,10 +153,10 @@ export const EmpruntsAnalytiquePage: React.FC<Props> = ({ company, fy }) => {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#14291a] dark:text-white">
-            Emprunts (ICNE 168840) & Comptabilité Analytique / Budgets
+            Emprunts (164*), Crédit-Bail (612) & Analytique
           </h1>
           <p className="text-xs text-[#5c7361] dark:text-slate-400 mt-1">
-            Tableaux d'amortissement financiers + rapprochement compte 164, axes analytiques multi-projets et Réel vs Budget
+            Tableaux d'amortissement & rapprochement multi-comptes 164*, contrats de crédit-bail (Annexe Note 8) et Budgets
           </p>
         </div>
 
@@ -113,6 +168,14 @@ export const EmpruntsAnalytiquePage: React.FC<Props> = ({ company, fy }) => {
             }`}
           >
             Emprunts & ICNE
+          </button>
+          <button
+            onClick={() => setTab('CREDIT_BAIL')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+              tab === 'CREDIT_BAIL' ? 'bg-white dark:bg-forest-900 text-[#14291a] dark:text-pistache-300 shadow-xs' : 'text-[#5c7361]'
+            }`}
+          >
+            Crédit-Bail (612)
           </button>
           <button
             onClick={() => setTab('ANALYTIQUE')}
@@ -140,16 +203,54 @@ export const EmpruntsAnalytiquePage: React.FC<Props> = ({ company, fy }) => {
               <div className="num text-xl font-bold mt-1">{fmtEur(loans.reconciliation_164.capital_restant_du_tableaux)}</div>
             </div>
             <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4">
-              <div className="text-xs text-[#5c7361]">Solde Comptable (164000)</div>
-              <div className="num text-xl font-bold text-pistache-700 mt-1">{fmtEur(loans.reconciliation_164.solde_comptable_164000)}</div>
+              <div className="text-xs text-[#5c7361]">Solde Comptable (tous comptes 164*)</div>
+              <div className="num text-xl font-bold text-pistache-700 mt-1">
+                {fmtEur(loans.reconciliation_164.solde_comptable_164_total ?? loans.reconciliation_164.solde_comptable_164000)}
+              </div>
+              {loans.reconciliation_164.accounts_164_detail?.length > 0 && (
+                <div className="text-[10px] text-[#5c7361] mt-1 num space-y-0.5">
+                  {loans.reconciliation_164.accounts_164_detail.map((a: any) => (
+                    <div key={a.account_num} className="flex justify-between">
+                      <span>{a.account_num}</span>
+                      <strong>{fmtEur(a.solde)}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4">
-              <div className="text-xs text-[#5c7361]">Écart de Rapprochement 164</div>
+              <div className="text-xs text-[#5c7361]">Écart de Rapprochement 164*</div>
               <div className="num text-xl font-bold mt-1">{fmtEur(loans.reconciliation_164.ecart)}</div>
             </div>
           </div>
 
-          <form onSubmit={handleCreateLoan} className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 grid grid-cols-1 md:grid-cols-6 gap-2.5 text-xs items-end">
+          {fecSug.loans?.length > 0 && (
+            <div className="bg-pistache-50/70 dark:bg-pistache-500/10 rounded-2xl border border-pistache-300 dark:border-pistache-700 p-4 space-y-2.5 text-xs">
+              <div className="font-bold text-[#14291a] dark:text-white flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-pistache-700" />
+                {fecSug.loans.length} sous-compte(s) d'emprunt 164* détecté(s) dans le FEC sans fiche
+              </div>
+              <div className="space-y-1.5">
+                {fecSug.loans.map((s: any) => (
+                  <div key={s.key} className="p-2.5 rounded-xl bg-white dark:bg-forest-900 border border-[#dce6d2] dark:border-forest-700 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <strong className="num text-pistache-800 dark:text-pistache-300">{s.account_loan}</strong> • {s.name} — CRD compta :{' '}
+                      <strong className="num">{fmtEur(s.crd_comptable)}</strong>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyLoanSuggestion(s)}
+                      className="px-3 py-1 rounded-lg bg-pistache-600 hover:bg-pistache-700 text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      Créer la fiche emprunt en 1 clic
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleCreateLoan} className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 grid grid-cols-1 md:grid-cols-7 gap-2.5 text-xs items-end">
             <div className="md:col-span-2">
               <label className="block text-[10px] text-[#5c7361] mb-1">Nom de l'emprunt</label>
               <input required value={newLoanName} onChange={(e) => setNewLoanName(e.target.value)} placeholder="Ex: Prêt Équipement 2025" className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
@@ -157,6 +258,10 @@ export const EmpruntsAnalytiquePage: React.FC<Props> = ({ company, fy }) => {
             <div>
               <label className="block text-[10px] text-[#5c7361] mb-1">Banque</label>
               <input required value={newLender} onChange={(e) => setNewLender(e.target.value)} className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
+            </div>
+            <div>
+              <label className="block text-[10px] text-[#5c7361] mb-1">Compte 164</label>
+              <input required value={newLoanAccount} onChange={(e) => setNewLoanAccount(e.target.value)} className="w-full num px-2.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
             </div>
             <div>
               <label className="block text-[10px] text-[#5c7361] mb-1">Capital (€)</label>
@@ -177,7 +282,7 @@ export const EmpruntsAnalytiquePage: React.FC<Props> = ({ company, fy }) => {
                     <Landmark className="w-4 h-4 text-pistache-600" /> {l.name} ({l.lender})
                   </h2>
                   <p className="text-xs text-[#5c7361]">
-                    Capital : <strong className="num">{fmtEur(l.principal)}</strong> • Taux : <strong className="num">{l.annual_rate}%</strong> •{' '}
+                    Capital : <strong className="num">{fmtEur(l.principal)}</strong> • Compte : <strong className="num">{l.account_loan || '164000'}</strong> • Taux : <strong className="num">{l.annual_rate}%</strong> •{' '}
                     {l.duration_months} mois • Mensualité hors ass. : <strong className="num">{fmtEur(l.monthly_payment_excl_ins)}</strong>
                   </p>
                 </div>
@@ -220,6 +325,149 @@ export const EmpruntsAnalytiquePage: React.FC<Props> = ({ company, fy }) => {
               </table>
             </div>
           ))}
+        </div>
+      ) : tab === 'CREDIT_BAIL' ? (
+        <div className="space-y-5">
+          {leasings && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4">
+                <div className="text-xs text-[#5c7361]">Loyers Exercice (Théorique / Compta 612*)</div>
+                <div className="num text-lg font-bold mt-1">
+                  {fmtEur(leasings.reconciliation_612.loyers_theoriques_contrats)} / {fmtEur(leasings.reconciliation_612.solde_comptable_612)}
+                </div>
+              </div>
+              <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4">
+                <div className="text-xs text-[#5c7361]">Engagements ≤ 1 an / 1 à 5 ans</div>
+                <div className="num text-sm font-bold mt-1">
+                  {fmtEur(leasings.summary.remaining_lt_1y)} / {fmtEur(leasings.summary.remaining_1_to_5y)}
+                </div>
+              </div>
+              <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4">
+                <div className="text-xs text-[#5c7361]">Engagements &gt; 5 ans + Option d'achat</div>
+                <div className="num text-sm font-bold mt-1">
+                  {fmtEur(leasings.summary.remaining_gt_5y)} + {fmtEur(leasings.summary.total_purchase_options)}
+                </div>
+              </div>
+              <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4">
+                <div className="text-xs text-[#5c7361]">Engagement Total Hors-Bilan (Note 8)</div>
+                <div className="num text-xl font-bold text-pistache-700 mt-1">{fmtEur(leasings.summary.total_off_balance_commitment)}</div>
+              </div>
+            </div>
+          )}
+
+          {fecSug.leasings?.length > 0 && (
+            <div className="bg-pistache-50/70 dark:bg-pistache-500/10 rounded-2xl border border-pistache-300 dark:border-pistache-700 p-4 space-y-2.5 text-xs">
+              <div className="font-bold text-[#14291a] dark:text-white flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-pistache-700" />
+                {fecSug.leasings.length} compte(s) de crédit-bail 612* détecté(s) dans le FEC sans contrat rattaché
+              </div>
+              <div className="space-y-1.5">
+                {fecSug.leasings.map((s: any) => (
+                  <div key={s.key} className="p-2.5 rounded-xl bg-white dark:bg-forest-900 border border-[#dce6d2] dark:border-forest-700 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <strong className="num text-pistache-800 dark:text-pistache-300">{s.account_num}</strong> ({s.contract_type}) • {s.name} — Total FEC :{' '}
+                      <strong className="num">{fmtEur(s.total_rent_fy)}</strong> (~{fmtEur(s.monthly_rent_ht)}/mois)
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyLeasingSuggestion(s)}
+                      className="px-3 py-1 rounded-lg bg-pistache-600 hover:bg-pistache-700 text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      Créer le contrat en 1 clic
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleCreateLeasing} className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 grid grid-cols-1 md:grid-cols-8 gap-2 text-xs items-end">
+            <div className="md:col-span-2">
+              <label className="block text-[10px] text-[#5c7361] mb-1">Bien financé (Crédit-bail)</label>
+              <input required value={cbName} onChange={(e) => setCbName(e.target.value)} placeholder="Ex: Véhicule utilitaire Peugeot" className="w-full px-2.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
+            </div>
+            <div>
+              <label className="block text-[10px] text-[#5c7361] mb-1">Bailleur</label>
+              <input required value={cbLessor} onChange={(e) => setCbLessor(e.target.value)} className="w-full px-2.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
+            </div>
+            <div>
+              <label className="block text-[10px] text-[#5c7361] mb-1">Type / Compte</label>
+              <select
+                value={cbType}
+                onChange={(e) => {
+                  const t = e.target.value as 'MOBILIER' | 'IMMOBILIER'
+                  setCbType(t)
+                  setCbAccount(t === 'IMMOBILIER' ? '612500' : '612200')
+                }}
+                className="w-full px-2 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+              >
+                <option value="MOBILIER">Mobilier (6122)</option>
+                <option value="IMMOBILIER">Immobilier (6125)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] text-[#5c7361] mb-1">Val. d'origine €</label>
+              <input required type="number" step="0.01" value={cbOrigVal} onChange={(e) => setCbOrigVal(e.target.value)} className="w-full num px-2 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
+            </div>
+            <div>
+              <label className="block text-[10px] text-[#5c7361] mb-1">Loyer HT/mois</label>
+              <input required type="number" step="0.01" value={cbRent} onChange={(e) => setCbRent(e.target.value)} className="w-full num px-2 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
+            </div>
+            <div>
+              <label className="block text-[10px] text-[#5c7361] mb-1">Mois / Option €</label>
+              <div className="flex gap-1">
+                <input required type="number" value={cbMonths} onChange={(e) => setCbMonths(e.target.value)} className="w-1/2 num px-2 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
+                <input required type="number" step="0.01" value={cbOption} onChange={(e) => setCbOption(e.target.value)} className="w-1/2 num px-2 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
+              </div>
+            </div>
+            <button type="submit" className="py-2 rounded-xl bg-pistache-600 text-white font-semibold cursor-pointer">+ Contrat CB</button>
+          </form>
+
+          <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 overflow-hidden shadow-xs">
+            <div className="px-5 py-3.5 border-b border-[#eef3e8] dark:border-forest-800 font-bold text-sm flex items-center gap-2">
+              <FileText className="w-4 h-4 text-pistache-600" />
+              Contrats de Crédit-Bail & Engagements Hors-Bilan ({leasings?.contracts?.length || 0})
+            </div>
+            <table className="w-full text-xs">
+              <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase text-[#5c7361]">
+                <tr>
+                  <th className="px-3 py-2 text-left">Contrat / Bailleur</th>
+                  <th className="px-3 py-2 text-left">Compte</th>
+                  <th className="px-3 py-2 text-right">Val. origine</th>
+                  <th className="px-3 py-2 text-right">Loyer/mois</th>
+                  <th className="px-3 py-2 text-right">Loyer Ex.</th>
+                  <th className="px-3 py-2 text-right">≤ 1 an</th>
+                  <th className="px-3 py-2 text-right">1 à 5 ans</th>
+                  <th className="px-3 py-2 text-right">&gt; 5 ans</th>
+                  <th className="px-3 py-2 text-right">Option</th>
+                  <th className="px-3 py-2 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
+                {(leasings?.contracts || []).map((c: any) => (
+                  <tr key={c.id}>
+                    <td className="px-3 py-2.5 font-semibold">
+                      {c.name}
+                      <div className="text-[10px] text-[#5c7361]">{c.lessor} • {c.contract_type} • Fin {c.end_month}</div>
+                    </td>
+                    <td className="px-3 py-2.5 num">{c.account_num}</td>
+                    <td className="px-3 py-2.5 num text-right">{fmtEur(c.asset_original_value)}</td>
+                    <td className="px-3 py-2.5 num text-right">{fmtEur(c.monthly_rent_ht)}</td>
+                    <td className="px-3 py-2.5 num text-right">{fmtEur(c.rent_fy)}</td>
+                    <td className="px-3 py-2.5 num text-right">{fmtEur(c.remaining_lt_1y)}</td>
+                    <td className="px-3 py-2.5 num text-right">{fmtEur(c.remaining_1_to_5y)}</td>
+                    <td className="px-3 py-2.5 num text-right">{fmtEur(c.remaining_gt_5y)}</td>
+                    <td className="px-3 py-2.5 num text-right">{fmtEur(c.residual_purchase_option)}</td>
+                    <td className="px-3 py-2.5 text-right">
+                      <button onClick={() => handleDeleteLeasing(c.id)} className="p-1 text-slate-400 hover:text-red-600 cursor-pointer" title="Supprimer">
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       ) : (
         <div className="space-y-5">

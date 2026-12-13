@@ -1,4 +1,4 @@
-ZLCompta 3.0.0 — Installation macOS
+ZLCompta 0.0.1 — Installation macOS
 ===================================
 
 1. Glissez l'icône « ZLCompta.app » sur le dossier « Applications ».
@@ -14,5 +14,8 @@ Vos données comptables :
   sauvegardes automatiques) sont stockées localement sur votre Mac dans :
     ~/Library/Application Support/ZLCompta
 - Vos données sont conservées lors des mises à jour de l'application.
+- Pour mettre à jour sans réinstaller manuellement le .dmg : ouvrez le menu
+  ZLCompta > Rechercher des mises à jour… (⌘U) ; l'application vérifie les
+  releases GitHub, vérifie le SHA-256 et se relance automatiquement.
 - Utilisez le bouton « Sauvegarde » dans la barre supérieure pour exporter ou
   restaurer une archive complète (.zip ou .db) à tout moment.

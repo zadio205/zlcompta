@@ -188,10 +188,25 @@ def get_cabinet_portfolio(db: Session = Depends(get_db)):
 
 
 @router.post("/fec-preview")
-async def preview_fec_for_reprise(file: UploadFile = File(...)):
-    """Analyse un fichier FEC avant reprise (détection SIREN, enrichissement INSEE, période, écritures et PieceRef)."""
+async def preview_fec_for_reprise(
+    file: UploadFile = File(...),
+    third_party_mode: str = Form("COLLECTIVE_ONLY"),
+    supplier_roots: str = Form("09,08,F,FRN,FOU"),
+    client_roots: str = Form("01,C,CLI,CLT"),
+    target_supplier_prefix: str = Form(""),
+    target_client_prefix: str = Form(""),
+):
+    """Analyse un fichier FEC avant reprise (détection SIREN, racines Tiers, enrichissement INSEE, période, écritures et PieceRef)."""
     raw = await file.read()
-    return preview_fec_bytes(raw, filename=file.filename or "")
+    return preview_fec_bytes(
+        raw,
+        filename=file.filename or "",
+        third_party_mode=third_party_mode,
+        supplier_roots=supplier_roots,
+        client_roots=client_roots,
+        target_supplier_prefix=target_supplier_prefix,
+        target_client_prefix=target_client_prefix,
+    )
 
 
 @router.post("/reprise-fec")
@@ -200,6 +215,11 @@ async def create_or_reprise_company_from_fec(
     documents: List[UploadFile] = File(default=[]),
     attach_documents: bool = Form(True),
     reuse_existing_company: bool = Form(False),
+    third_party_mode: str = Form("COLLECTIVE_ONLY"),
+    supplier_roots: str = Form("09,08,F,FRN,FOU"),
+    client_roots: str = Form("01,C,CLI,CLT"),
+    target_supplier_prefix: str = Form(""),
+    target_client_prefix: str = Form(""),
     siren: str = Form(""),
     name: str = Form(""),
     legal_form: str = Form(""),
@@ -213,7 +233,7 @@ async def create_or_reprise_company_from_fec(
     director_name: str = Form(""),
     db: Session = Depends(get_db),
 ):
-    """Reprise complète d'un dossier à partir d'un FEC (+ rattachement auto des justificatifs si nom == PieceRef)."""
+    """Reprise complète d'un dossier à partir d'un FEC (+ normalisation racines Tiers & justificatifs GED si nom == PieceRef)."""
     fec_bytes = await fec_file.read()
     doc_payloads = []
     if attach_documents and documents:
@@ -239,6 +259,11 @@ async def create_or_reprise_company_from_fec(
         reuse_existing_company=reuse_existing_company,
         attach_documents=attach_documents,
         documents=doc_payloads,
+        third_party_mode=third_party_mode,
+        supplier_roots=supplier_roots,
+        client_roots=client_roots,
+        target_supplier_prefix=target_supplier_prefix,
+        target_client_prefix=target_client_prefix,
     )
     return {
         "company_created": res["company_created"],

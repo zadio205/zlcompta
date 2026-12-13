@@ -7,8 +7,7 @@ import httpx
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ..models import CommercialDoc, EntryLine, JournalEntry, ThirdParty
-from ..schemas import FacturXCreateRequest, GuidedInvoiceCreate
-from .accounting import create_guided_invoice_entry
+from ..schemas import FacturXCreateRequest
 from .facturx import create_facturx_invoice
 
 
@@ -315,7 +314,6 @@ def create_credit_note_from_invoice(db: Session, company_id: int, doc_id: int) -
     inv = db.query(CommercialDoc).filter(CommercialDoc.id == doc_id, CommercialDoc.company_id == company_id).first()
     if not inv or inv.doc_type != "FACTURE":
         raise HTTPException(status_code=404, detail="Facture introuvable.")
-    party = db.query(ThirdParty).filter(ThirdParty.id == inv.third_party_id).first()
     av_num = inv.doc_number.replace("FAC", "AV")
     avoir = CommercialDoc(
         company_id=company_id,

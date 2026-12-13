@@ -17,7 +17,7 @@ import re
 import uuid
 import zipfile
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -31,9 +31,12 @@ from ..models import (
     Company,
     EntryLine,
     FiscalYear,
+    FixedAsset,
     GedDocument,
     Journal,
     JournalEntry,
+    LeasingContract,
+    Loan,
     ThirdParty,
 )
 from ..pcg_data import DEFAULT_JOURNALS, PCG_2025_ACCOUNTS
@@ -133,11 +136,151 @@ def _infer_journal_type(jcode: str, jlib: str = "") -> str:
     return "OD"
 
 
-def parse_fec_content(raw_text: str, filename: str = "") -> dict:
-    """Parse un FEC (18 colonnes DGFiP, séparateur TAB/|/;) en structure normalisée sans écriture DB."""
+DEFAULT_SUPPLIER_ROOTS = ("09", "08", "F", "FRN", "FOU")
+DEFAULT_CLIENT_ROOTS = ("01", "C", "CLI", "CLT")
+SUPPLIER_PCG_PREFIXES = ("401", "404", "409")
+CLIENT_PCG_PREFIXES = ("411", "416", "419")
+ALL_THIRD_PARTY_PCG_PREFIXES = SUPPLIER_PCG_PREFIXES + CLIENT_PCG_PREFIXES
+
+COLLECTIVE_ROOT_MAP: Dict[str, Tuple[str, str]] = {
+    "401": ("401000", "Fournisseurs"),
+    "404": ("404000", "Fournisseurs d'immobilisations"),
+    "409": ("409100", "Fournisseurs - Avances et acomptes versés"),
+    "411": ("411000", "Clients"),
+    "416": ("416000", "Clients douteux ou litigieux"),
+    "419": ("419100", "Clients - Avances et acomptes reçus"),
+}
+
+_GENERIC_SUBCOLLECTIVES = {
+    "4011", "40110", "401100", "4017", "40170", "401700",
+    "4041", "40410", "404100", "4047", "40470", "404700",
+    "4091", "40910", "409100", "4096", "40960", "409600", "4097", "409700", "4098", "409800",
+    "4111", "41110", "411100", "4117", "41170", "411700",
+    "4161", "4162", "416000",
+    "4191", "41910", "419100", "4196", "419600", "4197", "419700", "4198", "419800",
+}
+
+_GENERIC_COLLECTIVE_KEYWORDS = (
+    "fournisseur", "client", "collectif", "retenue", "avance", "acompte",
+    "divers", "emballage", "rabais", "groupe", "facture", "avoir", "douteux", "litigieux",
+)
+
+
+def _parse_roots_csv(raw: Optional[str], defaults: Tuple[str, ...]) -> List[str]:
+    text = raw if raw is not None and raw.strip() else ",".join(defaults)
+    cleaned: List[str] = []
+    seen = set()
+    for part in re.split(r"[,;\s]+", text):
+        token = part.strip().upper()
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        cleaned.append(token)
+    cleaned.sort(key=lambda r: (-len(r), r))
+    return cleaned
+
+
+def _is_collective_general_account(acc_num: str, acc_lib: str = "") -> bool:
+    """Distinguishes pure collective PCG accounts (401000, 411000, 409100…) from individual tier subaccounts (401OVH, 40100012…)."""
+    if not acc_num.startswith(ALL_THIRD_PARTY_PCG_PREFIXES):
+        return False
+    suffix = acc_num[3:]
+    if not suffix or all(ch == "0" for ch in suffix):
+        return True
+    if acc_num in _GENERIC_SUBCOLLECTIVES:
+        low = (acc_lib or "").strip().lower()
+        if not low or any(kw in low for kw in _GENERIC_COLLECTIVE_KEYWORDS):
+            return True
+    return False
+
+
+def _match_external_root(code: str, roots: List[str], allow_pcg_digits: bool = True) -> Optional[str]:
+    """Matches an external third-party root prefix (sorted longest-first). Never matches PCG class 1-8 on CompteNum."""
+    up = (code or "").strip().upper()
+    if not up:
+        return None
+    if not allow_pcg_digits and up[0] in "12345678":
+        return None
+    for r in roots:
+        if up == r or (up.startswith(r) and len(up) > len(r)):
+            return r
+    return None
+
+
+def _strip_external_prefix(
+    raw_code: str,
+    ptype: str,
+    sup_roots: List[str],
+    cli_roots: List[str],
+) -> Tuple[str, Optional[str]]:
+    """Strips an external root (or 401/411… PCG root) from an auxiliary/subaccount code, keeping a non-empty stem."""
+    s = (raw_code or "").strip()
+    if not s:
+        return "", None
+    up = s.upper()
+    roots = sup_roots if ptype == "FOURNISSEUR" else cli_roots
+    matched = _match_external_root(s, roots, allow_pcg_digits=True)
+    if matched and len(s) > len(matched):
+        rest = re.sub(r"^[\-_\s\.]+", "", s[len(matched):]).strip()
+        if rest:
+            return rest, matched
+    pcg_prefixes = SUPPLIER_PCG_PREFIXES if ptype == "FOURNISSEUR" else CLIENT_PCG_PREFIXES
+    for px in pcg_prefixes:
+        if up.startswith(px) and len(s) > len(px):
+            rest = re.sub(r"^[\-_\s\.]+", "", s[len(px):]).strip()
+            # Évite de réduire 40100012 à 00012 trop agressivement tout en nettoyant les zéros de bourrage si suivi de texte/chiffres utiles
+            if rest:
+                return rest, px
+    return s, matched
+
+
+def _detect_software_hint(
+    sup_prefixes: List[str],
+    cli_prefixes: List[str],
+    subaccounts_without_aux: int,
+    non_pcg_roots: int,
+    total_tiers: int,
+) -> str:
+    all_px = set(sup_prefixes) | set(cli_prefixes)
+    if non_pcg_roots > 0:
+        return "Racines externes hors-PCG dans CompteNum (09/08/01/F/C)"
+    if subaccounts_without_aux > 0 and not all_px:
+        return "Sous-comptes tiers sans CompAuxNum (type EBP / Ciel)"
+    if "09" in sup_prefixes and "01" in cli_prefixes:
+        return "Racines 09 / 01 (type ACD)"
+    if "08" in sup_prefixes and any(p.startswith("0") for p in cli_prefixes):
+        return "Racines 08 / 01 (type Quadratus)"
+    if any(p in ("F", "FRN", "FOU") for p in sup_prefixes) or any(p in ("C", "CLI", "CLT") for p in cli_prefixes):
+        return "Préfixes F / C / FRN / CLI (type Sage / Cegid)"
+    if subaccounts_without_aux > 0:
+        return "Mixte Collectif + Sous-comptes sans CompAuxNum"
+    if total_tiers > 0:
+        return "Collectif PCG standard (401 / 411)"
+    return "Aucun compte de tiers détecté"
+
+
+def parse_fec_content(
+    raw_text: str,
+    filename: str = "",
+    third_party_mode: str = "COLLECTIVE_ONLY",
+    supplier_roots: Optional[str] = None,
+    client_roots: Optional[str] = None,
+    target_supplier_prefix: str = "",
+    target_client_prefix: str = "",
+) -> dict:
+    """Parse un FEC (18 colonnes DGFiP, séparateur TAB/|/;) avec détection & normalisation multi-logiciels des racines Tiers."""
     lines = [l for l in raw_text.splitlines() if l.strip()]
     if len(lines) < 2:
         raise HTTPException(status_code=400, detail="Fichier FEC vide ou invalide (moins de 2 lignes).")
+
+    mode = (third_party_mode or "COLLECTIVE_ONLY").strip().upper()
+    if mode not in ("AUTO_NORMALIZE", "COLLECTIVE_ONLY", "KEEP_RAW"):
+        mode = "COLLECTIVE_ONLY"
+
+    sup_roots = _parse_roots_csv(supplier_roots, DEFAULT_SUPPLIER_ROOTS)
+    cli_roots = _parse_roots_csv(client_roots, DEFAULT_CLIENT_ROOTS)
+    tgt_sup_px = (target_supplier_prefix or "").strip().upper()[:10]
+    tgt_cli_px = (target_client_prefix or "").strip().upper()[:10]
 
     header_line = lines[0]
     sep_candidates = [("\t", header_line.count("\t")), ("|", header_line.count("|")), (";", header_line.count(";"))]
@@ -168,6 +311,39 @@ def parse_fec_content(raw_text: str, filename: str = "") -> dict:
     total_debit = 0.0
     total_credit = 0.0
 
+    # Tracking analyse & anti-collision des racines Tiers
+    sup_prefixes_detected = set()
+    cli_prefixes_detected = set()
+    subaccounts_without_aux_keys = set()
+    non_pcg_root_accounts = set()
+    unclassified_non_pcg_accounts = set()
+    remapped_lines_count = 0
+    mapping_samples_seen = set()
+    mapping_samples: List[dict] = []
+
+    raw_to_norm_code: Dict[Tuple[str, str], str] = {}
+    used_norm_codes: Dict[str, Dict[str, str]] = {"FOURNISSEUR": {}, "CLIENT": {}}
+
+    def _allocate_non_colliding_code(ptype: str, raw_key: str, candidate: str) -> str:
+        lookup_key = (ptype, raw_key.lower())
+        if lookup_key in raw_to_norm_code:
+            return raw_to_norm_code[lookup_key]
+        base = (candidate or raw_key)[:26]
+        taken = used_norm_codes[ptype]
+        final_code = base[:30]
+        if final_code.lower() in taken and taken[final_code.lower()] != raw_key.lower():
+            idx = 2
+            while f"{base}_{idx}".lower() in taken:
+                idx += 1
+            final_code = f"{base}_{idx}"[:30]
+        raw_to_norm_code[lookup_key] = final_code
+        taken[final_code.lower()] = raw_key.lower()
+        return final_code
+
+    asset_lines_count = 0
+    loan_accounts_164 = set()
+    leasing_accounts_612 = set()
+
     for row_idx, row_str in enumerate(lines[1:], start=2):
         parts = row_str.split(sep)
         if len(parts) < 8:
@@ -178,12 +354,12 @@ def parse_fec_content(raw_text: str, filename: str = "") -> dict:
         edate = _parse_fec_date(_get(parts, "EcritureDate")) or date.today()
         pdate = _parse_fec_date(_get(parts, "PieceDate")) or edate
         piece_ref = _get(parts, "PieceRef") or enum
-        acc_num = _get(parts, "CompteNum")
-        if not acc_num:
+        raw_acc_num = _get(parts, "CompteNum")
+        if not raw_acc_num:
             continue
-        acc_lib = _get(parts, "CompteLib") or f"Compte {acc_num}"
-        comp_aux_num = _get(parts, "CompAuxNum")
-        comp_aux_lib = _get(parts, "CompAuxLib")
+        raw_acc_lib = _get(parts, "CompteLib") or f"Compte {raw_acc_num}"
+        raw_comp_aux_num = _get(parts, "CompAuxNum")
+        raw_comp_aux_lib = _get(parts, "CompAuxLib")
         elib = _get(parts, "EcritureLib") or f"Écriture {enum}"
         elet = _get(parts, "EcritureLet")
         dlet = _parse_fec_date(_get(parts, "DateLet"))
@@ -200,13 +376,129 @@ def parse_fec_content(raw_text: str, filename: str = "") -> dict:
             debit, credit = 0.0, 0.0
 
         # Reclassement automatique ANC 2022-06 (suppression comptes 79x)
-        if acc_num.startswith("79"):
-            acc_num = "708000"
+        acc_num = "708000" if raw_acc_num.startswith("79") else raw_acc_num
+        acc_lib = raw_acc_lib
+        comp_aux_num = raw_comp_aux_num
+        comp_aux_lib = raw_comp_aux_lib
+
+        detected_ptype: Optional[str] = None
+        detected_pcg_prefix: Optional[str] = None
+        detected_tier_label = ""
+
+        if acc_num.startswith(ALL_THIRD_PARTY_PCG_PREFIXES):
+            detected_pcg_prefix = acc_num[:3]
+            detected_ptype = "FOURNISSEUR" if detected_pcg_prefix in SUPPLIER_PCG_PREFIXES else "CLIENT"
+
+            if raw_comp_aux_num:
+                # Cas A : Collectif PCG + CompAuxNum renseigné
+                roots_for_type = sup_roots if detected_ptype == "FOURNISSEUR" else cli_roots
+                matched_px = _match_external_root(raw_comp_aux_num, roots_for_type, allow_pcg_digits=True)
+                if matched_px:
+                    if detected_ptype == "FOURNISSEUR":
+                        sup_prefixes_detected.add(matched_px)
+                    else:
+                        cli_prefixes_detected.add(matched_px)
+
+                detected_tier_label = raw_comp_aux_lib or raw_comp_aux_num
+                if mode == "AUTO_NORMALIZE":
+                    stripped, _ = _strip_external_prefix(raw_comp_aux_num, detected_ptype, sup_roots, cli_roots)
+                    tgt_px = tgt_sup_px if detected_ptype == "FOURNISSEUR" else tgt_cli_px
+                    candidate = f"{tgt_px}{stripped}" if tgt_px else stripped
+                    comp_aux_num = _allocate_non_colliding_code(detected_ptype, raw_comp_aux_num, candidate)
+                    if not _is_collective_general_account(acc_num, acc_lib):
+                        coll_num, coll_lib = COLLECTIVE_ROOT_MAP[detected_pcg_prefix]
+                        acc_num, acc_lib = coll_num, coll_lib
+                    if comp_aux_num != raw_comp_aux_num or acc_num != raw_acc_num:
+                        remapped_lines_count += 1
+                else:
+                    comp_aux_num = raw_comp_aux_num
+            else:
+                # Cas B : Sans CompAuxNum — distinguer collectif générique vs sous-compte individuel (EBP/Ciel)
+                if not _is_collective_general_account(acc_num, acc_lib):
+                    subaccounts_without_aux_keys.add(raw_acc_num)
+                    detected_tier_label = raw_acc_lib or raw_acc_num
+                    if mode == "COLLECTIVE_ONLY":
+                        coll_num, coll_lib = COLLECTIVE_ROOT_MAP[detected_pcg_prefix]
+                        acc_num, acc_lib = coll_num, coll_lib
+                        comp_aux_num = raw_acc_num
+                        comp_aux_lib = raw_acc_lib
+                        remapped_lines_count += 1
+                    elif mode == "AUTO_NORMALIZE":
+                        coll_num, coll_lib = COLLECTIVE_ROOT_MAP[detected_pcg_prefix]
+                        stripped, _ = _strip_external_prefix(raw_acc_num, detected_ptype, sup_roots, cli_roots)
+                        tgt_px = tgt_sup_px if detected_ptype == "FOURNISSEUR" else tgt_cli_px
+                        candidate = f"{tgt_px}{stripped}" if tgt_px else stripped
+                        comp_aux_num = _allocate_non_colliding_code(detected_ptype, raw_acc_num, candidate)
+                        comp_aux_lib = raw_acc_lib
+                        acc_num, acc_lib = coll_num, coll_lib
+                        remapped_lines_count += 1
+                    else:
+                        # KEEP_RAW : garde CompteNum mais enregistre quand même la fiche ThirdParty
+                        comp_aux_num = ""
+                        comp_aux_lib = raw_acc_lib
+        else:
+            # Cas C & D : Compte hors 401/404/409/411/416/419 — vérifier si racine externe non-PCG
+            sup_match = _match_external_root(raw_acc_num, sup_roots, allow_pcg_digits=False)
+            cli_match = _match_external_root(raw_acc_num, cli_roots, allow_pcg_digits=False) if not sup_match else None
+            if sup_match or cli_match:
+                non_pcg_root_accounts.add(raw_acc_num)
+                if sup_match:
+                    detected_ptype = "FOURNISSEUR"
+                    detected_pcg_prefix = "401"
+                    sup_prefixes_detected.add(sup_match)
+                else:
+                    detected_ptype = "CLIENT"
+                    detected_pcg_prefix = "411"
+                    cli_prefixes_detected.add(cli_match or "")
+
+                src_aux_or_acc = raw_comp_aux_num or raw_acc_num
+                detected_tier_label = raw_comp_aux_lib or raw_acc_lib or src_aux_or_acc
+
+                if mode == "COLLECTIVE_ONLY":
+                    coll_num, coll_lib = COLLECTIVE_ROOT_MAP[detected_pcg_prefix]
+                    acc_num, acc_lib = coll_num, coll_lib
+                    comp_aux_num = src_aux_or_acc
+                    comp_aux_lib = raw_comp_aux_lib or raw_acc_lib
+                    remapped_lines_count += 1
+                elif mode == "AUTO_NORMALIZE":
+                    coll_num, coll_lib = COLLECTIVE_ROOT_MAP[detected_pcg_prefix]
+                    stripped, _ = _strip_external_prefix(src_aux_or_acc, detected_ptype, sup_roots, cli_roots)
+                    tgt_px = tgt_sup_px if detected_ptype == "FOURNISSEUR" else tgt_cli_px
+                    candidate = f"{tgt_px}{stripped}" if tgt_px else stripped
+                    comp_aux_num = _allocate_non_colliding_code(detected_ptype, src_aux_or_acc, candidate)
+                    comp_aux_lib = raw_comp_aux_lib or raw_acc_lib
+                    acc_num, acc_lib = coll_num, coll_lib
+                    remapped_lines_count += 1
+            elif raw_acc_num and raw_acc_num[0] not in "12345678":
+                unclassified_non_pcg_accounts.add(raw_acc_num)
 
         journals_seen.setdefault(jcode, jlib)
         accounts_seen.setdefault(acc_num, acc_lib)
-        if comp_aux_num and acc_num.startswith(("401", "411")):
-            auxiliaries_seen.setdefault((acc_num[:3], comp_aux_num), comp_aux_lib or comp_aux_num)
+
+        if acc_num.startswith(("20", "21", "23")) and not acc_num.startswith("28") and debit > 0:
+            asset_lines_count += 1
+        elif acc_num.startswith("164"):
+            loan_accounts_164.add(acc_num)
+        elif acc_num.startswith("612"):
+            leasing_accounts_612.add(acc_num)
+
+        if detected_ptype and detected_pcg_prefix:
+            aux_key_code = comp_aux_num or (raw_acc_num if not _is_collective_general_account(raw_acc_num, raw_acc_lib) else "")
+            if aux_key_code:
+                auxiliaries_seen.setdefault((detected_pcg_prefix, aux_key_code), detected_tier_label or aux_key_code)
+                sample_key = (raw_acc_num, raw_comp_aux_num, acc_num, comp_aux_num, detected_ptype)
+                if sample_key not in mapping_samples_seen and len(mapping_samples) < 25:
+                    mapping_samples_seen.add(sample_key)
+                    mapping_samples.append(
+                        {
+                            "from_account": raw_acc_num,
+                            "from_aux": raw_comp_aux_num,
+                            "to_account": acc_num,
+                            "to_aux": comp_aux_num or aux_key_code,
+                            "party_type": detected_ptype,
+                            "label": detected_tier_label or aux_key_code,
+                        }
+                    )
 
         dates_seen.append(edate)
         if piece_ref:
@@ -237,6 +529,39 @@ def parse_fec_content(raw_text: str, filename: str = "") -> dict:
     if not grouped:
         raise HTTPException(status_code=400, detail="Aucune écriture comptable exploitable trouvée dans ce fichier FEC.")
 
+    suppliers_detected_count = sum(1 for (px, _k) in auxiliaries_seen if px in SUPPLIER_PCG_PREFIXES)
+    clients_detected_count = sum(1 for (px, _k) in auxiliaries_seen if px in CLIENT_PCG_PREFIXES)
+    sup_px_sorted = sorted(sup_prefixes_detected)
+    cli_px_sorted = sorted(cli_prefixes_detected)
+
+    third_party_analysis = {
+        "mode_applied": mode,
+        "detected_software_hint": _detect_software_hint(
+            sup_px_sorted,
+            cli_px_sorted,
+            len(subaccounts_without_aux_keys),
+            len(non_pcg_root_accounts),
+            suppliers_detected_count + clients_detected_count,
+        ),
+        "supplier_roots_used": sup_roots,
+        "client_roots_used": cli_roots,
+        "supplier_aux_prefixes_detected": sup_px_sorted,
+        "client_aux_prefixes_detected": cli_px_sorted,
+        "subaccounts_without_aux_count": len(subaccounts_without_aux_keys),
+        "non_pcg_root_accounts_count": len(non_pcg_root_accounts),
+        "remapped_lines_count": remapped_lines_count,
+        "suppliers_detected_count": suppliers_detected_count,
+        "clients_detected_count": clients_detected_count,
+        "unclassified_non_pcg_accounts": sorted(unclassified_non_pcg_accounts)[:25],
+        "mapping_samples": mapping_samples,
+    }
+
+    post_import_hints = {
+        "asset_lines_count": asset_lines_count,
+        "loan_accounts_164": sorted(loan_accounts_164),
+        "leasing_accounts_612": sorted(leasing_accounts_612),
+    }
+
     min_date = min(dates_seen)
     max_date = max(dates_seen)
     detected_millesime = max_date.year
@@ -259,13 +584,31 @@ def parse_fec_content(raw_text: str, filename: str = "") -> dict:
         "auxiliaries": auxiliaries_seen,
         "piece_refs": sorted(piece_refs_set),
         "grouped_entries": grouped,
+        "third_party_analysis": third_party_analysis,
+        "post_import_hints": post_import_hints,
     }
 
 
-def preview_fec_bytes(raw_bytes: bytes, filename: str = "") -> dict:
-    """Prévisualise un fichier FEC avant import/reprise et enrichit automatiquement via INSEE si un SIREN est détecté."""
+def preview_fec_bytes(
+    raw_bytes: bytes,
+    filename: str = "",
+    third_party_mode: str = "COLLECTIVE_ONLY",
+    supplier_roots: Optional[str] = None,
+    client_roots: Optional[str] = None,
+    target_supplier_prefix: str = "",
+    target_client_prefix: str = "",
+) -> dict:
+    """Prévisualise un fichier FEC avant import/reprise, analyse les racines Tiers et enrichit via INSEE."""
     text = decode_fec_bytes(raw_bytes)
-    parsed = parse_fec_content(text, filename=filename)
+    parsed = parse_fec_content(
+        text,
+        filename=filename,
+        third_party_mode=third_party_mode,
+        supplier_roots=supplier_roots,
+        client_roots=client_roots,
+        target_supplier_prefix=target_supplier_prefix,
+        target_client_prefix=target_client_prefix,
+    )
     insee_info = lookup_siren_insee(parsed["detected_siren"]) if len(parsed["detected_siren"]) == 9 else None
     return {
         "filename": filename,
@@ -287,6 +630,8 @@ def preview_fec_bytes(raw_bytes: bytes, filename: str = "") -> dict:
         "auxiliaries_count": len(parsed["auxiliaries"]),
         "piece_refs_count": len(parsed["piece_refs"]),
         "piece_refs": parsed["piece_refs"][:500],
+        "third_party_analysis": parsed["third_party_analysis"],
+        "post_import_hints": parsed["post_import_hints"],
     }
 
 
@@ -348,7 +693,7 @@ def _ensure_fec_master_data(db: Session, company_id: int, parsed: dict) -> dict:
                     label=acc_lib[:250],
                     account_class=cls,
                     category=cat,
-                    is_auxiliary=acc_num.startswith(("401", "411")) and len(acc_num) > 6,
+                    is_auxiliary=acc_num.startswith(ALL_THIRD_PARTY_PCG_PREFIXES) and not _is_collective_general_account(acc_num, acc_lib),
                     pcg_2025_status="ACTIVE",
                 )
             )
@@ -361,7 +706,7 @@ def _ensure_fec_master_data(db: Session, company_id: int, parsed: dict) -> dict:
     }
     parties_created = 0
     for (prefix, aux_num), aux_lib in parsed["auxiliaries"].items():
-        ptype = "FOURNISSEUR" if prefix == "401" else "CLIENT"
+        ptype = "FOURNISSEUR" if prefix in SUPPLIER_PCG_PREFIXES else "CLIENT"
         code_aux_clean = (aux_num or "")[:30]
         display_name = (aux_lib or aux_num)[:200]
         if code_aux_clean and (ptype, code_aux_clean.strip().lower()) not in existing_parties:
@@ -482,9 +827,22 @@ def import_fec_file(
     documents: Optional[List[Tuple[str, bytes, str]]] = None,
     attach_documents: bool = False,
     fec_filename: str = "",
+    third_party_mode: str = "COLLECTIVE_ONLY",
+    supplier_roots: Optional[str] = None,
+    client_roots: Optional[str] = None,
+    target_supplier_prefix: str = "",
+    target_client_prefix: str = "",
 ) -> dict:
-    """Importe un FEC dans un dossier/exercice existant, crée les comptes/journaux manquants et attache les pièces GED par PieceRef."""
-    parsed = parse_fec_content(raw_text, filename=fec_filename)
+    """Importe un FEC dans un dossier/exercice existant, normalise les racines Tiers, crée comptes/journaux et attache les pièces GED."""
+    parsed = parse_fec_content(
+        raw_text,
+        filename=fec_filename,
+        third_party_mode=third_party_mode,
+        supplier_roots=supplier_roots,
+        client_roots=client_roots,
+        target_supplier_prefix=target_supplier_prefix,
+        target_client_prefix=target_client_prefix,
+    )
     master_stats = _ensure_fec_master_data(db, company_id, parsed)
 
     imported_entries = 0
@@ -589,6 +947,7 @@ def import_fec_file(
         "end_date": str(parsed["end_date"]),
         "total_debit": parsed["total_debit"],
         "total_credit": parsed["total_credit"],
+        "third_party_analysis": parsed["third_party_analysis"],
         **master_stats,
         **doc_report,
     }
@@ -620,16 +979,29 @@ def reprise_dossier_from_fec(
     reuse_existing_company: bool = False,
     attach_documents: bool = True,
     documents: Optional[List[Tuple[str, bytes, str]]] = None,
+    third_party_mode: str = "COLLECTIVE_ONLY",
+    supplier_roots: Optional[str] = None,
+    client_roots: Optional[str] = None,
+    target_supplier_prefix: str = "",
+    target_client_prefix: str = "",
 ) -> dict:
     """
     Reprise complète d'un dossier comptable à partir d'un fichier FEC (+ justificatifs GED optionnels par PieceRef) :
-    1. Parse le FEC, détecte la période d'exercice et le SIREN (si présent dans le nom du fichier)
+    1. Parse le FEC, détecte la période d'exercice, les racines Tiers et le SIREN (si présent dans le nom du fichier)
     2. Enrichit automatiquement les informations manquantes via INSEE (SIREN)
     3. Crée la Société (ou réutilise le dossier si demandé) + l'Exercice correspondant + PCG + Journaux
-    4. Importe toutes les écritures du FEC et rattache automatiquement les documents dont le nom == PieceRef
+    4. Importe toutes les écritures du FEC (avec normalisation des racines Clients/Fournisseurs) et rattache les documents
     """
     raw_text = decode_fec_bytes(fec_bytes)
-    parsed = parse_fec_content(raw_text, filename=fec_filename)
+    parsed = parse_fec_content(
+        raw_text,
+        filename=fec_filename,
+        third_party_mode=third_party_mode,
+        supplier_roots=supplier_roots,
+        client_roots=client_roots,
+        target_supplier_prefix=target_supplier_prefix,
+        target_client_prefix=target_client_prefix,
+    )
 
     clean_siren = "".join(ch for ch in (siren or parsed["detected_siren"] or "") if ch.isdigit())[:9]
     if len(clean_siren) != 9:
@@ -745,6 +1117,11 @@ def reprise_dossier_from_fec(
         documents=documents,
         attach_documents=attach_documents,
         fec_filename=fec_filename,
+        third_party_mode=third_party_mode,
+        supplier_roots=supplier_roots,
+        client_roots=client_roots,
+        target_supplier_prefix=target_supplier_prefix,
+        target_client_prefix=target_client_prefix,
     )
 
     db.refresh(company)
@@ -816,7 +1193,7 @@ def auto_lettrage_mass(db: Session, company_id: int, fiscal_year_id: int) -> dic
     debits = defaultdict(list)
     credits = defaultdict(list)
     for l in unlettred:
-        if not l.account_num.startswith(("401", "411")):
+        if not l.account_num.startswith(ALL_THIRD_PARTY_PCG_PREFIXES):
             continue
         key_base = (l.account_num, l.comp_aux_num or "")
         if l.debit > 0:
@@ -870,3 +1247,272 @@ def mass_reclassify_account(
         l.account_num = to_account
     db.commit()
     return {"reclassified_lines": len(lines), "from_account": from_account, "to_account": to_account}
+
+
+def _default_asset_life_years(acc_num: str) -> int:
+    if acc_num.startswith(("205", "208", "2183")):
+        return 3
+    if acc_num.startswith(("215", "2182")):
+        return 5
+    if acc_num.startswith(("2181", "2184")):
+        return 10
+    if acc_num.startswith(("213", "214")):
+        return 20
+    return 5
+
+
+def detect_fec_post_import_suggestions(db: Session, company_id: int, fiscal_year_id: int) -> dict:
+    """
+    Analyse les écritures comptables / FEC d'un exercice pour proposer la pré-création en 1 clic :
+    - Immobilisations (20x / 21x / 23x hors 28x, débits > 0)
+    - Emprunts (sous-comptes 164* avec CRD et intérêts 661* détectés)
+    - Crédits-bails (comptes 612* mobilier/immobilier avec loyer mensuel estimé)
+    """
+    rows = (
+        db.query(EntryLine, JournalEntry)
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .filter(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id)
+        .order_by(JournalEntry.ecriture_date.asc(), EntryLine.id.asc())
+        .all()
+    )
+
+    existing_assets = db.query(FixedAsset).filter(FixedAsset.company_id == company_id).all()
+    existing_asset_sigs = {
+        (a.asset_account.strip(), round(float(a.acquisition_value), 2))
+        for a in existing_assets
+    }
+    existing_asset_names = {a.name.strip().lower() for a in existing_assets}
+
+    existing_loans = db.query(Loan).filter(Loan.company_id == company_id).all()
+    existing_loan_accounts = {(l.account_loan or "164000").strip() for l in existing_loans}
+
+    existing_leasings = db.query(LeasingContract).filter(LeasingContract.company_id == company_id).all()
+    existing_leasing_sigs = {((c.account_num or "612200").strip(), (c.lessor or "").strip().lower()) for c in existing_leasings}
+    existing_leasing_accs = {(c.account_num or "612200").strip() for c in existing_leasings}
+
+    asset_suggestions: List[dict] = []
+    loan_buckets: Dict[str, dict] = {}
+    leasing_buckets: Dict[Tuple[str, str], dict] = {}
+    total_661_interest = 0.0
+
+    for line, entry in rows:
+        acc = (line.account_num or "").strip()
+        jcode_up = (entry.journal_code or "").upper()
+        is_an = jcode_up in ("AN", "RAN")
+
+        if acc.startswith("661"):
+            total_661_interest = round(total_661_interest + max(0.0, float(line.debit) - float(line.credit)), 2)
+
+        # 1. Immobilisations (20x, 21x, 23x)
+        if acc.startswith(("20", "21", "23")) and not acc.startswith("28") and float(line.debit) > 0:
+            val = round(float(line.debit), 2)
+            raw_name = (line.line_label or line.account_label or f"Immobilisation {acc}").strip()[:180]
+            clean_name = re.sub(r"^\[FEC\]\s*", "", raw_name).strip() or f"Immobilisation {acc}"
+            if (acc, val) in existing_asset_sigs or clean_name.lower() in existing_asset_names:
+                continue
+            existing_asset_sigs.add((acc, val))
+            asset_suggestions.append({
+                "key": f"AST-{line.id}",
+                "origin": "A_NOUVEAU" if is_an else "ACQUISITION",
+                "name": clean_name,
+                "asset_account": acc,
+                "depreciation_account": f"28{acc[1:]}"[:20],
+                "expense_account": "681110" if acc.startswith("20") else "681120",
+                "acquisition_date": str(entry.ecriture_date),
+                "acquisition_value": val,
+                "useful_life_years": _default_asset_life_years(acc),
+                "method": "LINEAIRE",
+                "piece_ref": entry.piece_ref or "",
+            })
+
+        # 2. Emprunts (164*)
+        elif acc.startswith("164"):
+            b = loan_buckets.setdefault(
+                acc,
+                {
+                    "account_loan": acc,
+                    "label": (line.account_label or f"Emprunt {acc}").strip(),
+                    "credit_total": 0.0,
+                    "debit_total": 0.0,
+                    "first_date": entry.ecriture_date,
+                    "entries_count": 0,
+                    "lender_hint": (line.comp_aux_lib or line.account_label or "Banque").strip(),
+                },
+            )
+            b["credit_total"] = round(b["credit_total"] + float(line.credit), 2)
+            b["debit_total"] = round(b["debit_total"] + float(line.debit), 2)
+            b["entries_count"] += 1
+            if entry.ecriture_date < b["first_date"]:
+                b["first_date"] = entry.ecriture_date
+
+        # 3. Crédits-bails (612*)
+        elif acc.startswith("612") and float(line.debit) > 0:
+            lessor_key = (line.comp_aux_lib or line.comp_aux_num or "").strip()
+            b = leasing_buckets.setdefault(
+                (acc, lessor_key),
+                {
+                    "account_num": acc,
+                    "account_label": (line.account_label or f"Crédit-bail {acc}").strip(),
+                    "lessor": lessor_key or "Crédit-Bailleur",
+                    "name_hint": re.sub(r"^\[FEC\]\s*", "", (line.line_label or line.account_label or f"Contrat {acc}")).strip(),
+                    "total_rent": 0.0,
+                    "rents_list": [],
+                    "first_date": entry.ecriture_date,
+                },
+            )
+            amt = round(float(line.debit), 2)
+            b["total_rent"] = round(b["total_rent"] + amt, 2)
+            b["rents_list"].append(amt)
+            if entry.ecriture_date < b["first_date"]:
+                b["first_date"] = entry.ecriture_date
+
+    loan_suggestions: List[dict] = []
+    for acc, b in sorted(loan_buckets.items()):
+        if acc in existing_loan_accounts:
+            continue
+        crd = round(max(0.0, b["credit_total"] - b["debit_total"]), 2)
+        est_principal = round(max(b["credit_total"], crd), 2)
+        if est_principal <= 0:
+            continue
+        loan_suggestions.append({
+            "key": f"LOAN-{acc}",
+            "account_loan": acc,
+            "name": b["label"][:180],
+            "lender": b["lender_hint"][:120],
+            "principal": est_principal,
+            "crd_comptable": crd,
+            "annual_rate": 3.5,
+            "duration_months": 60,
+            "start_date": str(b["first_date"]),
+            "monthly_insurance": 0.0,
+            "interest_661_detected": total_661_interest,
+        })
+
+    leasing_suggestions: List[dict] = []
+    for (acc, lessor_key), b in sorted(leasing_buckets.items()):
+        if (acc, b["lessor"].lower()) in existing_leasing_sigs or (not lessor_key and acc in existing_leasing_accs):
+            continue
+        rents = b["rents_list"]
+        avg_rent = round(sum(rents) / max(1, len(rents)), 2)
+        ctype = "IMMOBILIER" if acc.startswith("6125") else "MOBILIER"
+        leasing_suggestions.append({
+            "key": f"CB-{acc}-{lessor_key or 'STD'}",
+            "account_num": acc,
+            "contract_type": ctype,
+            "name": (b["name_hint"] or b["account_label"])[:180],
+            "lessor": b["lessor"][:120],
+            "total_rent_fy": b["total_rent"],
+            "installments_count": len(rents),
+            "monthly_rent_ht": avg_rent,
+            "duration_months": 180 if ctype == "IMMOBILIER" else 48,
+            "asset_original_value": round(avg_rent * (120 if ctype == "IMMOBILIER" else 42), 2),
+            "residual_purchase_option": round(avg_rent, 2),
+            "start_date": str(b["first_date"]),
+        })
+
+    return {
+        "assets": asset_suggestions,
+        "loans": loan_suggestions,
+        "leasings": leasing_suggestions,
+    }
+
+
+def apply_fec_post_import_suggestions(
+    db: Session,
+    company_id: int,
+    assets_items: List[dict],
+    loans_items: List[dict],
+    leasings_items: List[dict],
+) -> dict:
+    """Crée en 1 clic les fiches FixedAsset, Loan et LeasingContract validées depuis l'assistant post-FEC."""
+    existing_assets = {
+        (a.asset_account.strip(), round(float(a.acquisition_value), 2), a.name.strip().lower())
+        for a in db.query(FixedAsset).filter(FixedAsset.company_id == company_id).all()
+    }
+    existing_loans = {(l.account_loan or "164000").strip() for l in db.query(Loan).filter(Loan.company_id == company_id).all()}
+    existing_leasings = {
+        ((c.account_num or "612200").strip(), (c.name or "").strip().lower())
+        for c in db.query(LeasingContract).filter(LeasingContract.company_id == company_id).all()
+    }
+
+    assets_created = 0
+    for it in assets_items:
+        acc = str(it.get("asset_account") or "218300").strip()[:20]
+        val = round(float(it.get("acquisition_value") or 0.0), 2)
+        name = str(it.get("name") or f"Immobilisation {acc}").strip()[:200]
+        if val <= 0 or (acc, val, name.lower()) in existing_assets:
+            continue
+        dt = _parse_fec_date(str(it.get("acquisition_date") or "")) or date.today()
+        dep_acc = str(it.get("depreciation_account") or f"28{acc[1:]}").strip()[:20]
+        exp_acc = str(it.get("expense_account") or ("681110" if acc.startswith("20") else "681120")).strip()[:20]
+        years = max(1, int(it.get("useful_life_years") or 5))
+        method = str(it.get("method") or "LINEAIRE").upper()
+        if method not in ("LINEAIRE", "DEGRESSIF", "DEROGATOIRE"):
+            method = "LINEAIRE"
+        db.add(FixedAsset(
+            company_id=company_id,
+            name=name,
+            asset_account=acc,
+            depreciation_account=dep_acc,
+            expense_account=exp_acc,
+            acquisition_date=dt,
+            acquisition_value=val,
+            useful_life_years=years,
+            method=method,
+            is_active=True,
+        ))
+        existing_assets.add((acc, val, name.lower()))
+        assets_created += 1
+
+    loans_created = 0
+    for it in loans_items:
+        acc_loan = str(it.get("account_loan") or "164000").strip()[:20]
+        principal = round(float(it.get("principal") or 0.0), 2)
+        if principal <= 0 or acc_loan in existing_loans:
+            continue
+        dt = _parse_fec_date(str(it.get("start_date") or "")) or date.today()
+        db.add(Loan(
+            company_id=company_id,
+            name=str(it.get("name") or f"Emprunt {acc_loan}")[:200],
+            lender=str(it.get("lender") or "Banque")[:150],
+            principal=principal,
+            annual_rate=float(it.get("annual_rate") or 3.5),
+            duration_months=max(1, int(it.get("duration_months") or 60)),
+            start_date=dt,
+            monthly_insurance=float(it.get("monthly_insurance") or 0.0),
+            account_loan=acc_loan,
+        ))
+        existing_loans.add(acc_loan)
+        loans_created += 1
+
+    leasings_created = 0
+    for it in leasings_items:
+        acc_cb = str(it.get("account_num") or "612200").strip()[:20]
+        name = str(it.get("name") or f"Contrat {acc_cb}").strip()[:200]
+        if (acc_cb, name.lower()) in existing_leasings:
+            continue
+        dt = _parse_fec_date(str(it.get("start_date") or "")) or date.today()
+        ctype = str(it.get("contract_type") or ("IMMOBILIER" if acc_cb.startswith("6125") else "MOBILIER")).upper()
+        db.add(LeasingContract(
+            company_id=company_id,
+            name=name,
+            lessor=str(it.get("lessor") or "Crédit-Bailleur")[:150],
+            contract_type=ctype if ctype in ("MOBILIER", "IMMOBILIER") else "MOBILIER",
+            account_num=acc_cb,
+            asset_original_value=round(float(it.get("asset_original_value") or 0.0), 2),
+            start_date=dt,
+            duration_months=max(1, int(it.get("duration_months") or 48)),
+            monthly_rent_ht=round(float(it.get("monthly_rent_ht") or 0.0), 2),
+            residual_purchase_option=round(float(it.get("residual_purchase_option") or 0.0), 2),
+            deposit_amount=round(float(it.get("deposit_amount") or 0.0), 2),
+            is_active=True,
+        ))
+        existing_leasings.add((acc_cb, name.lower()))
+        leasings_created += 1
+
+    db.commit()
+    return {
+        "assets_created": assets_created,
+        "loans_created": loans_created,
+        "leasings_created": leasings_created,
+    }

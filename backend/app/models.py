@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import datetime
 from sqlalchemy import (
     Boolean,
     Column,
@@ -419,6 +419,24 @@ class Loan(Base):
     account_loan = Column(String(20), default="164000")
     account_interest = Column(String(20), default="661100")
     account_insurance = Column(String(20), default="616000")
+
+
+class LeasingContract(Base):
+    __tablename__ = "leasing_contracts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    lessor = Column(String(150), default="Crédit-Bailleur")
+    contract_type = Column(String(20), default="MOBILIER")  # MOBILIER | IMMOBILIER
+    account_num = Column(String(20), default="612200")
+    asset_original_value = Column(Float, default=0.0)
+    start_date = Column(Date, nullable=False)
+    duration_months = Column(Integer, default=48)
+    monthly_rent_ht = Column(Float, default=0.0)
+    residual_purchase_option = Column(Float, default=0.0)
+    deposit_amount = Column(Float, default=0.0)
+    is_active = Column(Boolean, default=True)
 
 
 class AnalyticAllocation(Base):

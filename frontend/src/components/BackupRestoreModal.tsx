@@ -151,7 +151,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({ onClose,
                 Sauvegarde, Restauration & Base de données
               </h2>
               <p className="text-xs text-[#5c7361] dark:text-slate-400">
-                ZLCompta v{info?.version || '3.0.0'} • Stockage local chiffré par le poste macOS (SQLite WAL)
+                ZLCompta v{info?.version || '0.0.1'} • Stockage local chiffré par le poste macOS (SQLite WAL)
               </p>
             </div>
           </div>

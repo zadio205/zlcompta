@@ -5,7 +5,6 @@ Pack Différenciateurs Internationaux & Gouvernance Cabinet :
 - Consolidation Multi-Entités (Agrégation de tous les Dossiers du cabinet + Éliminations Intercompagnies)
 - Conformité LAB / KYC (Lutte Anti-Blanchiment / Registre des Bénéficiaires Effectifs OEC)
 """
-from datetime import date, datetime
 from sqlalchemy.orm import Session
 from ..models import Company, ExpenseReport, FiscalYear, FxOperation, LabAssessment
 from ..schemas import JournalEntryCreate

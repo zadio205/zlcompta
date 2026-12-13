@@ -40,6 +40,7 @@ from .security import (
     hash_secret,
     revoke_token,
     to_access_token,
+    utc_timestamp,
 )
 
 ACCESS_TTL_SECONDS = 3600
@@ -180,7 +181,7 @@ class ZlcOAuthProvider:
             return ZlcAuthorizationCode(
                 code=authorization_code,
                 scopes=d["scopes"],
-                expires_at=row.expires_at.timestamp(),
+                expires_at=utc_timestamp(row.expires_at),
                 client_id=row.client_id,
                 code_challenge=d["code_challenge"],
                 redirect_uri=d["redirect_uri"],
@@ -254,7 +255,7 @@ class ZlcOAuthProvider:
                 token=refresh_token,
                 client_id=tok.client_id,
                 scopes=tok.scopes.split(),
-                expires_at=int(tok.expires_at.timestamp()) if tok.expires_at else None,
+                expires_at=int(utc_timestamp(tok.expires_at)) if tok.expires_at else None,
                 resource=tok.resource,
                 token_id=tok.id,
             )

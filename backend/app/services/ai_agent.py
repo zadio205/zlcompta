@@ -12,6 +12,7 @@ Agent IA Universel Multi-Modules ZLCompta (Cloud & Local) :
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -165,6 +166,7 @@ AI_PROVIDERS_CATALOG: List[dict] = [
 ]
 
 PROVIDERS_BY_ID = {p["id"]: p for p in AI_PROVIDERS_CATALOG}
+logger = logging.getLogger(__name__)
 
 
 def get_or_create_ai_config(db: Session) -> AiProviderConfig:
@@ -240,9 +242,22 @@ def _is_local_url(url: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1", "0.0.0.0") or host.endswith(".local")
 
 
-def _http_client(url: str, timeout: float = 6.0) -> httpx.Client:
+def _http_client(url: str, timeout: Any = 6.0) -> httpx.Client:
     """Désactive trust_env (HTTP_PROXY) pour les URLs locales afin d'éviter les 400/403 proxy sur 127.0.0.1."""
     return httpx.Client(timeout=timeout, trust_env=not _is_local_url(url))
+
+
+def _llm_timeout(url: str) -> httpx.Timeout:
+    """Timeout généreux pour les appels LLM (chargement à froid local vs Cloud)."""
+    read_timeout = 180.0 if _is_local_url(url) else 90.0
+    return httpx.Timeout(connect=10.0, read=read_timeout, write=30.0, pool=10.0)
+
+
+def _clean_llm_reply(text: str) -> str:
+    """Supprime les blocs <think>...</think> éventuels et normalise les sauts de ligne."""
+    cleaned = re.sub(r"<think\b[^>]*>.*?</think>", "", str(text or ""), flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"</?think\b[^>]*>", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.replace("\r\n", "\n").strip()
 
 
 def _detect_ollama_models_local_cli_or_disk() -> tuple[List[dict], str]:
@@ -801,10 +816,15 @@ def execute_agent_tool(
 
     if tool_name == "get_anomalies":
         rep = compute_company_anomalies(db, company.id, fy.id)
+        sev_map = {"BLOCKING": "BLOQUANT", "WARNING": "ALERTE", "INFO": "INFO"}
+        items_fr = []
+        for it in rep["items"][:20]:
+            sev_fr = sev_map.get(str(it.get("severity") or "").upper(), str(it.get("severity") or "INFO"))
+            items_fr.append({**it, "severity": sev_fr})
         return {
             "blocking_count": rep["blocking_count"],
             "warning_count": rep["warning_count"],
-            "items": rep["items"][:20],
+            "items": items_fr,
         }
 
     if tool_name == "get_tva_cadrage":
@@ -982,10 +1002,11 @@ def _build_system_prompt(company: Optional[Company], fy: Optional[FiscalYear], a
         "Tu peux interroger et agir sur TOUS les modules de ZLCompta grâce aux outils fournis.\n"
         f"{ctx}\nPage actuellement ouverte : {active_page}.\n"
         "Règles :\n"
-        "1. Réponds en français clair, précis, concis et structuré (puces, montants formatés en €).\n"
+        "1. Réponds en français clair, précis, concis et structuré en Markdown propre (titres courts, puces, tableaux Markdown compacts si utile, montants formatés en €).\n"
         "2. Appelle toujours les outils appropriés pour lire les vrais chiffres avant de répondre — n'invente jamais de montants.\n"
         "3. Pour les actions d'écriture (create_journal_entry, post_revision_od, run_auto_lettrage, create_bank_rule), exécute-les uniquement quand l'utilisateur le demande clairement, et confirme le n° d'écriture ou le résultat obtenu.\n"
-        "4. Tu peux aussi utiliser navigate_to_module quand l'utilisateur demande d'ouvrir un écran."
+        "4. Tu peux aussi utiliser navigate_to_module quand l'utilisateur demande d'ouvrir un écran.\n"
+        "5. N'émets jamais de balises <think> ni de commentaires techniques sur les outils, et utilise exclusivement des libellés en français (BLOQUANT, ALERTE — jamais BLOCKING ni WARNING)."
     )
 
 
@@ -994,6 +1015,140 @@ def _openai_tools_payload() -> List[dict]:
         {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
         for t in AGENT_TOOL_SPECS
     ]
+
+
+def _call_ollama_loop(
+    base_url: str,
+    api_key: str,
+    model: str,
+    temperature: float,
+    system_prompt: str,
+    history: List[dict],
+    user_message: str,
+    db: Session,
+    company: Optional[Company],
+    fy: Optional[FiscalYear],
+) -> tuple[str, List[dict], List[dict], str]:
+    root_url = base_url[:-3] if base_url.endswith("/v1") else base_url
+    endpoint = f"{root_url}/api/chat"
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    messages: List[dict] = [{"role": "system", "content": system_prompt}]
+    for h in history[-10:]:
+        if h.get("role") in ("user", "assistant") and h.get("content"):
+            messages.append({"role": h["role"], "content": str(h["content"])})
+    messages.append({"role": "user", "content": user_message})
+
+    tools_trace: List[dict] = []
+    ui_actions: List[dict] = []
+    tools = _openai_tools_payload()
+    current_model = model
+    use_think = True
+    use_tools = True
+
+    with _http_client(endpoint, timeout=_llm_timeout(endpoint)) as client:
+        for _step in range(5):
+            r = None
+            for _attempt in range(4):
+                payload: dict = {
+                    "model": current_model,
+                    "messages": messages,
+                    "stream": False,
+                    "keep_alive": "15m",
+                    "options": {"temperature": temperature},
+                }
+                if use_think:
+                    payload["think"] = False
+                if use_tools:
+                    payload["tools"] = tools
+
+                r = client.post(endpoint, headers=headers, json=payload)
+
+                if r.status_code == 404:
+                    low_err = r.text.lower()
+                    if _step == 0 and "not found" in low_err:
+                        tags_resp = client.get(f"{root_url}/api/tags")
+                        if tags_resp.status_code == 200:
+                            tag_models = [
+                                str(m.get("name") or m.get("model") or "").strip()
+                                for m in (tags_resp.json().get("models") or [])
+                            ]
+                            first_installed = next((m for m in tag_models if m and m != current_model), None)
+                            if first_installed:
+                                current_model = first_installed
+                                continue
+                    if _step == 0 and "not found" not in low_err:
+                        reply, trace, ui_acts = _call_openai_compatible_loop(
+                            base_url,
+                            api_key,
+                            current_model,
+                            temperature,
+                            system_prompt,
+                            history,
+                            user_message,
+                            db,
+                            company,
+                            fy,
+                            "ollama",
+                        )
+                        return reply, trace, ui_acts, current_model
+
+                if r.status_code in (400, 422):
+                    low_err = r.text.lower()
+                    retried = False
+                    if use_think and "think" in low_err:
+                        use_think = False
+                        retried = True
+                    if use_tools and "tool" in low_err:
+                        use_tools = False
+                        retried = True
+                    if retried:
+                        continue
+                break
+
+            assert r is not None
+            r.raise_for_status()
+            data = r.json()
+            msg = data.get("message") or {}
+            tool_calls = msg.get("tool_calls") or []
+
+            if not tool_calls:
+                content = _clean_llm_reply(str(msg.get("content") or ""))
+                if not content and tools_trace and use_tools:
+                    use_tools = False
+                    final_payload: dict = {
+                        "model": current_model,
+                        "messages": messages,
+                        "stream": False,
+                        "keep_alive": "15m",
+                        "options": {"temperature": temperature},
+                    }
+                    if use_think:
+                        final_payload["think"] = False
+                    r2 = client.post(endpoint, headers=headers, json=final_payload)
+                    if r2.status_code == 200:
+                        content = _clean_llm_reply(str((r2.json().get("message") or {}).get("content") or ""))
+                return content, tools_trace, ui_actions, current_model
+
+            messages.append(msg)
+            for tc in tool_calls:
+                fn = tc.get("function") or {}
+                tname = str(fn.get("name") or "")
+                raw_args = fn.get("arguments") or {}
+                try:
+                    parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                except Exception:
+                    parsed_args = {}
+                res = execute_agent_tool(db, company, fy, tname, parsed_args, ui_actions)
+                tools_trace.append({"tool": tname, "args": parsed_args, "result": res})
+                messages.append({
+                    "role": "tool",
+                    "content": json.dumps(res, ensure_ascii=False)[:6000],
+                })
+
+    return "Analyse terminée avec les outils ci-dessus.", tools_trace, ui_actions, current_model
 
 
 def _call_openai_compatible_loop(
@@ -1027,7 +1182,7 @@ def _call_openai_compatible_loop(
     ui_actions: List[dict] = []
     tools = _openai_tools_payload()
 
-    with _http_client(endpoint, timeout=45.0) as client:
+    with _http_client(endpoint, timeout=_llm_timeout(endpoint)) as client:
         for _step in range(5):
             payload: dict = {
                 "model": model,
@@ -1048,7 +1203,7 @@ def _call_openai_compatible_loop(
             tool_calls = msg.get("tool_calls") or []
 
             if not tool_calls:
-                return str(msg.get("content") or "").strip(), tools_trace, ui_actions
+                return _clean_llm_reply(str(msg.get("content") or "")), tools_trace, ui_actions
 
             messages.append(msg)
             for tc in tool_calls:
@@ -1100,41 +1255,42 @@ def _call_anthropic_loop(
     tools_trace: List[dict] = []
     ui_actions: List[dict] = []
 
-    for _step in range(5):
-        r = httpx.post(
-            f"{base_url}/messages",
-            headers=headers,
-            json={
-                "model": model,
-                "max_tokens": 2048,
-                "temperature": temperature,
-                "system": system_prompt,
-                "messages": messages,
-                "tools": tools,
-            },
-            timeout=45.0,
-        )
-        r.raise_for_status()
-        data = r.json()
-        blocks = data.get("content") or []
-        tool_uses = [b for b in blocks if b.get("type") == "tool_use"]
-        if not tool_uses:
-            text_parts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
-            return "\n".join(text_parts).strip(), tools_trace, ui_actions
+    endpoint = f"{base_url}/messages"
+    with _http_client(endpoint, timeout=_llm_timeout(endpoint)) as client:
+        for _step in range(5):
+            r = client.post(
+                endpoint,
+                headers=headers,
+                json={
+                    "model": model,
+                    "max_tokens": 2048,
+                    "temperature": temperature,
+                    "system": system_prompt,
+                    "messages": messages,
+                    "tools": tools,
+                },
+            )
+            r.raise_for_status()
+            data = r.json()
+            blocks = data.get("content") or []
+            tool_uses = [b for b in blocks if b.get("type") == "tool_use"]
+            if not tool_uses:
+                text_parts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
+                return _clean_llm_reply("\n".join(text_parts)), tools_trace, ui_actions
 
-        messages.append({"role": "assistant", "content": blocks})
-        tool_results = []
-        for tu in tool_uses:
-            tname = str(tu.get("name") or "")
-            targs = tu.get("input") or {}
-            res = execute_agent_tool(db, company, fy, tname, targs, ui_actions)
-            tools_trace.append({"tool": tname, "args": targs, "result": res})
-            tool_results.append({
-                "type": "tool_result",
-                "tool_use_id": tu.get("id"),
-                "content": json.dumps(res, ensure_ascii=False)[:6000],
-            })
-        messages.append({"role": "user", "content": tool_results})
+            messages.append({"role": "assistant", "content": blocks})
+            tool_results = []
+            for tu in tool_uses:
+                tname = str(tu.get("name") or "")
+                targs = tu.get("input") or {}
+                res = execute_agent_tool(db, company, fy, tname, targs, ui_actions)
+                tools_trace.append({"tool": tname, "args": targs, "result": res})
+                tool_results.append({
+                    "type": "tool_result",
+                    "tool_use_id": tu.get("id"),
+                    "content": json.dumps(res, ensure_ascii=False)[:6000],
+                })
+            messages.append({"role": "user", "content": tool_results})
 
     return "Analyse terminée.", tools_trace, ui_actions
 
@@ -1176,36 +1332,37 @@ def _call_gemini_loop(
     ui_actions: List[dict] = []
     clean_model = model.replace("models/", "")
 
-    for _step in range(5):
-        r = httpx.post(
-            f"{base_url}/models/{clean_model}:generateContent",
-            params={"key": api_key},
-            json={
-                "system_instruction": {"parts": [{"text": system_prompt}]},
-                "contents": contents,
-                "tools": [{"functionDeclarations": decls}],
-                "generationConfig": {"temperature": temperature},
-            },
-            timeout=45.0,
-        )
-        r.raise_for_status()
-        data = r.json()
-        cand = (data.get("candidates") or [{}])[0]
-        parts = (cand.get("content") or {}).get("parts") or []
-        fcalls = [p["functionCall"] for p in parts if "functionCall" in p]
-        if not fcalls:
-            texts = [p.get("text", "") for p in parts if "text" in p]
-            return "\n".join(texts).strip(), tools_trace, ui_actions
+    endpoint = f"{base_url}/models/{clean_model}:generateContent"
+    with _http_client(endpoint, timeout=_llm_timeout(endpoint)) as client:
+        for _step in range(5):
+            r = client.post(
+                endpoint,
+                params={"key": api_key},
+                json={
+                    "system_instruction": {"parts": [{"text": system_prompt}]},
+                    "contents": contents,
+                    "tools": [{"functionDeclarations": decls}],
+                    "generationConfig": {"temperature": temperature},
+                },
+            )
+            r.raise_for_status()
+            data = r.json()
+            cand = (data.get("candidates") or [{}])[0]
+            parts = (cand.get("content") or {}).get("parts") or []
+            fcalls = [p["functionCall"] for p in parts if "functionCall" in p]
+            if not fcalls:
+                texts = [p.get("text", "") for p in parts if "text" in p]
+                return _clean_llm_reply("\n".join(texts)), tools_trace, ui_actions
 
-        contents.append({"role": "model", "parts": parts})
-        resp_parts = []
-        for fc in fcalls:
-            tname = str(fc.get("name") or "")
-            targs = fc.get("args") or {}
-            res = execute_agent_tool(db, company, fy, tname, targs, ui_actions)
-            tools_trace.append({"tool": tname, "args": targs, "result": res})
-            resp_parts.append({"functionResponse": {"name": tname, "response": {"result": res}}})
-        contents.append({"role": "user", "parts": resp_parts})
+            contents.append({"role": "model", "parts": parts})
+            resp_parts = []
+            for fc in fcalls:
+                tname = str(fc.get("name") or "")
+                targs = fc.get("args") or {}
+                res = execute_agent_tool(db, company, fy, tname, targs, ui_actions)
+                tools_trace.append({"tool": tname, "args": targs, "result": res})
+                resp_parts.append({"functionResponse": {"name": tname, "response": {"result": res}}})
+            contents.append({"role": "user", "parts": resp_parts})
 
     return "Analyse terminée.", tools_trace, ui_actions
 
@@ -1215,7 +1372,6 @@ def _run_builtin_deterministic_agent(
     company: Optional[Company],
     fy: Optional[FiscalYear],
     user_message: str,
-    fallback_reason: str = "",
 ) -> tuple[str, List[dict], List[dict]]:
     """
     Mode Agent IA Intégré Autonome (zéro dépendance réseau) :
@@ -1239,9 +1395,11 @@ def _run_builtin_deterministic_agent(
     lines: List[str] = []
     if any(k in low for k in ("anomalie", "bloquant", "alerte", "erreur", "clôture", "cloture", "contrôle")):
         rep = _call("get_anomalies")
+        sev_map = {"BLOCKING": "BLOQUANT", "WARNING": "ALERTE", "INFO": "INFO"}
         lines.append(f"**Audit des anomalies ({company.name if company else 'Dossier'})** : **{rep.get('blocking_count', 0)} bloquante(s)** et **{rep.get('warning_count', 0)} alerte(s)**.")
         for it in (rep.get("items") or [])[:6]:
-            lines.append(f"- [{it.get('severity')}] **{it.get('title')}** — {it.get('detail', '')}")
+            sev_fr = sev_map.get(str(it.get("severity") or "").upper(), str(it.get("severity") or "INFO"))
+            lines.append(f"- [{sev_fr}] **{it.get('title')}** — {it.get('detail', '')}")
     elif any(k in low for k in ("tva", "ca3", "cadrage", "collectée", "déductible")):
         tva = _call("get_tva_cadrage")
         lines.append(f"**Cadrage TVA ({fy.millesime if fy else ''})** :")
@@ -1298,9 +1456,6 @@ def _run_builtin_deterministic_agent(
         lines.append(f"- Chiffre d'affaires HT : **{_eur(st.get('chiffre_affaires'))}** | EBE : **{_eur((st.get('sig') or {}).get('ebe'))}** | Résultat net : **{_eur(st.get('resultat_net'))}**")
         lines.append(f"- Anomalies : **{an.get('blocking_count', 0)} bloquante(s)** • **{an.get('warning_count', 0)} alerte(s)**")
 
-    if fallback_reason:
-        lines.append(f"\n_Mode autonome local utilisé ({fallback_reason}). Connectez un fournisseur Cloud ou Local (Ollama/LM Studio/Gemini/OpenAI/Claude/Mistral) dans l'onglet **Connexion & Modèles** pour les raisonnements libres._")
-
     return "\n".join(lines), tools_trace, ui_actions
 
 
@@ -1330,20 +1485,26 @@ def run_ai_agent_turn(
 
     # Si clé API requise mais absente, bascule proprement en mode autonome local avec les vrais outils
     if pinfo["requires_api_key"] and not api_key:
-        reply, trace, ui_acts = _run_builtin_deterministic_agent(
-            db, company, fy, user_message, fallback_reason=f"clé API {pinfo['name']} non renseignée"
-        )
+        fallback_reason = f"clé API {pinfo['name']} non renseignée"
+        logger.warning("Agent IA fallback (%s): %s", cfg.provider_type, fallback_reason)
+        reply, trace, ui_acts = _run_builtin_deterministic_agent(db, company, fy, user_message)
         return {
             "reply": reply,
             "provider_type": cfg.provider_type,
             "model_used": "zlcompta-local-agent",
             "mode": "BUILTIN_FALLBACK",
+            "fallback_reason": fallback_reason,
             "tools_used": trace,
             "ui_actions": ui_acts,
         }
 
     try:
-        if cfg.provider_type == "anthropic":
+        effective_model = model
+        if cfg.provider_type == "ollama":
+            reply, trace, ui_acts, effective_model = _call_ollama_loop(
+                base_url, api_key, model, float(cfg.temperature or 0.2), sys_prompt, hist, user_message, db, company, fy
+            )
+        elif cfg.provider_type == "anthropic":
             reply, trace, ui_acts = _call_anthropic_loop(
                 base_url, api_key, model, float(cfg.temperature or 0.2), sys_prompt, hist, user_message, db, company, fy
             )
@@ -1358,20 +1519,21 @@ def run_ai_agent_turn(
         return {
             "reply": reply,
             "provider_type": cfg.provider_type,
-            "model_used": model,
+            "model_used": effective_model,
             "mode": "LIVE_LLM",
             "tools_used": trace,
             "ui_actions": ui_acts,
         }
     except Exception as exc:
-        reply, trace, ui_acts = _run_builtin_deterministic_agent(
-            db, company, fy, user_message, fallback_reason=f"{pinfo['name']} indisponible : {str(exc)[:90]}"
-        )
+        fallback_reason = f"{pinfo['name']} indisponible : {str(exc)[:90]}"
+        logger.warning("Agent IA fallback (%s): %s", cfg.provider_type, fallback_reason)
+        reply, trace, ui_acts = _run_builtin_deterministic_agent(db, company, fy, user_message)
         return {
             "reply": reply,
             "provider_type": cfg.provider_type,
             "model_used": "zlcompta-local-agent",
             "mode": "BUILTIN_FALLBACK",
+            "fallback_reason": fallback_reason,
             "tools_used": trace,
             "ui_actions": ui_acts,
         }

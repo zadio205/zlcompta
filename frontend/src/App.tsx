@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Building2, Database, Plus, ShieldCheck, Sparkles, Upload } from 'lucide-react'
 import { api, setApiActor } from './api/client'
 import { AnomaliesReport, AnomalyItem, Company, FiscalYear, LocalUser, PageId, RevisionDeepLink } from './types'

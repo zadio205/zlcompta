@@ -29,14 +29,13 @@ from ..models import (
     Company,
     CompanyRevisionSetting,
     EdiConfiguration,
-    EntryLine,
     FiscalYear,
     GedDocument,
     JournalEntry,
     TvaPeriodLock,
 )
 from ..schemas import JournalEntryCreate
-from .accounting import compute_trial_balance, create_journal_entry, extourne_entry
+from .accounting import compute_trial_balance, create_journal_entry
 from .paf import append_audit_block
 from .revision import compute_detailed_tva_cadrage, get_revision_dossier
 

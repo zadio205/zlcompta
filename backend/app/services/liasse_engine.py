@@ -64,10 +64,6 @@ def _eur(v: float) -> str:
     return f"{v:,.0f} €".replace(",", " ")
 
 
-def _eur2(v: float) -> str:
-    return f"{v:,.2f} €".replace(",", " ").replace(".", ",")
-
-
 def _substitute_zone_tokens(
     expression: str,
     form_code: str,

@@ -11,7 +11,6 @@ import hashlib
 import hmac
 import os
 import secrets
-from pathlib import Path
 from ...database import DATA_DIR
 
 _KEY_FILE = DATA_DIR / ".edi_master.key"

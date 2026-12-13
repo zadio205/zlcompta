@@ -57,7 +57,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="ZLCompta API — Suite Comptable & Fiscale Française Nouvelle Génération",
-    version="3.0.0",
+    version="0.0.1",
     description="PCG 2025 (ANC 2022-06), Millésimes 2024-2026, EDI-TDFC/TVA/PAIEMENT EDIFACT D00B, FEC 18 colonnes, Audit Benford, PAF SHA-256, Continuous Accounting, Dual-Ledger IFRS, Carbone/CARE & Factur-X.",
     lifespan=lifespan,
 )
@@ -102,7 +102,7 @@ def health():
     return {
         "status": "ok",
         "app": "ZLCompta",
-        "version": "3.0.0",
+        "version": "0.0.1",
         "environment": os.environ.get("ZLCOMPTA_ENV", "development"),
         "standard": "PCG 2025 (ANC 2022-06)",
     }
@@ -121,4 +121,7 @@ if _STATIC_DIR is not None:
         candidate = (_STATIC_DIR / full_path).resolve()
         if full_path and str(candidate).startswith(str(_STATIC_DIR.resolve())) and candidate.is_file():
             return FileResponse(candidate)
-        return FileResponse(_STATIC_DIR / "index.html")
+        return FileResponse(
+            _STATIC_DIR / "index.html",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )

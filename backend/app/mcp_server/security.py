@@ -5,7 +5,7 @@ import contextvars
 import hashlib
 import secrets
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
 from mcp.server.auth.provider import AccessToken
@@ -143,12 +143,19 @@ class ZlcAccessToken(AccessToken):
     company_ids: Optional[list[int]] = None
 
 
+def utc_timestamp(dt: datetime) -> float:
+    """Convertit un datetime SQLite (stocké en UTC naïf) ou aware en timestamp Unix UTC."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc).timestamp()
+    return dt.timestamp()
+
+
 def to_access_token(tok: McpAccessToken, secret: str) -> ZlcAccessToken:
     return ZlcAccessToken(
         token=secret,
         client_id=tok.client_id or f"pat-{tok.id}",
         scopes=tok.scopes.split(),
-        expires_at=int(tok.expires_at.timestamp()) if tok.expires_at else None,
+        expires_at=int(utc_timestamp(tok.expires_at)) if tok.expires_at else None,
         resource=tok.resource,
         subject=tok.actor_name,
         token_id=tok.id,
