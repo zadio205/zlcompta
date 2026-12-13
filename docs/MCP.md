@@ -126,6 +126,25 @@ droits. Disponibilité selon l'offre (Team/Enterprise : ajout par un administrat
 }
 ```
 
+**Application macOS installée depuis le .dmg** (sans code source) : le binaire embarqué sait lancer le serveur MCP
+(version construite après l'ajout du MCP). Créez la clé dans l'application (bouton « Connecteur IA »), puis :
+```json
+{
+  "mcpServers": {
+    "zlcompta": {
+      "command": "/Applications/ZLCompta.app/Contents/Resources/backend/zlcompta-backend",
+      "args": ["mcp", "stdio"],
+      "env": {
+        "ZLCOMPTA_DATA_DIR": "/Users/VOUS/Library/Application Support/ZLCompta",
+        "ZLCOMPTA_MCP_TOKEN": "zlc_pat_…"
+      }
+    }
+  }
+}
+```
+`ZLCOMPTA_DATA_DIR` doit être le dossier de données de l'application (affiché dans *Sauvegarde → Dossier données*).
+Le même binaire accepte `mcp http` (serveur HTTP sur le port 8765) et `mcp token create|list|revoke`.
+
 **Claude Code** :
 ```bash
 claude mcp add --transport http zlcompta https://mcp.moncabinet.fr/mcp --header "Authorization: Bearer zlc_pat_…"
