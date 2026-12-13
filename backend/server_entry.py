@@ -38,8 +38,25 @@ def _configure_logging() -> None:
     )
 
 
+def _run_mcp(argv: list[str]) -> int:
+    """Mode serveur MCP embarqué dans l'application macOS :
+
+        zlcompta-backend mcp stdio            (Claude Desktop, Gemini CLI…)
+        zlcompta-backend mcp http             (Streamable HTTP, port 8765)
+        zlcompta-backend mcp token create …   (gestion des clés)
+
+    En stdio, rien ne doit être écrit sur stdout en dehors du protocole MCP :
+    pas de logging console ici.
+    """
+    from app.mcp_server.__main__ import main as mcp_main
+
+    return mcp_main(argv)
+
+
 def main() -> None:
     multiprocessing.freeze_support()
+    if len(sys.argv) > 1 and sys.argv[1] == "mcp":
+        sys.exit(_run_mcp(sys.argv[2:]))
     os.environ.setdefault("ZLCOMPTA_ENV", "production")
     os.environ.setdefault("ZLCOMPTA_SEED_DEMO", "0")
     _configure_logging()

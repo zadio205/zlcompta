@@ -25,6 +25,14 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  // Serveur MCP (connecteur assistants IA)
+  getMcpInfo: () => request<any>('/mcp/info'),
+  listMcpTokens: () => request<any[]>('/mcp/tokens'),
+  createMcpToken: (data: { name: string; scopes: string[]; company_ids?: number[] | null; expires_in_days?: number | null }) =>
+    request<any>('/mcp/tokens', { method: 'POST', body: JSON.stringify(data) }),
+  revokeMcpToken: (tokenId: number) => request<any>(`/mcp/tokens/${tokenId}`, { method: 'DELETE' }),
+  listMcpLogs: (limit = 50) => request<any[]>(`/mcp/logs?limit=${limit}`),
+
   // Users / Roles
   listUsers: () => request<any[]>('/users'),
   updateUser: (

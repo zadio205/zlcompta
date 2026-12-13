@@ -857,3 +857,74 @@ class AiProviderConfig(Base):
     temperature = Column(Float, default=0.2)
     use_ai_for_ocr = Column(Boolean, default=False)
     updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+# === Serveur MCP (connexion des assistants IA : Claude, ChatGPT, Mistral, Gemini, GLM…) ===
+
+class McpAccessToken(Base):
+    """Jeton d'accès MCP.
+
+    - kind=PAT : clé personnelle créée par le cabinet (Bearer direct ou validation OAuth).
+    - kind=OAUTH_ACCESS / OAUTH_REFRESH : jetons émis par le serveur OAuth intégré ; ils
+      héritent des dossiers autorisés et de l'auteur de la clé PAT utilisée au consentement
+      (parent_id) et sont révoqués avec elle.
+    Seule l'empreinte SHA-256 du secret est stockée.
+    """
+    __tablename__ = "mcp_access_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    kind = Column(String(20), nullable=False, default="PAT")
+    name = Column(String(120), nullable=False)
+    token_hash = Column(String(64), nullable=False, unique=True, index=True)
+    token_prefix = Column(String(20), default="")
+    scopes = Column(String(200), nullable=False, default="zlcompta:lecture")
+    company_ids = Column(String(400), default="")  # "" = tous les dossiers, sinon "1,2,3"
+    actor_name = Column(String(120), default="Assistant IA (MCP)")
+    client_id = Column(String(120), default="")
+    parent_id = Column(Integer, ForeignKey("mcp_access_tokens.id"), nullable=True)
+    resource = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=True)
+    last_used_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+
+
+class McpOAuthClient(Base):
+    """Client OAuth enregistré dynamiquement (RFC 7591) par un assistant IA."""
+    __tablename__ = "mcp_oauth_clients"
+
+    id = Column(Integer, primary_key=True, index=True)
+    client_id = Column(String(120), nullable=False, unique=True, index=True)
+    client_name = Column(String(200), default="")
+    client_info_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class McpOAuthCode(Base):
+    """Code d'autorisation OAuth (usage unique, 5 minutes)."""
+    __tablename__ = "mcp_oauth_codes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    code_hash = Column(String(64), nullable=False, unique=True, index=True)
+    client_id = Column(String(120), nullable=False)
+    pat_id = Column(Integer, ForeignKey("mcp_access_tokens.id"), nullable=False)
+    data_json = Column(Text, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used = Column(Boolean, default=False)
+
+
+class McpCallLog(Base):
+    """Journal de toutes les invocations d'outils MCP (lecture comme écriture)."""
+    __tablename__ = "mcp_call_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    token_id = Column(Integer, nullable=True, index=True)
+    actor_name = Column(String(160), default="")
+    client_id = Column(String(120), default="")
+    tool_name = Column(String(80), nullable=False, index=True)
+    company_id = Column(Integer, nullable=True, index=True)
+    arguments_json = Column(Text, default="{}")
+    status = Column(String(10), default="OK")  # OK, ERREUR, REFUSE
+    error_message = Column(Text, default="")
+    duration_ms = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)

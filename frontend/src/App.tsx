@@ -7,6 +7,7 @@ import { TopBar } from './components/TopBar'
 import { AnomaliesDrawer } from './components/AnomaliesDrawer'
 import { NewCompanyModal } from './components/NewCompanyModal'
 import { BackupRestoreModal } from './components/BackupRestoreModal'
+import { McpConnectorModal } from './components/McpConnectorModal'
 import { ProfileSettingsModal } from './components/ProfileSettingsModal'
 import { AiAgentDrawer } from './components/AiAgentDrawer'
 import { DashboardPage } from './pages/DashboardPage'
@@ -41,6 +42,7 @@ export function App() {
   const [showNewCompany, setShowNewCompany] = useState(false)
   const [newCompanyMode, setNewCompanyMode] = useState<'MANUAL' | 'FEC'>('MANUAL')
   const [showBackups, setShowBackups] = useState(false)
+  const [showMcp, setShowMcp] = useState(false)
   const [showProfileSettings, setShowProfileSettings] = useState(false)
   const [showAiAgent, setShowAiAgent] = useState(false)
   const [showAnomalies, setShowAnomalies] = useState(false)
@@ -170,6 +172,7 @@ export function App() {
           }}
           onOpenBackups={() => setShowBackups(true)}
           onOpenAiAgent={() => setShowAiAgent(true)}
+          onOpenMcp={() => setShowMcp(true)}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
         />
@@ -365,6 +368,8 @@ export function App() {
           }}
         />
       )}
+
+      {showMcp && <McpConnectorModal companies={companies} onClose={() => setShowMcp(false)} />}
 
       {showBackups && (
         <BackupRestoreModal
