@@ -2,20 +2,24 @@ import json
 from datetime import date
 from typing import List
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..millesimes import get_millesime, list_millesimes as get_all_millesimes
 from ..models import (
     Account,
+    BankRule,
     BankTransaction,
     CommercialDoc,
     Company,
+    CompanyRevisionSetting,
     EdiTransmission,
     FiscalYear,
     GedDocument,
     Journal,
     JournalEntry,
     RevisionCycle,
+    SupplierOcrRule,
     ThirdParty,
 )
 from ..pcg_data import DEFAULT_JOURNALS, PCG_2025_ACCOUNTS
@@ -77,6 +81,72 @@ def list_companies(db: Session = Depends(get_db)):
 @router.get("/millesimes/catalog")
 def list_millesimes():
     return get_all_millesimes()
+
+
+@router.get("/defaults/summary")
+def get_company_defaults_summary():
+    """Retourne le résumé du plan comptable PCG et des journaux créés par défaut sur un dossier vierge."""
+    return {
+        "pcg_version": "PCG 2025 (ANC 2022-06)",
+        "accounts_count": len(PCG_2025_ACCOUNTS),
+        "journals_count": len(DEFAULT_JOURNALS),
+        "journals": [{"code": c, "label": l, "journal_type": t} for c, l, t in DEFAULT_JOURNALS],
+    }
+
+
+@router.get("/{company_id}/template-summary")
+def get_company_template_summary(company_id: int, db: Session = Depends(get_db)):
+    """Retourne les éléments structurels disponibles sur un dossier existant pour servir de modèle."""
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Dossier modèle introuvable.")
+
+    general_accounts_count = (
+        db.query(Account)
+        .filter(
+            Account.company_id == company_id,
+            or_(Account.is_auxiliary == False, Account.is_auxiliary.is_(None)),  # noqa: E712
+        )
+        .count()
+    )
+    auxiliary_accounts_count = (
+        db.query(Account)
+        .filter(Account.company_id == company_id, Account.is_auxiliary == True)  # noqa: E712
+        .count()
+    )
+    journals = db.query(Journal).filter(Journal.company_id == company_id).order_by(Journal.id.asc()).all()
+    bank_rules_count = db.query(BankRule).filter(BankRule.company_id == company_id).count()
+    ocr_rules_count = (
+        db.query(SupplierOcrRule)
+        .filter(SupplierOcrRule.company_id == company_id, SupplierOcrRule.siren != (company.siren or ""))
+        .count()
+    )
+    third_parties_count = db.query(ThirdParty).filter(ThirdParty.company_id == company_id).count()
+    rev_setting = (
+        db.query(CompanyRevisionSetting)
+        .filter(CompanyRevisionSetting.company_id == company_id)
+        .first()
+    )
+
+    return {
+        "company_id": company.id,
+        "company_name": company.name,
+        "siren": company.siren,
+        "legal_form": company.legal_form,
+        "tax_regime": company.tax_regime,
+        "tax_system": company.tax_system,
+        "tva_regime": company.tva_regime,
+        "general_accounts_count": general_accounts_count,
+        "auxiliary_accounts_count": auxiliary_accounts_count,
+        "journals_count": len(journals),
+        "journals": [{"code": j.code, "label": j.label, "journal_type": j.journal_type} for j in journals],
+        "bank_rules_count": bank_rules_count,
+        "ocr_rules_count": ocr_rules_count,
+        "third_parties_count": third_parties_count,
+        "has_revision_settings": rev_setting is not None,
+        "materiality_amount": float(rev_setting.materiality_amount) if rev_setting else None,
+        "materiality_pct_ca": float(rev_setting.materiality_pct_ca) if rev_setting else None,
+    }
 
 
 @router.get("/cabinet/portfolio")
@@ -344,7 +414,24 @@ def create_company(payload: CompanyCreate, db: Session = Depends(get_db)):
     if existing:
         raise HTTPException(status_code=400, detail="Un dossier avec ce SIREN existe déjà.")
 
-    data = payload.model_dump(exclude={"initial_millesime"})
+    template = None
+    if payload.template_company_id is not None:
+        template = db.query(Company).filter(Company.id == payload.template_company_id).first()
+        if not template:
+            raise HTTPException(status_code=404, detail="Dossier modèle introuvable.")
+
+    data = payload.model_dump(
+        exclude={
+            "initial_millesime",
+            "template_company_id",
+            "copy_accounts",
+            "copy_journals",
+            "copy_bank_rules",
+            "copy_ocr_rules",
+            "copy_revision_settings",
+            "copy_third_parties",
+        }
+    )
     if not data.get("tva_intracom"):
         data["tva_intracom"] = _compute_fr_tva(data["siren"])
     company = Company(**data)
@@ -364,23 +451,177 @@ def create_company(payload: CompanyCreate, db: Session = Depends(get_db)):
     )
     db.add(fy)
 
-    for num, lbl, cls, cat, st, ifrs_c, ifrs_l, co2, tva in PCG_2025_ACCOUNTS:
-        db.add(
-            Account(
-                company_id=company.id,
-                number=num,
-                label=lbl,
-                account_class=cls,
-                category=cat,
-                pcg_2025_status=st,
-                ifrs_code=ifrs_c,
-                ifrs_label=ifrs_l,
-                co2_factor_kg_per_eur=co2,
-                tva_default_rate=tva,
+    copied_accounts = 0
+    copied_journals = 0
+    copied_bank_rules = 0
+    copied_ocr_rules = 0
+    copied_third_parties = 0
+    copied_revision = False
+
+    # 1. Plan comptable : copie depuis le dossier modèle ou PCG 2025 par défaut
+    if template and payload.copy_accounts:
+        src_query = db.query(Account).filter(Account.company_id == template.id)
+        if not payload.copy_third_parties:
+            src_query = src_query.filter(or_(Account.is_auxiliary == False, Account.is_auxiliary.is_(None)))  # noqa: E712
+        seen_nums = set()
+        for src_acc in src_query.order_by(Account.number.asc(), Account.id.asc()).all():
+            if src_acc.number in seen_nums:
+                continue
+            seen_nums.add(src_acc.number)
+            db.add(
+                Account(
+                    company_id=company.id,
+                    number=src_acc.number,
+                    label=src_acc.label,
+                    account_class=src_acc.account_class,
+                    category=src_acc.category,
+                    is_auxiliary=bool(src_acc.is_auxiliary) if payload.copy_third_parties else False,
+                    pcg_2025_status=src_acc.pcg_2025_status,
+                    ifrs_code=src_acc.ifrs_code,
+                    ifrs_label=src_acc.ifrs_label,
+                    co2_factor_kg_per_eur=src_acc.co2_factor_kg_per_eur,
+                    tva_default_rate=src_acc.tva_default_rate,
+                )
             )
-        )
-    for code, lbl, jtype in DEFAULT_JOURNALS:
-        db.add(Journal(company_id=company.id, code=code, label=lbl, journal_type=jtype))
+            copied_accounts += 1
+
+    if copied_accounts == 0:
+        for num, lbl, cls, cat, st, ifrs_c, ifrs_l, co2, tva in PCG_2025_ACCOUNTS:
+            db.add(
+                Account(
+                    company_id=company.id,
+                    number=num,
+                    label=lbl,
+                    account_class=cls,
+                    category=cat,
+                    pcg_2025_status=st,
+                    ifrs_code=ifrs_c,
+                    ifrs_label=ifrs_l,
+                    co2_factor_kg_per_eur=co2,
+                    tva_default_rate=tva,
+                )
+            )
+            copied_accounts += 1
+
+    # 2. Journaux : copie depuis le dossier modèle ou 5 journaux standards par défaut
+    if template and payload.copy_journals:
+        seen_codes = set()
+        for src_j in db.query(Journal).filter(Journal.company_id == template.id).order_by(Journal.id.asc()).all():
+            if src_j.code in seen_codes:
+                continue
+            seen_codes.add(src_j.code)
+            db.add(Journal(company_id=company.id, code=src_j.code, label=src_j.label, journal_type=src_j.journal_type))
+            copied_journals += 1
+
+    if copied_journals == 0:
+        for code, lbl, jtype in DEFAULT_JOURNALS:
+            db.add(Journal(company_id=company.id, code=code, label=lbl, journal_type=jtype))
+            copied_journals += 1
+
+    # 3. Paramètres optionnels copiés depuis le dossier modèle (sans écritures, GED ni banque)
+    if template:
+        if payload.copy_bank_rules:
+            for rule in db.query(BankRule).filter(BankRule.company_id == template.id).order_by(BankRule.id.asc()).all():
+                db.add(
+                    BankRule(
+                        company_id=company.id,
+                        keyword=rule.keyword,
+                        target_account=rule.target_account,
+                        tva_rate=rule.tva_rate,
+                        label_override=rule.label_override,
+                    )
+                )
+                copied_bank_rules += 1
+
+        if payload.copy_ocr_rules:
+            excluded_sirens = {s for s in (company.siren, template.siren) if s}
+            for ocr_rule in (
+                db.query(SupplierOcrRule)
+                .filter(SupplierOcrRule.company_id == template.id)
+                .order_by(SupplierOcrRule.id.asc())
+                .all()
+            ):
+                if ocr_rule.siren in excluded_sirens:
+                    continue
+                db.add(
+                    SupplierOcrRule(
+                        company_id=company.id,
+                        siren=ocr_rule.siren,
+                        supplier_name=ocr_rule.supplier_name,
+                        default_account_num=ocr_rule.default_account_num,
+                        default_journal_code=ocr_rule.default_journal_code,
+                        default_tva_rate=ocr_rule.default_tva_rate,
+                        usage_count=1,
+                    )
+                )
+                copied_ocr_rules += 1
+
+        if payload.copy_revision_settings:
+            rev = (
+                db.query(CompanyRevisionSetting)
+                .filter(CompanyRevisionSetting.company_id == template.id)
+                .first()
+            )
+            if rev:
+                db.add(
+                    CompanyRevisionSetting(
+                        company_id=company.id,
+                        materiality_amount=rev.materiality_amount,
+                        materiality_pct_ca=rev.materiality_pct_ca,
+                    )
+                )
+                copied_revision = True
+
+        if payload.copy_third_parties:
+            for tp in db.query(ThirdParty).filter(ThirdParty.company_id == template.id).order_by(ThirdParty.id.asc()).all():
+                if tp.siren and tp.siren == company.siren:
+                    continue
+                db.add(
+                    ThirdParty(
+                        company_id=company.id,
+                        party_type=tp.party_type,
+                        code_aux=tp.code_aux,
+                        name=tp.name,
+                        siren=tp.siren,
+                        siret=tp.siret,
+                        tva_intracom=tp.tva_intracom,
+                        address=tp.address,
+                        postal_code=tp.postal_code,
+                        city=tp.city,
+                        country=tp.country,
+                        contact_name=tp.contact_name,
+                        email=tp.email,
+                        phone=tp.phone,
+                        payment_terms_days=tp.payment_terms_days,
+                        payment_method=tp.payment_method,
+                        credit_limit=tp.credit_limit,
+                        iban=tp.iban,
+                        bic=tp.bic,
+                        status=tp.status,
+                        notes=tp.notes,
+                        kyc_risk_level=tp.kyc_risk_level,
+                    )
+                )
+                copied_third_parties += 1
+
+    db.flush()
+    append_audit_block(
+        db=db,
+        company_id=company.id,
+        event_type="CREATION_DOSSIER",
+        reference=f"DOSSIER-{company.siren}",
+        payload={
+            "source": "TEMPLATE" if template else "DEFAULT_PCG_2025",
+            "template_company_id": template.id if template else None,
+            "template_company_name": template.name if template else None,
+            "accounts_count": copied_accounts,
+            "journals_count": copied_journals,
+            "bank_rules_count": copied_bank_rules,
+            "ocr_rules_count": copied_ocr_rules,
+            "third_parties_count": copied_third_parties,
+            "revision_settings_copied": copied_revision,
+        },
+    )
 
     db.commit()
     db.refresh(company)

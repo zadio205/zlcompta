@@ -1,9 +1,9 @@
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..services.accounting import compute_financial_statements
-from ..services.fec import generate_fec
+from ..services.fec import generate_fec, generate_fec_with_documents_zip
 
 router = APIRouter(prefix="/api/companies/{company_id}", tags=["États Financiers & FEC"])
 
@@ -32,8 +32,23 @@ def validate_fec_endpoint(
 def download_fec_endpoint(
     company_id: int,
     fiscal_year_id: int = Query(...),
+    include_documents: bool = Query(False),
+    naming: str = Query("piece_ref"),
     db: Session = Depends(get_db),
 ):
+    if include_documents:
+        zip_filename, zip_bytes, stats = generate_fec_with_documents_zip(
+            db, company_id, fiscal_year_id, naming=naming
+        )
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{zip_filename}"',
+                "X-FEC-Attached-Documents": str(stats["included_documents"]),
+                "X-FEC-Missing-Documents": str(stats["missing_documents"]),
+            },
+        )
     filename, content, _ = generate_fec(db, company_id, fiscal_year_id)
     return PlainTextResponse(
         content=content,

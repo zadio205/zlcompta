@@ -27,7 +27,7 @@ from ..database import BACKUPS_DIR, DATA_DIR, DB_PATH, Base, SessionLocal, engin
 from ..models import Company, GedDocument, JournalEntry
 from ..seed import ensure_default_users, seed_demo_companies
 
-APP_VERSION = "0.0.1"
+APP_VERSION = "0.0.2"
 
 router = APIRouter(prefix="/api/system", tags=["Système & Sauvegardes"])
 

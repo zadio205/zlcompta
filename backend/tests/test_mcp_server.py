@@ -221,3 +221,167 @@ def test_mcp_oauth_flow_with_dcr_pkce_refresh_and_revocation():
             api.delete(f"/api/mcp/tokens/{pat['id']}")
             new_access = ref.json()["access_token"]
             assert c.post("/mcp", headers={**s.h, "Authorization": f"Bearer {new_access}"}, json=s._msg("tools/list", {})).status_code == 401
+
+
+def test_mcp_token_permanent_deletion_cascades_oauth_and_keeps_logs():
+    with TestClient(app) as api:
+        # 1. Suppression définitive d'une clé PAT active après un appel MCP (conserve McpCallLog)
+        pat_active = _create_pat(api, name="Pytest Delete Active", scopes=["lecture"])
+        with StarletteClient(build_http_app(BASE), base_url=BASE) as mcp_http:
+            s = McpSession(mcp_http, pat_active["token"])
+            ok_call, _ = s.call("lister_dossiers")
+            assert ok_call
+
+            del_res = api.delete(f"/api/mcp/tokens/{pat_active['id']}?permanent=true")
+            assert del_res.status_code == 200, del_res.text
+            ddata = del_res.json()
+            assert ddata["deleted"] is True
+            assert ddata["deleted_count"] >= 1
+            assert ddata["token_id"] == pat_active["id"]
+
+            # Absente de la liste, 404 si ré-appelée, 401 sur Bearer et logs préservés
+            assert all(t["id"] != pat_active["id"] for t in api.get("/api/mcp/tokens").json())
+            assert api.delete(f"/api/mcp/tokens/{pat_active['id']}?permanent=true").status_code == 404
+            assert mcp_http.post("/mcp", headers=s.h, json=s._msg("tools/list", {})).status_code == 401
+
+        assert any(l["tool_name"] == "lister_dossiers" and "Pytest Delete Active" in (l["actor_name"] or "") for l in api.get("/api/mcp/logs").json())
+
+        # 2. Suppression définitive d'une clé PAT révoquée liée à des jetons OAuth + codes OAuth
+        pat_oauth = _create_pat(api, name="Pytest Delete OAuth", scopes=["lecture", "revision"])
+        with StarletteClient(build_http_app(BASE), base_url=BASE, follow_redirects=False) as c:
+            reg = c.post("/register", json={
+                "client_name": "Claude QA", "redirect_uris": [REDIRECT], "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+            })
+            assert reg.status_code == 201, reg.text
+            client_id = reg.json()["client_id"]
+
+            verifier = secrets.token_urlsafe(48)
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+            auth = c.get("/authorize", params={
+                "response_type": "code", "client_id": client_id, "redirect_uri": REDIRECT,
+                "code_challenge": challenge, "code_challenge_method": "S256", "state": "del",
+                "scope": "zlcompta:lecture zlcompta:revision",
+            })
+            rid = parse_qs(urlparse(auth.headers["location"]).query)["rid"][0]
+            ok = c.post("/oauth/consent", data={
+                "rid": rid, "pat": pat_oauth["token"], "action": "approve",
+                "scope": ["zlcompta:lecture", "zlcompta:revision"],
+            })
+            assert ok.status_code == 302
+            code = parse_qs(urlparse(ok.headers["location"]).query)["code"][0]
+
+            tok = c.post("/token", data={
+                "grant_type": "authorization_code", "code": code, "redirect_uri": REDIRECT,
+                "client_id": client_id, "code_verifier": verifier,
+            })
+            assert tok.status_code == 200, tok.text
+            oauth_access = tok.json()["access_token"]
+
+            # Révocation préalable : toujours listée avec revoked=True
+            assert api.delete(f"/api/mcp/tokens/{pat_oauth['id']}").status_code == 200
+            row_revoked = next(t for t in api.get("/api/mcp/tokens").json() if t["id"] == pat_oauth["id"])
+            assert row_revoked["revoked"] is True
+
+            # Suppression définitive : supprime PAT + OAUTH_ACCESS + OAUTH_REFRESH + McpOAuthCode sans erreur FK
+            perm_res = api.delete(f"/api/mcp/tokens/{pat_oauth['id']}?permanent=true")
+            assert perm_res.status_code == 200, perm_res.text
+            assert perm_res.json()["deleted_count"] >= 3
+            assert all(t["id"] != pat_oauth["id"] for t in api.get("/api/mcp/tokens").json())
+
+            assert c.post(
+                "/mcp",
+                headers={"Authorization": f"Bearer {oauth_access}", "Accept": "application/json, text/event-stream", "Content-Type": "application/json"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            ).status_code == 401
+
+
+def test_mcp_info_exposes_desktop_dmg_and_local_paths():
+    with TestClient(app) as api:
+        res = api.get("/api/mcp/info")
+        assert res.status_code == 200, res.text
+        info = res.json()
+        assert info["mcp_url"].endswith("/mcp")
+        assert info["dmg_command"] == "/Applications/ZLCompta.app/Contents/Resources/backend/zlcompta-backend"
+        assert info["dmg_args"] == ["mcp", "stdio"]
+        assert info["dmg_data_dir"].endswith("/Library/Application Support/ZLCompta")
+        assert info["data_dir"]
+        assert info["local_command"]
+        assert isinstance(info["local_args"], list) and len(info["local_args"]) >= 2
+        assert isinstance(info["mcp_port"], int) and info["mcp_port"] > 0
+
+
+def test_mcp_desktop_one_click_install_merge_backup_and_uninstall(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZLCOMPTA_DESKTOP_CONFIG_HOME", str(tmp_path))
+    with TestClient(app) as api:
+        # 1. Statut initial (aucun installé dans tmp_path)
+        st_res = api.get("/api/mcp/desktop-clients")
+        assert st_res.status_code == 200, st_res.text
+        clients = st_res.json()["clients"]
+        assert {c["id"] for c in clients} == {"claude", "antigravity", "cursor", "gemini_cli"}
+        assert all(not c["installed"] for c in clients)
+
+        # 2. Pré-créer ~/.gemini/config/mcp_config.json avec un autre serveur MCP à préserver
+        ag_cfg = tmp_path / ".gemini" / "config" / "mcp_config.json"
+        ag_cfg.parent.mkdir(parents=True, exist_ok=True)
+        ag_cfg.write_text(json.dumps({"mcpServers": {"autre": {"command": "echo", "args": ["ok"]}}}), encoding="utf-8")
+
+        ins_res = api.post(
+            "/api/mcp/desktop-clients/antigravity/install",
+            json={"install_mode": "dmg", "scopes": ["lecture", "revision"]},
+        )
+        assert ins_res.status_code == 200, ins_res.text
+        ins = ins_res.json()
+        assert ins["installed"] is True
+        assert ins["token_created"] is True
+        assert ins["backup_path"] and ag_cfg.with_name("mcp_config.json.zlcompta.bak").exists()
+
+        written = json.loads(ag_cfg.read_text(encoding="utf-8"))
+        assert written["mcpServers"]["autre"] == {"command": "echo", "args": ["ok"]}
+        zlc = written["mcpServers"]["zlcompta"]
+        assert zlc["command"] == "/Applications/ZLCompta.app/Contents/Resources/backend/zlcompta-backend"
+        assert zlc["args"] == ["mcp", "stdio"]
+        assert zlc["env"]["ZLCOMPTA_MCP_TOKEN"].startswith("zlc_pat_")
+        assert any(t["id"] == ins["token_id"] for t in api.get("/api/mcp/tokens").json())
+
+        # 3. Installation dans Claude en réutilisant une clé PAT existante
+        pat = _create_pat(api, name="Claude Existant", scopes=["lecture", "saisie"])
+        tokens_before = len(api.get("/api/mcp/tokens").json())
+        claude_res = api.post(
+            "/api/mcp/desktop-clients/claude/install",
+            json={"install_mode": "local", "token": pat["token"]},
+        )
+        assert claude_res.status_code == 200, claude_res.text
+        cdata = claude_res.json()
+        assert cdata["token_created"] is False
+        assert cdata["token_id"] == pat["id"]
+        assert len(api.get("/api/mcp/tokens").json()) == tokens_before
+
+        # 4. JSON corrompu → 400 sans écraser le fichier
+        cursor_cfg = tmp_path / ".cursor" / "mcp.json"
+        cursor_cfg.parent.mkdir(parents=True, exist_ok=True)
+        cursor_cfg.write_text("{json invalide", encoding="utf-8")
+        bad_res = api.post("/api/mcp/desktop-clients/cursor/install", json={"install_mode": "dmg"})
+        assert bad_res.status_code == 400
+        assert cursor_cfg.read_text(encoding="utf-8") == "{json invalide"
+
+        # 5. Désinstallation Antigravity : supprime uniquement zlcompta et garde 'autre'
+        un_res = api.delete("/api/mcp/desktop-clients/antigravity/install")
+        assert un_res.status_code == 200, un_res.text
+        assert un_res.json()["removed"] is True
+        after = json.loads(ag_cfg.read_text(encoding="utf-8"))
+        assert "zlcompta" not in after["mcpServers"]
+        assert after["mcpServers"]["autre"] == {"command": "echo", "args": ["ok"]}
+
+        # 6. Échec d'écriture (PermissionError) → HTTP 403 JSON + rollback de la clé auto-créée
+        from app.mcp_server import desktop_install
+
+        def _deny_write(path, data):
+            raise PermissionError(f"Impossible d'écrire dans {path} (Permission denied).")
+
+        monkeypatch.setattr(desktop_install, "_write_json_config_safely", _deny_write)
+        tokens_count_before = len(api.get("/api/mcp/tokens").json())
+        perm_res = api.post("/api/mcp/desktop-clients/gemini_cli/install", json={"install_mode": "dmg"})
+        assert perm_res.status_code == 403
+        assert "Impossible d'écrire" in perm_res.json()["detail"]
+        assert len(api.get("/api/mcp/tokens").json()) == tokens_count_before

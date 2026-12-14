@@ -34,6 +34,13 @@ class CompanyCreate(BaseModel):
     kyc_status: str = "VALIDE"
     internal_notes: str = ""
     initial_millesime: int = 2025
+    template_company_id: Optional[int] = None
+    copy_accounts: bool = True
+    copy_journals: bool = True
+    copy_bank_rules: bool = True
+    copy_ocr_rules: bool = True
+    copy_revision_settings: bool = True
+    copy_third_parties: bool = False
 
 
 class CompanyUpdate(BaseModel):

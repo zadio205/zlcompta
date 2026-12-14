@@ -419,6 +419,11 @@ class Loan(Base):
     account_loan = Column(String(20), default="164000")
     account_interest = Column(String(20), default="661100")
     account_insurance = Column(String(20), default="616000")
+    account_bank = Column(String(20), default="512000")
+    account_icne = Column(String(20), default="168840")
+    journal_code = Column(String(10), default="BQ")
+    icne_journal_code = Column(String(10), default="OD")
+    custom_schedule_json = Column(Text, default="")
 
 
 class LeasingContract(Base):
@@ -430,6 +435,12 @@ class LeasingContract(Base):
     lessor = Column(String(150), default="Crédit-Bailleur")
     contract_type = Column(String(20), default="MOBILIER")  # MOBILIER | IMMOBILIER
     account_num = Column(String(20), default="612200")
+    account_tva = Column(String(20), default="445660")
+    account_counterparty = Column(String(20), default="401000")
+    account_deposit = Column(String(20), default="275000")
+    account_option_asset = Column(String(20), default="218200")
+    tva_rate = Column(Float, default=20.0)
+    journal_code = Column(String(10), default="AC")
     asset_original_value = Column(Float, default=0.0)
     start_date = Column(Date, nullable=False)
     duration_months = Column(Integer, default=48)
@@ -437,6 +448,7 @@ class LeasingContract(Base):
     residual_purchase_option = Column(Float, default=0.0)
     deposit_amount = Column(Float, default=0.0)
     is_active = Column(Boolean, default=True)
+    custom_schedule_json = Column(Text, default="")
 
 
 class AnalyticAllocation(Base):

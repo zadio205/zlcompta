@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     var currentAppVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.0.1"
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.0.2"
     }
 
     var githubRepo: String {
@@ -312,19 +312,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
               max-width: 440px;
             }
             .logo {
-              width: 68px;
-              height: 68px;
+              width: 76px;
+              height: 76px;
               margin: 0 auto 20px;
-              border-radius: 18px;
-              background: linear-gradient(135deg, #a3e635 0%, #65a30d 55%, #3f6212 100%);
+              border-radius: 20px;
+              background: linear-gradient(135deg, #ffffff 0%, #f3f9ea 100%);
+              border: 1px solid #dce6d2;
               display: flex;
               align-items: center;
               justify-content: center;
-              color: white;
-              font-weight: 800;
-              font-size: 26px;
-              letter-spacing: -0.03em;
-              box-shadow: 0 8px 20px rgba(101, 163, 13, 0.30);
+              padding: 7px;
+              box-sizing: border-box;
+              box-shadow: 0 12px 32px rgba(20, 41, 26, 0.14);
             }
             h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
             h1 span { color: #65a30d; }
@@ -352,7 +351,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         </head>
         <body>
           <div class="card">
-            <div class="logo">ZL</div>
+            <div class="logo">
+              <svg viewBox="0 0 120 96" width="62" height="50" aria-hidden="true">
+                <defs>
+                  <linearGradient id="splashPistache" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#89c724" />
+                    <stop offset="100%" stop-color="#699e14" />
+                  </linearGradient>
+                  <linearGradient id="splashForest" x1="80%" y1="0%" x2="20%" y2="100%">
+                    <stop offset="0%" stop-color="#164f1d" />
+                    <stop offset="100%" stop-color="#08290c" />
+                  </linearGradient>
+                </defs>
+                <path d="M 24 27.5 L 54.0 27.5 C 60.8 27.5 62.2 33.2 56.8 39.0 L 31.8 58.3 L 55.8 58.3 L 49.0 69.5 L 18.5 69.5 C 11.8 69.5 10.6 64.0 16.0 58.7 L 41.2 38.5 L 15.5 38.5 Z" fill="url(#splashPistache)" />
+                <path d="M 62.8 27.5 L 74.2 27.5 L 69.9 58.3 L 76.4 58.3 C 73.0 62.7 69.0 66.5 64.0 69.5 L 56.8 69.5 Z" fill="url(#splashPistache)" />
+                <path d="M 85.2 18.5 C 97.6 16.8 104.2 23.6 101.6 35.8 C 99.7 44.2 95.6 51.8 90.6 58.3 L 98.4 58.3 L 90.0 69.5 L 81.6 69.5 C 71.2 79.8 58.6 86.5 49.6 86.5 C 43.2 86.5 41.4 81.0 43.0 72.2 L 48.6 72.2 C 50.2 77.0 54.4 77.8 60.8 74.8 C 70.6 70.4 80.4 60.4 87.2 48.2 C 93.2 37.6 95.6 27.8 92.5 22.6 C 90.9 19.9 88.4 18.8 85.2 18.5 Z" fill="url(#splashForest)" />
+                <path d="M 65.5 26.0 C 75.5 14.5 89.2 8.4 98.5 10.4 C 105.5 11.9 107.2 19.4 103.8 27.8 C 103.5 20.4 100.2 15.1 93.8 14.0 C 84.8 12.4 74.5 17.4 65.5 26.0 Z" fill="url(#splashPistache)" />
+              </svg>
+            </div>
             <h1>ZL<span>Compta</span></h1>
             <p>Démarrage du moteur comptable &amp; fiscal PCG 2025…</p>
             <div class="bar"><div class="bar-inner"></div></div>
@@ -1035,7 +1051,7 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
 
         showProgressWindow(initialStatus: "Préparation de la mise à jour \(release.tag_name)…")
 
-        let currentVersion = appDelegate?.currentAppVersion ?? "0.0.1"
+        let currentVersion = appDelegate?.currentAppVersion ?? "0.0.2"
         let userAgent = "ZLCompta-macOS-Updater/\(currentVersion)"
 
         resolveExpectedSha256(for: asset, in: release.assets, userAgent: userAgent) { [weak self] shaHex in

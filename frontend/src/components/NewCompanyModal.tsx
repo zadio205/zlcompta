@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  BookOpen,
   Building2,
   CheckCircle2,
+  Copy,
   FileSpreadsheet,
   FileText,
   Loader2,
@@ -22,6 +24,7 @@ import {
 
 interface Props {
   initialMode?: 'MANUAL' | 'FEC'
+  companies?: Company[]
   onClose: () => void
   onCreated: (c: Company) => void
 }
@@ -36,7 +39,7 @@ function fileStem(filename: string): string {
   return idx > 0 ? base.slice(0, idx) : base
 }
 
-export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClose, onCreated }) => {
+export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', companies = [], onClose, onCreated }) => {
   const [mode, setMode] = useState<'MANUAL' | 'FEC'>(initialMode)
 
   // Fiche entreprise (partagée entre Création manuelle & Reprise FEC)
@@ -60,6 +63,79 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
   const [loading, setLoading] = useState(false)
   const [inseeLoading, setInseeLoading] = useState(false)
   const lastFetchedSiren = useRef<string>('')
+
+  // Initialisation comptable : PCG par défaut ou copie depuis un dossier existant (modèle)
+  const [defaultsSummary, setDefaultsSummary] = useState<{
+    pcg_version: string
+    accounts_count: number
+    journals_count: number
+    journals: { code: string; label: string; journal_type: string }[]
+  }>({
+    pcg_version: 'PCG 2025 (ANC 2022-06)',
+    accounts_count: 85,
+    journals_count: 5,
+    journals: [
+      { code: 'AC', label: 'Journal des Achats', journal_type: 'ACHATS' },
+      { code: 'VE', label: 'Journal des Ventes', journal_type: 'VENTES' },
+      { code: 'BQ', label: 'Journal de Banque', journal_type: 'TRESORERIE' },
+      { code: 'OD', label: 'Opérations Diverses', journal_type: 'OD' },
+      { code: 'AN', label: 'À-Nouveaux', journal_type: 'AN' },
+    ],
+  })
+  const [initSource, setInitSource] = useState<'DEFAULT' | 'TEMPLATE'>('DEFAULT')
+  const [templateCompanyId, setTemplateCompanyId] = useState<number | ''>(companies[0]?.id ?? '')
+  const [templateSummary, setTemplateSummary] = useState<any>(null)
+  const [templateLoading, setTemplateLoading] = useState(false)
+  const [copyAccounts, setCopyAccounts] = useState(true)
+  const [copyJournals, setCopyJournals] = useState(true)
+  const [copyBankRules, setCopyBankRules] = useState(true)
+  const [copyOcrRules, setCopyOcrRules] = useState(true)
+  const [copyRevisionSettings, setCopyRevisionSettings] = useState(true)
+  const [copyThirdParties, setCopyThirdParties] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    api
+      .getCompanyDefaultsSummary()
+      .then((res) => {
+        if (active && res && Array.isArray(res.journals)) setDefaultsSummary(res)
+      })
+      .catch(() => {
+        // Fallback déjà initialisé
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (templateCompanyId === '' && companies.length > 0) {
+      setTemplateCompanyId(companies[0].id)
+    }
+  }, [companies, templateCompanyId])
+
+  useEffect(() => {
+    if (initSource !== 'TEMPLATE' || !templateCompanyId) {
+      setTemplateSummary(null)
+      return
+    }
+    let active = true
+    setTemplateLoading(true)
+    api
+      .getCompanyTemplateSummary(Number(templateCompanyId))
+      .then((res) => {
+        if (active) setTemplateSummary(res)
+      })
+      .catch(() => {
+        if (active) setTemplateSummary(null)
+      })
+      .finally(() => {
+        if (active) setTemplateLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [initSource, templateCompanyId])
 
   // Reprise FEC + Documents attachés par PieceRef
   const [fecFile, setFecFile] = useState<File | null>(null)
@@ -251,6 +327,17 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
         rof_is: rofIs,
         director_name: directorName,
         initial_millesime: millesime,
+        ...(initSource === 'TEMPLATE' && templateCompanyId
+          ? {
+              template_company_id: Number(templateCompanyId),
+              copy_accounts: copyAccounts,
+              copy_journals: copyJournals,
+              copy_bank_rules: copyBankRules,
+              copy_ocr_rules: copyOcrRules,
+              copy_revision_settings: copyRevisionSettings,
+              copy_third_parties: copyThirdParties,
+            }
+          : {}),
       })
       onCreated(created)
     } catch (err: any) {
@@ -729,6 +816,238 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
             )}
           </div>
 
+          {mode === 'MANUAL' && (
+            <div className="p-3.5 rounded-2xl bg-[#f6f9f2] dark:bg-forest-800/70 border border-[#dce6d2] dark:border-forest-700 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-[#14291a] dark:text-white flex items-center gap-1.5">
+                  <BookOpen className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400" />
+                  Plan comptable, journaux &amp; modèle d’initialisation
+                </div>
+                <span className="text-[10px] font-semibold text-[#5c7361] dark:text-slate-400">
+                  Créé automatiquement à l’ouverture du dossier
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setInitSource('DEFAULT')}
+                  className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${
+                    initSource === 'DEFAULT'
+                      ? 'bg-white dark:bg-forest-900 border-pistache-500 ring-1 ring-pistache-500/40'
+                      : 'bg-white/60 dark:bg-forest-900/40 border-[#dce6d2] dark:border-forest-700 hover:bg-white'
+                  }`}
+                >
+                  <div className="font-bold text-[#14291a] dark:text-white flex items-center gap-1.5">
+                    <BookOpen className="w-3.5 h-3.5 text-pistache-600" />
+                    Modèle standard par défaut
+                  </div>
+                  <div className="text-[11px] text-[#5c7361] dark:text-slate-400 mt-0.5">
+                    <strong className="num">{defaultsSummary.accounts_count}</strong> comptes {defaultsSummary.pcg_version} +{' '}
+                    <strong className="num">{defaultsSummary.journals_count}</strong> journaux
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={companies.length === 0}
+                  onClick={() => setInitSource('TEMPLATE')}
+                  className={`text-left p-2.5 rounded-xl border transition ${
+                    companies.length === 0
+                      ? 'opacity-50 cursor-not-allowed bg-white/40 dark:bg-forest-900/30 border-[#dce6d2] dark:border-forest-700'
+                      : initSource === 'TEMPLATE'
+                        ? 'bg-white dark:bg-forest-900 border-pistache-500 ring-1 ring-pistache-500/40 cursor-pointer'
+                        : 'bg-white/60 dark:bg-forest-900/40 border-[#dce6d2] dark:border-forest-700 hover:bg-white cursor-pointer'
+                  }`}
+                >
+                  <div className="font-bold text-[#14291a] dark:text-white flex items-center gap-1.5">
+                    <Copy className="w-3.5 h-3.5 text-pistache-600" />
+                    Prendre modèle sur un dossier existant
+                  </div>
+                  <div className="text-[11px] text-[#5c7361] dark:text-slate-400 mt-0.5">
+                    {companies.length > 0
+                      ? `${companies.length} dossier(s) disponible(s) comme modèle`
+                      : 'Aucun dossier existant disponible'}
+                  </div>
+                </button>
+              </div>
+
+              {initSource === 'DEFAULT' ? (
+                <div className="p-2.5 rounded-xl bg-white dark:bg-forest-900 border border-[#e3ecd9] dark:border-forest-700 space-y-2">
+                  <div className="text-[11px] text-[#445949] dark:text-slate-300">
+                    Un dossier vide est automatiquement initialisé avec{' '}
+                    <strong className="text-[#14291a] dark:text-white num">
+                      {defaultsSummary.accounts_count} comptes ({defaultsSummary.pcg_version})
+                    </strong>{' '}
+                    (classes 1 à 7, mapping IFRS et facteurs carbone EEIO) et{' '}
+                    <strong className="text-[#14291a] dark:text-white num">
+                      {defaultsSummary.journals_count} journaux comptables
+                    </strong>{' '}
+                    :
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {defaultsSummary.journals.map((j) => (
+                      <span
+                        key={j.code}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#eef4e7] dark:bg-forest-800 border border-[#d6e2ca] dark:border-forest-700 text-[10px] font-semibold text-[#14291a] dark:text-pistache-300"
+                      >
+                        <span className="num font-bold text-pistache-700 dark:text-pistache-400">{j.code}</span>
+                        <span>{j.label}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-white dark:bg-forest-900 border border-[#e3ecd9] dark:border-forest-700 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-[#445949] dark:text-slate-300">
+                      Dossier modèle source
+                    </label>
+                    {templateSummary && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (templateSummary.tax_regime) setTaxRegime(templateSummary.tax_regime)
+                          if (templateSummary.tax_system) setTaxSystem(templateSummary.tax_system)
+                          if (templateSummary.tva_regime) setTvaRegime(templateSummary.tva_regime)
+                          setInfoBanner(
+                            `Régimes fiscal (${templateSummary.tax_regime}), imposition (${templateSummary.tax_system}) et TVA (${templateSummary.tva_regime}) repris depuis « ${templateSummary.company_name} ».`
+                          )
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-pistache-700 dark:text-pistache-400 hover:underline cursor-pointer"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        Reprendre régimes fiscaux &amp; TVA du modèle
+                      </button>
+                    )}
+                  </div>
+
+                  <select
+                    value={templateCompanyId}
+                    onChange={(e) => setTemplateCompanyId(e.target.value ? Number(e.target.value) : '')}
+                    className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs font-semibold"
+                  >
+                    {companies.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} — SIREN {c.siren} ({c.legal_form})
+                      </option>
+                    ))}
+                  </select>
+
+                  {templateLoading ? (
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#5c7361] py-1">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-pistache-600" />
+                      Analyse de la structure du dossier modèle...
+                    </div>
+                  ) : templateSummary ? (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                        <label className="flex items-start gap-2 p-1.5 rounded-lg hover:bg-[#f6f9f2] dark:hover:bg-forest-800/60 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={copyAccounts}
+                            onChange={(e) => setCopyAccounts(e.target.checked)}
+                            className="mt-0.5 accent-pistache-600"
+                          />
+                          <span>
+                            <strong className="text-[#14291a] dark:text-white">Plan comptable général</strong>
+                            <span className="block text-[10px] text-[#5c7361] num">
+                              {templateSummary.general_accounts_count} compte(s) généraux
+                              {!copyAccounts ? ' (repli PCG 2025 par défaut)' : ''}
+                            </span>
+                          </span>
+                        </label>
+
+                        <label className="flex items-start gap-2 p-1.5 rounded-lg hover:bg-[#f6f9f2] dark:hover:bg-forest-800/60 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={copyJournals}
+                            onChange={(e) => setCopyJournals(e.target.checked)}
+                            className="mt-0.5 accent-pistache-600"
+                          />
+                          <span>
+                            <strong className="text-[#14291a] dark:text-white">Journaux comptables</strong>
+                            <span className="block text-[10px] text-[#5c7361] num">
+                              {templateSummary.journals_count} journal(aux) (
+                              {templateSummary.journals.slice(0, 6).map((j: any) => j.code).join(', ')}
+                              {templateSummary.journals.length > 6 ? '…' : ''})
+                            </span>
+                          </span>
+                        </label>
+
+                        <label className="flex items-start gap-2 p-1.5 rounded-lg hover:bg-[#f6f9f2] dark:hover:bg-forest-800/60 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={copyBankRules}
+                            onChange={(e) => setCopyBankRules(e.target.checked)}
+                            className="mt-0.5 accent-pistache-600"
+                          />
+                          <span>
+                            <strong className="text-[#14291a] dark:text-white">Règles bancaires</strong>
+                            <span className="block text-[10px] text-[#5c7361] num">
+                              {templateSummary.bank_rules_count} règle(s) d’imputation auto
+                            </span>
+                          </span>
+                        </label>
+
+                        <label className="flex items-start gap-2 p-1.5 rounded-lg hover:bg-[#f6f9f2] dark:hover:bg-forest-800/60 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={copyOcrRules}
+                            onChange={(e) => setCopyOcrRules(e.target.checked)}
+                            className="mt-0.5 accent-pistache-600"
+                          />
+                          <span>
+                            <strong className="text-[#14291a] dark:text-white">Règles OCR fournisseurs</strong>
+                            <span className="block text-[10px] text-[#5c7361] num">
+                              {templateSummary.ocr_rules_count} règle(s) d’imputation OCR
+                            </span>
+                          </span>
+                        </label>
+
+                        <label className="flex items-start gap-2 p-1.5 rounded-lg hover:bg-[#f6f9f2] dark:hover:bg-forest-800/60 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={copyRevisionSettings}
+                            onChange={(e) => setCopyRevisionSettings(e.target.checked)}
+                            className="mt-0.5 accent-pistache-600"
+                          />
+                          <span>
+                            <strong className="text-[#14291a] dark:text-white">Seuil de révision</strong>
+                            <span className="block text-[10px] text-[#5c7361] num">
+                              {templateSummary.has_revision_settings
+                                ? `${templateSummary.materiality_amount} € / ${templateSummary.materiality_pct_ca} % CA`
+                                : 'Paramètres standard (500 €)'}
+                            </span>
+                          </span>
+                        </label>
+
+                        <label className="flex items-start gap-2 p-1.5 rounded-lg hover:bg-[#f6f9f2] dark:hover:bg-forest-800/60 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={copyThirdParties}
+                            onChange={(e) => setCopyThirdParties(e.target.checked)}
+                            className="mt-0.5 accent-pistache-600"
+                          />
+                          <span>
+                            <strong className="text-[#14291a] dark:text-white">Tiers &amp; auxiliaires</strong>
+                            <span className="block text-[10px] text-[#5c7361] num">
+                              {templateSummary.third_parties_count} tiers · {templateSummary.auxiliary_accounts_count} aux.
+                            </span>
+                          </span>
+                        </label>
+                      </div>
+
+                      <div className="text-[10px] text-[#5c7361] dark:text-slate-400 pt-1 border-t border-[#eef3e8] dark:border-forest-800">
+                        Aucune écriture comptable, pièce GED ni mouvement bancaire n’est copié : le nouveau dossier démarre vierge.
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -749,7 +1068,9 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', onClo
                   : 'Création...'
                 : mode === 'FEC'
                   ? `Reprendre le dossier FEC${attachDocs && attachedFiles.length > 0 ? ` (+ ${attachedFiles.length} doc.)` : ''}`
-                  : 'Créer la Fiche Client & Initialiser PCG'}
+                  : initSource === 'TEMPLATE' && templateCompanyId
+                    ? 'Créer le Dossier à partir du modèle'
+                    : 'Créer la Fiche Client & Initialiser PCG'}
             </button>
           </div>
         </form>

@@ -31,6 +31,20 @@ export const api = {
   createMcpToken: (data: { name: string; scopes: string[]; company_ids?: number[] | null; expires_in_days?: number | null }) =>
     request<any>('/mcp/tokens', { method: 'POST', body: JSON.stringify(data) }),
   revokeMcpToken: (tokenId: number) => request<any>(`/mcp/tokens/${tokenId}`, { method: 'DELETE' }),
+  deleteMcpToken: (tokenId: number) => request<any>(`/mcp/tokens/${tokenId}?permanent=true`, { method: 'DELETE' }),
+  getMcpDesktopClients: () => request<{ clients: any[]; dmg_binary_exists: boolean }>('/mcp/desktop-clients'),
+  installMcpDesktopClient: (
+    clientId: string,
+    data: {
+      install_mode: 'dmg' | 'local'
+      token?: string | null
+      scopes?: string[] | null
+      company_ids?: number[] | null
+      expires_in_days?: number | null
+    }
+  ) => request<any>(`/mcp/desktop-clients/${clientId}/install`, { method: 'POST', body: JSON.stringify(data) }),
+  uninstallMcpDesktopClient: (clientId: string) =>
+    request<any>(`/mcp/desktop-clients/${clientId}/install`, { method: 'DELETE' }),
   listMcpLogs: (limit = 50) => request<any[]>(`/mcp/logs?limit=${limit}`),
 
   // Users / Roles
@@ -44,6 +58,8 @@ export const api = {
 
   // Companies & Millesimes
   listCompanies: () => request<any[]>('/companies'),
+  getCompanyDefaultsSummary: () => request<any>('/companies/defaults/summary'),
+  getCompanyTemplateSummary: (companyId: number) => request<any>(`/companies/${companyId}/template-summary`),
   getCompanyProfile: (companyId: number) => request<any>(`/companies/${companyId}`),
   updateCompanyProfile: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}`, { method: 'PUT', body: JSON.stringify(data) }),
@@ -95,8 +111,17 @@ export const api = {
     request<any>(`/companies/${companyId}/financial-statements?fiscal_year_id=${fyId}`),
   getStatementPdfUrl: (companyId: number, fyId: number, docType: string) =>
     `${API_BASE}/companies/${companyId}/statements/pdf/${docType}?fiscal_year_id=${fyId}`,
-  getFecDownloadUrl: (companyId: number, fyId: number) =>
-    `${API_BASE}/companies/${companyId}/fec/download?fiscal_year_id=${fyId}`,
+  getFecDownloadUrl: (
+    companyId: number,
+    fyId: number,
+    includeDocuments = false,
+    naming: 'piece_ref' | 'original' = 'piece_ref'
+  ) =>
+    `${API_BASE}/companies/${companyId}/fec/download?fiscal_year_id=${fyId}${
+      includeDocuments ? `&include_documents=true&naming=${naming}` : ''
+    }`,
+  validateFec: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/fec/validate?fiscal_year_id=${fyId}`),
   getPreClose: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/fiscal-years/${fyId}/pre-close`),
   closeFiscalYear: (companyId: number, fyId: number, data: any) =>
@@ -566,19 +591,54 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ decision, detach_if_linked: detachIfLinked }),
     }),
+  auditGedDirections: (companyId: number) =>
+    request<any>(`/companies/${companyId}/v3/ged/direction-audit`),
+  fixGedDirections: (companyId: number, docIds?: number[]) =>
+    request<any>(`/companies/${companyId}/v3/ged/fix-directions`, {
+      method: 'POST',
+      body: JSON.stringify({ doc_ids: docIds || null }),
+    }),
 
   getLoans: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/v3/loans?fiscal_year_id=${fyId}`),
   createLoan: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/v3/loans`, { method: 'POST', body: JSON.stringify(data) }),
+  updateLoan: (companyId: number, loanId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/loans/${loanId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteLoan: (companyId: number, loanId: number) =>
+    request<any>(`/companies/${companyId}/v3/loans/${loanId}`, { method: 'DELETE' }),
   bookLoanIcne: (companyId: number, loanId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/v3/loans/${loanId}/book-icne?fiscal_year_id=${fyId}`, { method: 'POST' }),
+  parseLoanFile: (companyId: number, file: File, fyId?: number) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    if (fyId) fd.append('fiscal_year_id', String(fyId))
+    return request<any>(`/companies/${companyId}/v3/loans/parse-file`, { method: 'POST', body: fd })
+  },
+  getLoanImportTemplateUrl: (companyId: number) => `${API_BASE}/companies/${companyId}/v3/loans/import-template`,
   getLeasings: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/v3/leasings?fiscal_year_id=${fyId}`),
   createLeasing: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/v3/leasings`, { method: 'POST', body: JSON.stringify(data) }),
+  updateLeasing: (companyId: number, contractId: number, data: any, fyId?: number) =>
+    request<any>(
+      `/companies/${companyId}/v3/leasings/${contractId}${fyId ? `?fiscal_year_id=${fyId}` : ''}`,
+      { method: 'PUT', body: JSON.stringify(data) }
+    ),
   deleteLeasing: (companyId: number, contractId: number) =>
     request<any>(`/companies/${companyId}/v3/leasings/${contractId}`, { method: 'DELETE' }),
+  bookLeasingRent: (companyId: number, contractId: number, fyId: number, installmentNum: number) =>
+    request<any>(
+      `/companies/${companyId}/v3/leasings/${contractId}/book-rent?fiscal_year_id=${fyId}&installment_num=${installmentNum}`,
+      { method: 'POST' }
+    ),
+  parseLeasingFile: (companyId: number, file: File, fyId?: number) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    if (fyId) fd.append('fiscal_year_id', String(fyId))
+    return request<any>(`/companies/${companyId}/v3/leasings/parse-file`, { method: 'POST', body: fd })
+  },
+  getLeasingImportTemplateUrl: (companyId: number) => `${API_BASE}/companies/${companyId}/v3/leasings/import-template`,
   getFecPostImportSuggestions: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/v3/fec-post-import-suggestions?fiscal_year_id=${fyId}`),
   applyFecPostImportSuggestions: (companyId: number, data: { assets?: any[]; loans?: any[]; leasings?: any[] }) =>

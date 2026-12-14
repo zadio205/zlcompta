@@ -9,11 +9,13 @@ import {
   FileText,
   Lock,
   List,
+  Search,
 } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
 import { Account, Company, FiscalYear, Journal, JournalEntry } from '../../types'
 import { FRENCH_TVA_RATES } from '../../utils/tvaRates'
 import { GedFilePreview } from '../GedFilePreview'
+import { ZlLogo } from '../ZlLogo'
 
 interface ThirdPartyLite {
   id?: number
@@ -133,6 +135,10 @@ export const SaisiePieceModal: React.FC<Props> = ({
   const [newT, setNewT] = useState<{ code: string; nom: string; type: 'FOURNISSEUR' | 'CLIENT' } | null>(null)
   const [jPick, setJPick] = useState(false)
   const [docPick, setDocPick] = useState(false)
+  const [attachTargetEntry, setAttachTargetEntry] = useState<JournalEntry | null>(null)
+  const [docDragOver, setDocDragOver] = useState(false)
+  const [uploadingDoc, setUploadingDoc] = useState(false)
+  const [gedSearch, setGedSearch] = useState('')
   const [quitConfirm, setQuitConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
   const [previewDoc, setPreviewDoc] = useState<any | null>(null)
@@ -146,6 +152,7 @@ export const SaisiePieceModal: React.FC<Props> = ({
   }
   const bodyRef = useRef<HTMLDivElement>(null)
   const ntRef = useRef<HTMLInputElement>(null)
+  const externalFileInputRef = useRef<HTMLInputElement>(null)
 
   const allTiers = useMemo(() => [...thirdParties, ...localTiers], [thirdParties, localTiers])
   const tiersMap = useMemo(
@@ -189,6 +196,17 @@ export const SaisiePieceModal: React.FC<Props> = ({
       ),
     [gedDocs, attachedDocs]
   )
+
+  const filteredGedTodo = useMemo(() => {
+    const q = gedSearch.trim().toLowerCase()
+    if (!q) return gedTodo
+    return gedTodo.filter((d) => {
+      const o = d.ocr_data || {}
+      return `${d.filename || ''} ${o.supplier_name || ''} ${o.invoice_number || ''} ${o.siren || ''}`
+        .toLowerCase()
+        .includes(q)
+    })
+  }, [gedTodo, gedSearch])
 
   const pieceAuto = useMemo(() => {
     const sameJ = entries.filter((e) => e.journal_code === j)
@@ -662,10 +680,27 @@ export const SaisiePieceModal: React.FC<Props> = ({
     setMsg(null)
   }
 
-  const pickGedDoc = (d: any) => {
+  const openDocPicker = (targetEntry: JournalEntry | null = null) => {
+    setAttachTargetEntry(targetEntry)
+    setGedSearch('')
+    setDocPick(true)
+  }
+
+  const pickGedDoc = async (d: any) => {
+    const o = d.ocr_data || {}
+    if (attachTargetEntry) {
+      await api.attachGedDoc(company.id, d.id, attachTargetEntry.id)
+      setDocPick(false)
+      setAttachTargetEntry(null)
+      setMsg({
+        kind: 'ok',
+        text: `Document « ${d.filename} » rattaché à ${attachTargetEntry.ecriture_num} ✓`,
+      })
+      await onSaved()
+      return
+    }
     setAttachedDocs((prev) => (prev.some((x) => x.id === d.id) ? prev : [...prev, d]))
     setDocPick(false)
-    const o = d.ocr_data || {}
     if (!lines.length) {
       if (o.invoice_number && !pieceRef) setPieceRef(String(o.invoice_number).slice(0, 20))
       if (o.issue_date && String(o.issue_date).slice(0, 7) === ym) {
@@ -679,15 +714,26 @@ export const SaisiePieceModal: React.FC<Props> = ({
     })
   }
 
-  const handleUploadDoc = async (file?: File) => {
-    if (!file) return
+  const handleUploadDoc = async (files: File[]) => {
+    if (!files.length || uploadingDoc) return
+    setUploadingDoc(true)
     try {
-      const cat = isVente ? 'VENTES' : j === 'BQ' ? 'BANQUE' : 'ACHATS'
-      const uploaded = await api.uploadGed(company.id, fy.id, 'ANNUEL', cat, file)
-      pickGedDoc(uploaded)
+      const targetJrn = attachTargetEntry?.journal_code || j
+      const cat =
+        targetJrn === 'VE' || targetJrn === 'VT' || isVente
+          ? 'VENTES'
+          : targetJrn === 'BQ'
+            ? 'BANQUE'
+            : 'ACHATS'
+      for (const file of files) {
+        const uploaded = await api.uploadGed(company.id, fy.id, 'ANNUEL', cat, file)
+        await pickGedDoc(uploaded)
+      }
       await onSaved()
     } catch (err: any) {
-      setMsg({ kind: 'err', text: err.message })
+      setMsg({ kind: 'err', text: err.message || 'Erreur lors de l’envoi du document externe.' })
+    } finally {
+      setUploadingDoc(false)
     }
   }
 
@@ -728,9 +774,7 @@ export const SaisiePieceModal: React.FC<Props> = ({
         {/* Window Title Bar */}
         <div className="px-4 py-2.5 bg-[#14291a] text-white flex items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-6 h-6 rounded-lg bg-pistache-500 text-[#14291a] font-black flex items-center justify-center text-xs shrink-0">
-              ZL
-            </span>
+            <ZlLogo variant="badge" className="w-7 h-7 rounded-lg p-0.5" />
             <span className="font-bold truncate">
               Saisie en mode pièce — {company.name} — Exercice {fy.label} ({fy.start_date} → {fy.end_date})
             </span>
@@ -855,6 +899,19 @@ export const SaisiePieceModal: React.FC<Props> = ({
               </select>
             </label>
           )}
+          <button
+            type="button"
+            onClick={() => openDocPicker(null)}
+            title="Joindre un document externe ou une pièce GED à la saisie en cours"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-bold cursor-pointer transition ${
+              attachedDocs.length > 0
+                ? 'border-pistache-400 bg-pistache-100 text-pistache-900'
+                : 'border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 text-[#14291a] dark:text-slate-200 hover:bg-pistache-50'
+            }`}
+          >
+            <Paperclip className="w-3.5 h-3.5" />
+            Joindre fichier{attachedDocs.length > 0 ? ` (${attachedDocs.length})` : ''}
+          </button>
         </div>
 
         {/* High-Density Accounting Grid */}
@@ -914,6 +971,19 @@ export const SaisiePieceModal: React.FC<Props> = ({
                           className="p-1 rounded hover:bg-pistache-100 text-pistache-700 cursor-pointer"
                         >
                           <FolderOpen className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {idx === 0 && !pj && (
+                        <button
+                          type="button"
+                          onClick={(ev) => {
+                            ev.stopPropagation()
+                            openDocPicker(e)
+                          }}
+                          title={`Joindre un document externe ou GED à ${e.ecriture_num}`}
+                          className="p-1 rounded hover:bg-[#eef3e8] text-[#7a8f7e] hover:text-pistache-700 cursor-pointer"
+                        >
+                          <Paperclip className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </td>
@@ -1084,14 +1154,14 @@ export const SaisiePieceModal: React.FC<Props> = ({
                     className="w-full num px-2 py-1 rounded-md border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-950 text-[11px] disabled:opacity-60"
                   />
                 </td>
-                <td className="p-1 text-center relative">
+                <td className="p-1 text-center">
                   <button
                     type="button"
-                    onClick={() => setDocPick((v) => !v)}
+                    onClick={() => openDocPicker(null)}
                     title={
                       attachedDocs.length
                         ? attachedDocs.map((d) => d.filename).join(', ')
-                        : 'Joindre une pièce GED'
+                        : 'Joindre un document externe ou une pièce GED'
                     }
                     className={`p-1.5 rounded-lg cursor-pointer ${
                       attachedDocs.length
@@ -1101,41 +1171,6 @@ export const SaisiePieceModal: React.FC<Props> = ({
                   >
                     {attachedDocs.length ? <FolderOpen className="w-3.5 h-3.5" /> : <Paperclip className="w-3.5 h-3.5" />}
                   </button>
-                  {docPick && (
-                    <div className="absolute right-1 bottom-full mb-1 z-30 w-72 max-h-64 overflow-y-auto bg-white dark:bg-forest-900 rounded-xl border border-[#dce6d2] dark:border-forest-700 shadow-2xl py-1 text-left">
-                      <label className="w-full px-3 py-2 flex items-center gap-2 hover:bg-pistache-50 cursor-pointer font-semibold text-pistache-800">
-                        <Upload className="w-3.5 h-3.5" />
-                        Déposer un fichier…
-                        <input
-                          type="file"
-                          accept="application/pdf,image/*,.txt,.xml"
-                          className="hidden"
-                          onChange={(ev) => {
-                            setDocPick(false)
-                            void handleUploadDoc(ev.target.files?.[0])
-                            ev.target.value = ''
-                          }}
-                        />
-                      </label>
-                      {gedTodo.map((d) => (
-                        <button
-                          key={d.id}
-                          type="button"
-                          onClick={() => pickGedDoc(d)}
-                          className="w-full px-3 py-1.5 hover:bg-[#f5f8f1] dark:hover:bg-forest-800 flex items-center gap-2 cursor-pointer"
-                        >
-                          <FileText className="w-3.5 h-3.5 text-[#5c7361] shrink-0" />
-                          <span className="truncate flex-1">{d.filename}</span>
-                          {d.ocr_data?.amount_ttc ? (
-                            <span className="num font-bold text-[10px]">{fmtEur(d.ocr_data.amount_ttc)}</span>
-                          ) : null}
-                        </button>
-                      ))}
-                      {gedTodo.length === 0 && (
-                        <div className="px-3 py-2 text-[11px] text-[#7a8f7e]">Aucune pièce GED à traiter.</div>
-                      )}
-                    </div>
-                  )}
                 </td>
               </tr>
             </tbody>
@@ -1284,6 +1319,198 @@ export const SaisiePieceModal: React.FC<Props> = ({
           </div>
         </div>
       </div>
+
+      {/* External Document / GED Attachment Modal (never clipped by table scroll container) */}
+      {docPick && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+          onClick={() => {
+            setDocPick(false)
+            setAttachTargetEntry(null)
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl max-h-[85vh] bg-white dark:bg-forest-900 rounded-2xl border border-[#dce6d2] dark:border-forest-700 shadow-2xl flex flex-col overflow-hidden text-xs"
+          >
+            <div className="px-5 py-3.5 bg-[#fafcf8] dark:bg-forest-950 border-b border-[#e6ece0] dark:border-forest-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-[#14291a] dark:text-white">
+                  Joindre un document externe ou une pièce GED
+                </h3>
+                <p className="text-[11px] text-[#5c7361] truncate">
+                  {attachTargetEntry
+                    ? `Rattachement à l’écriture ${attachTargetEntry.ecriture_num} (${attachTargetEntry.label})`
+                    : `Rattachement à la pièce en cours de saisie (${effectivePiece})`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDocPick(false)
+                  setAttachTargetEntry(null)
+                }}
+                className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {/* Block 1: External file upload from computer */}
+              <div
+                onClick={() => externalFileInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  setDocDragOver(true)
+                }}
+                onDragLeave={() => setDocDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  setDocDragOver(false)
+                  void handleUploadDoc(Array.from(e.dataTransfer.files || []))
+                }}
+                className={`p-5 rounded-2xl border-2 border-dashed text-center cursor-pointer transition space-y-2 ${
+                  docDragOver
+                    ? 'border-pistache-600 bg-pistache-50/70'
+                    : 'border-[#cbd8be] dark:border-forest-700 bg-[#fafcf8] dark:bg-forest-950/60 hover:border-pistache-500'
+                }`}
+              >
+                <Upload className="w-6 h-6 text-pistache-600 mx-auto" />
+                <div className="font-bold text-[#14291a] dark:text-white">
+                  {uploadingDoc
+                    ? 'Envoi et lecture OCR du document externe…'
+                    : 'Attacher un document externe depuis votre ordinateur'}
+                </div>
+                <p className="text-[11px] text-[#5c7361]">
+                  Glissez-déposez un fichier (PDF, PNG, JPG, XML, TXT) ou cliquez sur le bouton ci-dessous
+                </p>
+                <button
+                  type="button"
+                  disabled={uploadingDoc}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    externalFileInputRef.current?.click()
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Choisir un fichier externe (PDF, image, XML…)
+                </button>
+                <input
+                  ref={externalFileInputRef}
+                  type="file"
+                  multiple={!attachTargetEntry}
+                  accept="application/pdf,image/*,.txt,.xml"
+                  className="hidden"
+                  onChange={(ev) => {
+                    void handleUploadDoc(Array.from(ev.target.files || []))
+                    ev.target.value = ''
+                  }}
+                />
+              </div>
+
+              {/* Block 2: Currently attached docs on the active draft piece */}
+              {!attachTargetEntry && attachedDocs.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#5c7361]">
+                    Documents joints à cette pièce ({attachedDocs.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {attachedDocs.map((d) => (
+                      <div
+                        key={d.id}
+                        className="px-3 py-2 rounded-xl bg-pistache-50 dark:bg-pistache-500/10 border border-pistache-300 flex items-center justify-between gap-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDoc(d)}
+                          className="flex items-center gap-2 min-w-0 text-left font-semibold text-pistache-950 dark:text-pistache-200 hover:underline cursor-pointer"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5 text-pistache-700 shrink-0" />
+                          <span className="truncate">{d.filename}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAttachedDocs((prev) => prev.filter((x) => x.id !== d.id))}
+                          title="Retirer de cette saisie"
+                          className="p-1 rounded hover:bg-red-100 text-red-600 cursor-pointer shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Block 3: Existing GED pieces */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#5c7361]">
+                    Ou choisir une pièce déjà présente dans la GED ({gedTodo.length})
+                  </span>
+                </div>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#7a8f7e] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={gedSearch}
+                    onChange={(e) => setGedSearch(e.target.value)}
+                    placeholder="Rechercher dans la GED (nom, tiers, n° facture)…"
+                    className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                  />
+                </div>
+                <div className="max-h-48 overflow-y-auto rounded-xl border border-[#e6ece0] dark:border-forest-800 divide-y divide-[#eef3e8] dark:divide-forest-800">
+                  {filteredGedTodo.length === 0 ? (
+                    <div className="px-3 py-4 text-center text-[11px] text-[#7a8f7e]">
+                      Aucune pièce GED en attente correspondante.
+                    </div>
+                  ) : (
+                    filteredGedTodo.map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => void pickGedDoc(d)}
+                        className="w-full px-3 py-2 hover:bg-[#f5f8f1] dark:hover:bg-forest-800 flex items-center gap-2 text-left cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-pistache-600 shrink-0" />
+                        <div className="flex-1 min-w-0">
+                          <div className="truncate font-semibold text-[#14291a] dark:text-white">{d.filename}</div>
+                          {d.ocr_data?.supplier_name && (
+                            <div className="text-[10px] text-[#5c7361] truncate">
+                              {d.ocr_data.supplier_name}
+                              {d.ocr_data.invoice_number ? ` · ${d.ocr_data.invoice_number}` : ''}
+                            </div>
+                          )}
+                        </div>
+                        {d.ocr_data?.amount_ttc ? (
+                          <span className="num font-bold text-[11px] text-pistache-800 dark:text-pistache-300 shrink-0">
+                            {fmtEur(d.ocr_data.amount_ttc)}
+                          </span>
+                        ) : null}
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-[#fafcf8] dark:bg-forest-950 border-t border-[#e6ece0] dark:border-forest-800 flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setDocPick(false)
+                  setAttachTargetEntry(null)
+                }}
+                className="px-4 py-1.5 rounded-xl bg-[#14291a] text-white font-semibold cursor-pointer"
+              >
+                Fermer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Inline GED Preview Overlay */}
       {previewDoc && (

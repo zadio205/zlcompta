@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_NAME="ZLCompta"
-APP_VERSION="${ZLCOMPTA_VERSION:-0.0.1}"
+APP_VERSION="${ZLCOMPTA_VERSION:-0.0.2}"
 ARCH="$(uname -m)"
 
 BUILD_DIR="$ROOT_DIR/build"
@@ -110,20 +110,37 @@ codesign --force --deep --sign - "$APP_BUNDLE"
 
 echo "==> [6/6] Création de l'installateur DMG : $DMG_PATH"
 DMG_STAGING="$BUILD_DIR/dmg-staging"
-rm -rf "$DMG_STAGING" "$DMG_PATH"
+DMG_RW="$BUILD_DIR/${APP_NAME}-${APP_VERSION}-rw.dmg"
+rm -rf "$DMG_STAGING" "$DMG_RW" "$DMG_PATH"
 mkdir -p "$DMG_STAGING"
 cp -R "$APP_BUNDLE" "$DMG_STAGING/${APP_NAME}.app"
 ln -s /Applications "$DMG_STAGING/Applications"
 cp "$ROOT_DIR/packaging/macos/README_INSTALL.txt" "$DMG_STAGING/LISEZ-MOI.txt"
+cp "$APP_BUNDLE/Contents/Resources/AppIcon.icns" "$DMG_STAGING/.VolumeIcon.icns"
 
 hdiutil create \
   -volname "${APP_NAME} ${APP_VERSION}" \
   -srcfolder "$DMG_STAGING" \
   -ov \
-  -format UDZO \
-  "$DMG_PATH"
+  -format UDRW \
+  "$DMG_RW"
 
-rm -rf "$DMG_STAGING"
+ATTACH_OUT="$(hdiutil attach -readwrite -noverify -noautoopen "$DMG_RW")"
+MOUNT_DIR="$(echo "$ATTACH_OUT" | awk -F'\t' '/\/Volumes\// {print $NF; exit}')"
+if [[ -n "$MOUNT_DIR" && -d "$MOUNT_DIR" ]]; then
+  /usr/bin/SetFile -a C "$MOUNT_DIR" || true
+  /usr/bin/SetFile -a V "$MOUNT_DIR/.VolumeIcon.icns" || true
+  hdiutil detach "$MOUNT_DIR" -quiet || hdiutil detach "$MOUNT_DIR" -force -quiet || true
+fi
+
+hdiutil convert "$DMG_RW" -format UDZO -imagekey zlib-level=9 -o "$DMG_PATH"
+rm -rf "$DMG_STAGING" "$DMG_RW"
+
+swift -module-cache-path /tmp/swift-module-cache -e 'import AppKit
+let args = CommandLine.arguments
+if args.count >= 3, let icon = NSImage(contentsOfFile: args[1]) {
+    _ = NSWorkspace.shared.setIcon(icon, forFile: args[2], options: [])
+}' "$APP_BUNDLE/Contents/Resources/AppIcon.icns" "$DMG_PATH" 2>/dev/null || true
 
 (cd "$DIST_DIR" && shasum -a 256 "$(basename "$DMG_PATH")" > "$(basename "$SHA256_PATH")")
 

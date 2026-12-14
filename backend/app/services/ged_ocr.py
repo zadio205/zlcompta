@@ -15,14 +15,15 @@ from typing import Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ..database import DATA_DIR
-from ..models import Account, FiscalYear, GedDocument, SupplierOcrRule, ThirdParty
+from ..models import Account, Company, FiscalYear, GedDocument, JournalEntry, SupplierOcrRule, ThirdParty
 from ..schemas import JournalEntryCreate
-from .accounting import create_journal_entry
+from .accounting import create_journal_entry, extourne_entry
 from .ocr_engine import (
     _FALSE_INVOICE_WORDS,
     _find_vision_ocr_binary,
     extract_invoice_number_from_text,
     extract_invoice_with_free_ocr,
+    matches_active_company,
 )
 from .paf import append_audit_block
 
@@ -104,8 +105,22 @@ def normalize_siren(raw: Optional[str]) -> str:
     return digits
 
 
-def extract_invoice_ocr_from_bytes(file_bytes: bytes, filename: str, db: Optional[Session] = None) -> dict:
-    return extract_invoice_with_free_ocr(file_bytes, filename, db=db)
+def extract_invoice_ocr_from_bytes(
+    file_bytes: bytes,
+    filename: str,
+    db: Optional[Session] = None,
+    company_name: str = "",
+    company_siren: str = "",
+    upload_category: str = "",
+) -> dict:
+    return extract_invoice_with_free_ocr(
+        file_bytes,
+        filename,
+        db=db,
+        company_name=company_name,
+        company_siren=company_siren,
+        upload_category=upload_category,
+    )
 
 
 def lookup_supplier_ocr_rule(db: Session, company_id: int, siren: Optional[str]) -> Optional[SupplierOcrRule]:
@@ -132,6 +147,12 @@ def upsert_supplier_ocr_rule(
     norm = normalize_siren(siren)
     if len(norm) != 9:
         raise HTTPException(status_code=400, detail="Un SIREN valide sur 9 chiffres est requis pour mémoriser une règle fournisseur.")
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if company and matches_active_company(supplier_name, norm, company.name, company.siren):
+        raise HTTPException(
+            status_code=400,
+            detail="Impossible d'enregistrer une règle fournisseur sur la société du dossier elle-même.",
+        )
     acc_clean = (default_account_num or "607000").strip()
     jrn_clean = (default_journal_code or "AC").strip().upper()[:10]
     rate_val = round(float(default_tva_rate if default_tva_rate is not None else 20.0), 2)
@@ -183,15 +204,47 @@ def save_ged_document(
     dest = GED_DIR / safe_name
     dest.write_bytes(file_bytes)
     file_sha256 = hashlib.sha256(file_bytes).hexdigest()
-    ocr_data = extract_invoice_ocr_from_bytes(file_bytes, filename, db=db) if run_ocr else {}
+    company = db.query(Company).filter(Company.id == company_id).first()
+    ocr_data = (
+        extract_invoice_ocr_from_bytes(
+            file_bytes,
+            filename,
+            db=db,
+            company_name=company.name if company else "",
+            company_siren=company.siren if company else "",
+            upload_category=category,
+        )
+        if run_ocr
+        else {}
+    )
     if not isinstance(ocr_data, dict):
         ocr_data = {}
     ocr_data["file_sha256"] = file_sha256
 
+    detected_direction = str(ocr_data.get("detected_direction") or "ACHAT").upper()
+    if run_ocr and ocr_data.get("direction_confidence") == "COMPANY_MATCH":
+        cat_upper = (category or "").strip().upper()
+        if detected_direction == "VENTE" and cat_upper in ("ACHATS", "FACTURE"):
+            ocr_data["auto_reclassified_from"] = cat_upper
+            ocr_data["auto_reclassified_to"] = "VENTES"
+            category = "VENTES"
+        elif detected_direction == "ACHAT" and cat_upper == "VENTES":
+            ocr_data["auto_reclassified_from"] = "VENTES"
+            ocr_data["auto_reclassified_to"] = "ACHATS"
+            category = "ACHATS"
+
     if run_ocr and ocr_data.get("siren"):
         norm_siren = normalize_siren(ocr_data["siren"])
-        rule = lookup_supplier_ocr_rule(db, company_id, norm_siren)
-        if rule:
+        is_self = bool(company and matches_active_company(ocr_data.get("supplier_name"), norm_siren, company.name, company.siren))
+        rule = None if is_self else lookup_supplier_ocr_rule(db, company_id, norm_siren)
+        rule_ok = bool(
+            rule
+            and (
+                (detected_direction == "VENTE" and (rule.default_journal_code or "").upper() == "VE")
+                or (detected_direction != "VENTE" and (rule.default_journal_code or "AC").upper() != "VE")
+            )
+        )
+        if rule and rule_ok:
             ocr_data["suggested_account"] = rule.default_account_num
             ocr_data["suggested_journal"] = rule.default_journal_code
             ocr_data["tva_rate"] = float(rule.default_tva_rate)
@@ -205,10 +258,15 @@ def save_ged_document(
             ocr_data["rule_matched"] = True
             ocr_data["rule_id"] = rule.id
             ocr_data["rule_usage_count"] = rule.usage_count
-        else:
+        elif not is_self:
+            expected_party_type = "CLIENT" if detected_direction == "VENTE" else "FOURNISSEUR"
             tp = (
                 db.query(ThirdParty)
-                .filter(ThirdParty.company_id == company_id, ThirdParty.siren == norm_siren)
+                .filter(
+                    ThirdParty.company_id == company_id,
+                    ThirdParty.party_type == expected_party_type,
+                    ThirdParty.siren == norm_siren,
+                )
                 .first()
             )
             if tp and tp.name:
@@ -651,8 +709,12 @@ def book_ged_documents_batch(
         doc.ocr_summary = json.dumps(ocr, ensure_ascii=False)
         db.commit()
 
+        company_obj = db.query(Company).filter(Company.id == company_id).first()
         rule_saved = False
-        if bool(item.get("memorize_rule", True)) and len(siren) == 9:
+        is_self_party = bool(
+            company_obj and matches_active_company(supplier_name, siren, company_obj.name, company_obj.siren)
+        )
+        if bool(item.get("memorize_rule", True)) and len(siren) == 9 and not is_self_party:
             upsert_supplier_ocr_rule(
                 db=db,
                 company_id=company_id,
@@ -700,4 +762,406 @@ def book_ged_documents_batch(
         "skipped_count": skipped_count,
         "rules_updated": rules_updated,
         "results": results,
+    }
+
+
+def _create_accounting_entry_for_ged_doc(
+    db: Session,
+    company_id: int,
+    fiscal_year_id: int,
+    doc: GedDocument,
+    counterparty_name: str,
+    counterparty_siren: str,
+    counterparty_tva: str,
+    invoice_number: str,
+    ecriture_date: date,
+    journal_code: str,
+    account_num: str,
+    tva_rate: float,
+    amount_ht: float,
+    amount_tva: float,
+    amount_ttc: float,
+    validate_immediately: bool = True,
+    source: str = "OCR_CORRECTION",
+) -> JournalEntry:
+    is_sale = journal_code == "VE" or account_num.startswith("7")
+    is_immo = account_num.startswith(("20", "21", "23"))
+    party_type = "CLIENT" if is_sale else "FOURNISSEUR"
+    prefix = "CLI" if is_sale else "FRN"
+    aux_code = f"{prefix}-{counterparty_siren or doc.id}"[:30]
+    entry_label = f"Facture {invoice_number} — {counterparty_name}"[:200]
+
+    # S'assurer que le tiers existe dans le CRM avec le bon rôle (CLIENT / FOURNISSEUR)
+    tp = None
+    if len(counterparty_siren) == 9:
+        tp = (
+            db.query(ThirdParty)
+            .filter(
+                ThirdParty.company_id == company_id,
+                ThirdParty.party_type == party_type,
+                ThirdParty.siren == counterparty_siren,
+            )
+            .first()
+        )
+    if not tp:
+        tp = (
+            db.query(ThirdParty)
+            .filter(
+                ThirdParty.company_id == company_id,
+                ThirdParty.party_type == party_type,
+                ThirdParty.name == counterparty_name,
+            )
+            .first()
+        )
+    if tp:
+        aux_code = tp.code_aux
+    else:
+        base_code = aux_code
+        idx = 2
+        while (
+            db.query(ThirdParty)
+            .filter(ThirdParty.company_id == company_id, ThirdParty.code_aux == aux_code)
+            .first()
+        ):
+            aux_code = f"{base_code[:24]}{idx}"
+            idx += 1
+        tp = ThirdParty(
+            company_id=company_id,
+            party_type=party_type,
+            code_aux=aux_code,
+            name=counterparty_name[:200],
+            siren=counterparty_siren,
+            tva_intracom=counterparty_tva[:20],
+        )
+        db.add(tp)
+        db.flush()
+
+    if is_sale:
+        _ensure_ged_account(db, company_id, "411000", "Clients", 4)
+        _ensure_ged_account(db, company_id, "445710", "TVA collectée", 4)
+        _ensure_ged_account(db, company_id, account_num, "Prestations de services" if account_num == "706000" else "Ventes de marchandises", 7, category="PRODUITS")
+        lines = [
+            {
+                "account_num": "411000",
+                "comp_aux_num": aux_code,
+                "comp_aux_lib": counterparty_name,
+                "line_label": entry_label,
+                "debit": amount_ttc,
+                "credit": 0.0,
+            },
+            {
+                "account_num": account_num,
+                "line_label": entry_label,
+                "debit": 0.0,
+                "credit": amount_ht,
+                "tva_rate": tva_rate,
+            },
+        ]
+        if amount_tva > 0:
+            lines.append({
+                "account_num": "445710",
+                "line_label": f"TVA collectée {tva_rate:g}% — {invoice_number}",
+                "debit": 0.0,
+                "credit": amount_tva,
+                "tva_rate": tva_rate,
+            })
+    else:
+        tva_acc = "445620" if is_immo else "445660"
+        tiers_acc = "404000" if is_immo else "401000"
+        _ensure_ged_account(db, company_id, tva_acc, "TVA déductible", 4)
+        _ensure_ged_account(db, company_id, tiers_acc, "Fournisseurs", 4)
+        _ensure_ged_account(db, company_id, account_num, "Achats", 6, category="CHARGES")
+        lines = [
+            {
+                "account_num": account_num,
+                "line_label": entry_label,
+                "debit": amount_ht,
+                "credit": 0.0,
+                "tva_rate": tva_rate,
+            },
+        ]
+        if amount_tva > 0:
+            lines.append({
+                "account_num": tva_acc,
+                "line_label": f"TVA déductible {tva_rate:g}% — {invoice_number}",
+                "debit": amount_tva,
+                "credit": 0.0,
+                "tva_rate": tva_rate,
+            })
+        lines.append({
+            "account_num": tiers_acc,
+            "comp_aux_num": aux_code,
+            "comp_aux_lib": counterparty_name,
+            "line_label": entry_label,
+            "debit": 0.0,
+            "credit": amount_ttc,
+        })
+
+    return create_journal_entry(
+        db,
+        company_id,
+        JournalEntryCreate(
+            fiscal_year_id=fiscal_year_id,
+            journal_code=journal_code,
+            ecriture_date=ecriture_date,
+            piece_ref=invoice_number[:40],
+            piece_date=ecriture_date,
+            label=entry_label,
+            validate_immediately=validate_immediately,
+            source=source,
+            lines=lines,
+        ),
+    )
+
+
+def audit_and_fix_ged_directions(
+    db: Session,
+    company_id: int,
+    apply_fix: bool = False,
+    doc_ids: Optional[List[int]] = None,
+    actor_name: str = "Claire Moreau (Expert-Comptable)",
+) -> dict:
+    """
+    Audite et corrige les pièces GED dont le sens (Achat vs Vente), la catégorie, le tiers ou le montant
+    contredit la société active du dossier et l'écriture comptable éventuellement rattachée.
+    """
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Dossier introuvable.")
+
+    q = db.query(GedDocument).filter(GedDocument.company_id == company_id)
+    if doc_ids:
+        q = q.filter(GedDocument.id.in_(doc_ids))
+    docs = q.order_by(GedDocument.id.asc()).all()
+
+    linked_ids = [d.linked_entry_id for d in docs if d.linked_entry_id]
+    entries_by_id: Dict[int, JournalEntry] = {}
+    if linked_ids:
+        for e in db.query(JournalEntry).filter(JournalEntry.id.in_(linked_ids)).all():
+            entries_by_id[e.id] = e
+
+    fiscal_years = db.query(FiscalYear).filter(FiscalYear.company_id == company_id).order_by(FiscalYear.start_date.desc()).all()
+    mismatches = []
+    fixed_items = []
+    handled_old_entry_ids = set()
+    extourned_entries = []
+    deleted_open_entries = []
+    seen_booked_keys = set()
+    rules_removed = 0
+
+    if apply_fix:
+        for r in db.query(SupplierOcrRule).filter(SupplierOcrRule.company_id == company_id).all():
+            if matches_active_company(r.supplier_name, r.siren, company.name, company.siren):
+                db.delete(r)
+                rules_removed += 1
+        if rules_removed:
+            db.flush()
+
+    for doc in docs:
+        cat_upper = (doc.category or "").strip().upper()
+        if cat_upper not in ("ACHATS", "VENTES", "FACTURE"):
+            continue
+        p = Path(doc.file_path) if doc.file_path else None
+        if not p or not p.exists():
+            continue
+
+        try:
+            existing_ocr = json.loads(doc.ocr_summary or "{}")
+            if not isinstance(existing_ocr, dict):
+                existing_ocr = {}
+        except Exception:
+            existing_ocr = {}
+
+        try:
+            raw_bytes = p.read_bytes()
+        except OSError:
+            continue
+
+        fresh_ocr = extract_invoice_with_free_ocr(
+            raw_bytes,
+            doc.filename or p.name,
+            db=None,
+            company_name=company.name,
+            company_siren=company.siren,
+            upload_category=cat_upper,
+        )
+        # Préserver empreinte et décisions doublon existantes
+        if existing_ocr.get("file_sha256"):
+            fresh_ocr["file_sha256"] = existing_ocr["file_sha256"]
+        for keep_key in ("duplicate_decision", "duplicate_kept_ids"):
+            if keep_key in existing_ocr:
+                fresh_ocr[keep_key] = existing_ocr[keep_key]
+
+        if fresh_ocr.get("direction_confidence") != "COMPANY_MATCH":
+            continue
+
+        expected_direction = str(fresh_ocr.get("detected_direction") or "ACHAT").upper()
+        expected_cat = "VENTES" if expected_direction == "VENTE" else "ACHATS"
+        expected_jrn = "VE" if expected_direction == "VENTE" else "AC"
+        ocr_ttc = round(float(fresh_ocr.get("amount_ttc") or 0.0), 2)
+
+        reasons: List[str] = []
+        if cat_upper != expected_cat:
+            reasons.append(f"Catégorie GED « {doc.category} » au lieu de « {expected_cat} »")
+
+        old_entry = entries_by_id.get(doc.linked_entry_id) if doc.linked_entry_id else None
+        old_entry_ttc = 0.0
+        old_party_is_self = False
+        if old_entry:
+            old_entry_ttc = round(sum(float(l.debit or 0.0) for l in old_entry.lines), 2)
+            for l in old_entry.lines:
+                if l.account_num.startswith(("401", "404", "411")) and matches_active_company(
+                    l.comp_aux_lib or "", l.comp_aux_num or "", company.name, company.siren
+                ):
+                    old_party_is_self = True
+            if (old_entry.journal_code or "").upper() != expected_jrn:
+                reasons.append(
+                    f"Écriture {old_entry.ecriture_num} ({old_entry.journal_code}) au lieu du journal {expected_jrn}"
+                )
+            if old_party_is_self:
+                reasons.append("La société du dossier a été enregistrée comme tiers à la place du client/fournisseur")
+            if ocr_ttc > 0 and old_entry_ttc > 0 and abs(old_entry_ttc - ocr_ttc) > 0.05:
+                reasons.append(
+                    f"Écart de montant sur l'écriture rattachée ({old_entry_ttc:.2f} € vs {ocr_ttc:.2f} €)"
+                )
+
+        if not reasons:
+            continue
+
+        mismatch_record = {
+            "doc_id": doc.id,
+            "filename": doc.filename,
+            "current_category": doc.category,
+            "expected_category": expected_cat,
+            "expected_direction": expected_direction,
+            "expected_journal": expected_jrn,
+            "counterparty_name": fresh_ocr.get("supplier_name"),
+            "counterparty_siren": fresh_ocr.get("siren"),
+            "invoice_number": fresh_ocr.get("invoice_number"),
+            "amount_ttc": ocr_ttc,
+            "linked_entry_id": doc.linked_entry_id,
+            "linked_entry_num": old_entry.ecriture_num if old_entry else None,
+            "reasons": reasons,
+        }
+        mismatches.append(mismatch_record)
+
+        if not apply_fix:
+            continue
+
+        doc.category = expected_cat
+        fresh_ocr["auto_reclassified_from"] = cat_upper
+        fresh_ocr["auto_reclassified_to"] = expected_cat
+        doc.ocr_summary = json.dumps(fresh_ocr, ensure_ascii=False)
+
+        if old_entry:
+            old_eid = old_entry.id
+            if old_eid not in handled_old_entry_ids:
+                # Détacher toute autre pièce pointant éventuellement sur old_eid pour éviter une référence orpheline
+                for other_d in docs:
+                    if other_d.id != doc.id and other_d.linked_entry_id == old_eid:
+                        pass
+                if (old_entry.status or "").upper() == "VALIDE":
+                    ext = extourne_entry(
+                        db,
+                        company_id,
+                        old_eid,
+                        extourne_date=old_entry.ecriture_date,
+                        validate_immediately=True,
+                    )
+                    extourned_entries.append({"entry_id": old_eid, "ecriture_num": old_entry.ecriture_num, "extourne_num": ext.ecriture_num})
+                else:
+                    deleted_open_entries.append({"entry_id": old_eid, "ecriture_num": old_entry.ecriture_num})
+                    db.delete(old_entry)
+                    db.flush()
+                handled_old_entry_ids.add(old_eid)
+
+            # Vérifier si cette pièce est le doublon d'une pièce déjà ré-imputée dans cette passe
+            dedup_key = (
+                fresh_ocr.get("file_sha256") or "",
+                normalize_siren(fresh_ocr.get("siren")),
+                str(fresh_ocr.get("invoice_number") or "").strip().lower(),
+            )
+            inv_dup_key = (dedup_key[1], dedup_key[2]) if dedup_key[2] else (dedup_key[0], "")
+            if (dedup_key[0] and ("sha", dedup_key[0]) in seen_booked_keys) or (
+                inv_dup_key[1] and ("inv", inv_dup_key) in seen_booked_keys
+            ):
+                doc.linked_entry_id = None
+                doc.status = "A_VALIDER"
+                fixed_items.append({**mismatch_record, "action": "DETACHED_DUPLICATE", "new_entry_id": None})
+                continue
+
+            # Choisir l'exercice comptable adapté
+            target_fy_id = old_entry.fiscal_year_id or doc.fiscal_year_id
+            try:
+                ecr_dt = date.fromisoformat(str(fresh_ocr.get("issue_date") or "")[:10])
+            except ValueError:
+                ecr_dt = old_entry.ecriture_date
+            target_fy = next((fy for fy in fiscal_years if fy.id == target_fy_id), None) or (
+                fiscal_years[0] if fiscal_years else None
+            )
+            if target_fy and (ecr_dt < target_fy.start_date or ecr_dt > target_fy.end_date):
+                ecr_dt = target_fy.end_date
+
+            new_entry = _create_accounting_entry_for_ged_doc(
+                db=db,
+                company_id=company_id,
+                fiscal_year_id=target_fy.id if target_fy else old_entry.fiscal_year_id,
+                doc=doc,
+                counterparty_name=str(fresh_ocr.get("supplier_name") or "Client OCR"),
+                counterparty_siren=normalize_siren(fresh_ocr.get("siren")),
+                counterparty_tva=str(fresh_ocr.get("tva_intracom") or ""),
+                invoice_number=str(fresh_ocr.get("invoice_number") or f"OCR-{doc.id}"),
+                ecriture_date=ecr_dt,
+                journal_code=expected_jrn,
+                account_num=str(fresh_ocr.get("suggested_account") or ("706000" if expected_direction == "VENTE" else "607000")),
+                tva_rate=round(float(fresh_ocr.get("tva_rate") if fresh_ocr.get("tva_rate") is not None else 20.0), 2),
+                amount_ht=round(float(fresh_ocr.get("amount_ht") or 0.0), 2),
+                amount_tva=round(float(fresh_ocr.get("amount_tva") or 0.0), 2),
+                amount_ttc=ocr_ttc,
+                validate_immediately=((old_entry.status or "").upper() == "VALIDE"),
+                source="OCR_CORRECTION",
+            )
+            doc.linked_entry_id = new_entry.id
+            doc.status = "RATTACHEE"
+            fresh_ocr["ecriture_num"] = new_entry.ecriture_num
+            doc.ocr_summary = json.dumps(fresh_ocr, ensure_ascii=False)
+            if dedup_key[0]:
+                seen_booked_keys.add(("sha", dedup_key[0]))
+            if inv_dup_key[1]:
+                seen_booked_keys.add(("inv", inv_dup_key))
+            fixed_items.append({
+                **mismatch_record,
+                "action": "REBOOKED",
+                "new_entry_id": new_entry.id,
+                "new_ecriture_num": new_entry.ecriture_num,
+            })
+        else:
+            doc.status = "A_VALIDER" if is_ged_doc_prefilled(fresh_ocr) else "A_TRAITER"
+            fixed_items.append({**mismatch_record, "action": "RECLASSIFIED", "new_entry_id": None})
+
+    if apply_fix and (fixed_items or rules_removed):
+        append_audit_block(
+            db,
+            company_id=company_id,
+            event_type="GED_DIRECTION_CORRECTION",
+            reference=f"CORR-GED-{len(fixed_items)}",
+            payload={
+                "fixed_count": len(fixed_items),
+                "rules_removed": rules_removed,
+                "extournes": extourned_entries,
+                "deleted_open_entries": deleted_open_entries,
+            },
+            actor_name=actor_name,
+        )
+        db.commit()
+
+    return {
+        "company_id": company_id,
+        "mismatch_count": len(mismatches),
+        "mismatches": mismatches,
+        "fixed_count": len(fixed_items),
+        "fixed": fixed_items,
+        "rules_removed": rules_removed,
+        "extourned_entries": extourned_entries,
+        "deleted_open_entries": deleted_open_entries,
     }

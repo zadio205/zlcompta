@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Download, Globe2, FileSpreadsheet, Lock } from 'lucide-react'
+import { Download, FolderArchive, Globe2, FileSpreadsheet, Lock } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { Company, FiscalYear } from '../types'
 
@@ -12,6 +12,7 @@ interface Props {
 export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadCompanies }) => {
   const [stmts, setStmts] = useState<any>(null)
   const [preClose, setPreClose] = useState<any>(null)
+  const [fecInfo, setFecInfo] = useState<any>(null)
   const [standard, setStandard] = useState<'PCG' | 'IFRS'>('PCG')
   const [dividendes, setDividendes] = useState('0')
   const [closeMsg, setCloseMsg] = useState('')
@@ -20,9 +21,11 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
     Promise.all([
       api.getStatements(company.id, fy.id),
       api.getPreClose(company.id, fy.id),
-    ]).then(([s, p]) => {
+      api.validateFec(company.id, fy.id).catch(() => null),
+    ]).then(([s, p, f]) => {
       setStmts(s)
       setPreClose(p)
+      setFecInfo(f)
     })
   }
 
@@ -66,7 +69,7 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="inline-flex p-1 rounded-xl bg-[#eef3e8] dark:bg-forest-800 border border-[#dce6d2] dark:border-forest-700">
             <button
               onClick={() => setStandard('PCG')}
@@ -93,6 +96,19 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
           >
             <Download className="w-3.5 h-3.5" />
             Exporter FEC (.txt)
+          </a>
+
+          <a
+            href={api.getFecDownloadUrl(company.id, fy.id, true)}
+            download
+            title="Archive ZIP contenant le FEC 18 colonnes, le dossier justificatifs/ renommé par N° de pièce (PieceRef) et index_pieces.csv"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#14291a] hover:bg-[#1e3a26] dark:bg-forest-800 dark:hover:bg-forest-700 text-white border border-[#284831] shadow-xs"
+          >
+            <FolderArchive className="w-3.5 h-3.5 text-pistache-400" />
+            <span>Exporter FEC + Pièces (.zip)</span>
+            <span className="num px-1.5 py-0.5 rounded-md bg-white/15 text-pistache-200 text-[10px] font-bold">
+              {fecInfo?.attached_documents_count ?? 0}
+            </span>
           </a>
         </div>
       </div>

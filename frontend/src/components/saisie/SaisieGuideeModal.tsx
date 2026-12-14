@@ -304,10 +304,17 @@ export const SaisieGuideeModal: React.FC<Props> = ({
   const applyDocOcr = (d0: any | null, forceEch = false) => {
     if (!d0) return
     const o = d0.ocr_data || {}
-    const nextType: TypeFacture =
-      String(o.suggested_journal || '').toUpperCase() === 'VE' || String(d0.category || '').toUpperCase() === 'VENTES'
-        ? 'vente'
-        : 'achat'
+    const isSaleDoc =
+      String(o.detected_direction || '').toUpperCase() === 'VENTE' ||
+      String(o.suggested_journal || '').toUpperCase() === 'VE' ||
+      String(d0.category || '').toUpperCase() === 'VENTES'
+    const nextType: TypeFacture = isSaleDoc
+      ? o.is_credit_note
+        ? 'avoir_vente'
+        : 'vente'
+      : o.is_credit_note
+      ? 'avoir_achat'
+      : 'achat'
     const targetT = TYPES[nextType]
     setType(nextType)
 
@@ -331,8 +338,9 @@ export const SaisieGuideeModal: React.FC<Props> = ({
     if (o.supplier_name || o.siren) {
       const known = thirdParties.find(
         (t) =>
-          (o.siren && t.siren === o.siren) ||
-          (o.supplier_name && norm(t.name) === norm(o.supplier_name))
+          t.party_type === targetT.partyType &&
+          ((o.siren && t.siren === o.siren) ||
+            (o.supplier_name && norm(t.name) === norm(o.supplier_name)))
       )
       if (known) {
         matchedCode = known.code_aux
@@ -641,7 +649,9 @@ export const SaisieGuideeModal: React.FC<Props> = ({
         await api.attachGedDoc(company.id, doc.id, created.id)
       }
 
-      if (memo && tiersSiren && tiersSiren.replace(/\D/g, '').length === 9 && lines[0]?.c.trim()) {
+      const normTiersSiren = tiersSiren.replace(/\D/g, '').slice(0, 9)
+      const normCompanySiren = (company.siren || '').replace(/\D/g, '').slice(0, 9)
+      if (memo && normTiersSiren.length === 9 && normTiersSiren !== normCompanySiren && lines[0]?.c.trim()) {
         try {
           await api.upsertSupplierOcrRule(company.id, {
             siren: tiersSiren,
@@ -857,6 +867,16 @@ export const SaisieGuideeModal: React.FC<Props> = ({
 
           {/* RIGHT: 4-Step Guided Form */}
           <section className="lg:col-span-7 overflow-y-auto p-5 space-y-5 text-xs">
+            {doc?.ocr_data?.auto_reclassified_to && (
+              <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-300 text-sky-950 dark:text-sky-200 font-semibold flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-sky-600 shrink-0" />
+                <span>
+                  Pièce détectée automatiquement en{' '}
+                  <strong>{doc.ocr_data.detected_direction === 'VENTE' ? 'Facture client (Vente)' : 'Facture fournisseur (Achat)'}</strong>{' '}
+                  {doc.ocr_data.direction_reason ? `— ${doc.ocr_data.direction_reason}` : ''}.
+                </span>
+              </div>
+            )}
             {doc?.linked_entry_id && (
               <div className="p-3.5 rounded-xl bg-pistache-100/80 dark:bg-pistache-500/15 border border-pistache-300 text-pistache-950 dark:text-pistache-200 flex flex-wrap items-center justify-between gap-2">
                 <span className="font-bold">
@@ -1256,7 +1276,9 @@ export const SaisieGuideeModal: React.FC<Props> = ({
                   )}
                 </div>
 
-                {tiersSiren && (
+                {tiersSiren &&
+                  tiersSiren.replace(/\D/g, '').slice(0, 9) !==
+                    (company.siren || '').replace(/\D/g, '').slice(0, 9) && (
                   <label className="inline-flex items-center gap-1.5 text-[11px] text-[#445949] dark:text-slate-300 cursor-pointer">
                     <input
                       type="checkbox"

@@ -7,11 +7,11 @@
 
 La version installable native pour **macOS (Apple Silicon M1/M2/M3/M4 — macOS 13.0+)** est disponible en téléchargement direct :
 
-- **[Télécharger ZLCompta pour macOS (.dmg — Apple Silicon)](https://github.com/zadio205/zlcompta/releases/latest/download/ZLCompta-0.0.1-macOS-arm64.dmg)**
+- **[Télécharger ZLCompta pour macOS (.dmg — Apple Silicon)](https://github.com/zadio205/zlcompta/releases/latest/download/ZLCompta-0.0.2-macOS-arm64.dmg)**
 - [Voir toutes les versions et notes de publication (GitHub Releases)](https://github.com/zadio205/zlcompta/releases/latest)
 
 ### Installation et mise à jour sur macOS
-1. Téléchargez et ouvrez le fichier **`ZLCompta-0.0.1-macOS-arm64.dmg`**.
+1. Téléchargez et ouvrez le fichier **`ZLCompta-0.0.2-macOS-arm64.dmg`**.
 2. Glissez **`ZLCompta.app`** dans le dossier **`Applications`**.
 3. Au premier lancement (application signée localement hors App Store) : faites un **clic droit → Ouvrir** sur `ZLCompta.app` dans `Applications` (ou autorisez-la dans *Réglages Système → Confidentialité et sécurité*).
 4. **Mises à jour intégrées en 1 clic** : une fois installée dans `Applications`, ZLCompta vérifie automatiquement les nouvelles versions sur GitHub Releases au démarrage (ou manuellement via le menu **ZLCompta → Rechercher des mises à jour…** / `⌘U`), télécharge et vérifie l'empreinte SHA-256, remplace l'application sans toucher à vos données et redémarre automatiquement.

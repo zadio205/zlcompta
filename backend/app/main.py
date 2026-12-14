@@ -48,6 +48,32 @@ def _run_lightweight_migrations():
             conn.execute(text("UPDATE entry_lines SET comp_aux_lib = '' WHERE comp_aux_lib IS NULL"))
             conn.execute(text("UPDATE entry_lines SET idevise = '' WHERE idevise IS NULL"))
             conn.commit()
+        loan_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(loans)")).fetchall()]
+        if loan_cols:
+            for col_name, col_def in (
+                ("account_bank", "VARCHAR(20) DEFAULT '512000'"),
+                ("account_icne", "VARCHAR(20) DEFAULT '168840'"),
+                ("journal_code", "VARCHAR(10) DEFAULT 'BQ'"),
+                ("icne_journal_code", "VARCHAR(10) DEFAULT 'OD'"),
+                ("custom_schedule_json", "TEXT DEFAULT ''"),
+            ):
+                if col_name not in loan_cols:
+                    conn.execute(text(f"ALTER TABLE loans ADD COLUMN {col_name} {col_def}"))
+            conn.commit()
+        leasing_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(leasing_contracts)")).fetchall()]
+        if leasing_cols:
+            for col_name, col_def in (
+                ("account_tva", "VARCHAR(20) DEFAULT '445660'"),
+                ("account_counterparty", "VARCHAR(20) DEFAULT '401000'"),
+                ("account_deposit", "VARCHAR(20) DEFAULT '275000'"),
+                ("account_option_asset", "VARCHAR(20) DEFAULT '218200'"),
+                ("tva_rate", "FLOAT DEFAULT 20.0"),
+                ("journal_code", "VARCHAR(10) DEFAULT 'AC'"),
+                ("custom_schedule_json", "TEXT DEFAULT ''"),
+            ):
+                if col_name not in leasing_cols:
+                    conn.execute(text(f"ALTER TABLE leasing_contracts ADD COLUMN {col_name} {col_def}"))
+            conn.commit()
 
 
 @asynccontextmanager
@@ -64,7 +90,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="ZLCompta API — Suite Comptable & Fiscale Française Nouvelle Génération",
-    version="0.0.1",
+    version="0.0.2",
     description="PCG 2025 (ANC 2022-06), Millésimes 2024-2026, EDI-TDFC/TVA/PAIEMENT EDIFACT D00B, FEC 18 colonnes, Audit Benford, PAF SHA-256, Continuous Accounting, Dual-Ledger IFRS, Carbone/CARE & Factur-X.",
     lifespan=lifespan,
 )
@@ -109,7 +135,7 @@ def health():
     return {
         "status": "ok",
         "app": "ZLCompta",
-        "version": "0.0.1",
+        "version": "0.0.2",
         "environment": os.environ.get("ZLCOMPTA_ENV", "development"),
         "standard": "PCG 2025 (ANC 2022-06)",
     }

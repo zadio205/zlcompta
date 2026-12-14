@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import { LocalUser, PageId } from '../types'
 import { getCleanDisplayName, getUserInitials } from './ProfileSettingsModal'
+import { ZlLogo } from './ZlLogo'
 
 interface SidebarProps {
   activePage: PageId
@@ -162,15 +163,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <div
+          <ZlLogo
+            variant="badge"
             onClick={collapsed ? toggleCollapsed : undefined}
             title={collapsed ? 'Déplier le menu' : 'ZLCompta'}
-            className={`w-9 h-9 rounded-xl bg-gradient-to-br from-pistache-400 via-pistache-500 to-pistache-700 flex items-center justify-center shadow-sm shadow-pistache-500/25 shrink-0 ${
-              collapsed ? 'cursor-pointer hover:opacity-95' : ''
+            className={`w-10 h-10 rounded-xl ${
+              collapsed ? 'cursor-pointer hover:ring-2 hover:ring-pistache-400/50 transition-all' : ''
             }`}
-          >
-            <span className="font-bold text-white text-sm tracking-tight">ZL</span>
-          </div>
+          />
           {!collapsed && (
             <div className="min-w-0">
               <div className="font-bold text-base tracking-tight text-[#14291a] dark:text-white leading-none truncate">

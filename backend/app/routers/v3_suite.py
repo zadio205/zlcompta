@@ -24,6 +24,7 @@ from ..models import (
     CommercialDoc,
     Company,
     ExpenseReport,
+    FiscalYear,
     FxOperation,
     GedDocument,
     JournalEntry,
@@ -40,6 +41,7 @@ from ..services.crm_billing import (
 )
 from ..services.ged_ocr import (
     GED_DIR,
+    audit_and_fix_ged_directions,
     book_ged_documents_batch,
     compute_company_ged_duplicates_map,
     is_ged_doc_prefilled,
@@ -47,7 +49,11 @@ from ..services.ged_ocr import (
     save_ged_document,
     upsert_supplier_ocr_rule,
 )
-from ..services.ocr_engine import _FALSE_INVOICE_WORDS, extract_invoice_number_from_text
+from ..services.ocr_engine import (
+    _FALSE_INVOICE_WORDS,
+    extract_invoice_number_from_text,
+    matches_active_company,
+)
 from ..services.imports_mass import (
     apply_fec_post_import_suggestions,
     auto_lettrage_mass,
@@ -57,9 +63,18 @@ from ..services.imports_mass import (
     import_payroll_od,
     mass_reclassify_account,
 )
+from ..services.contract_import import (
+    build_leasing_excel_template,
+    build_loan_excel_template,
+    parse_leasing_document,
+    parse_loan_document,
+)
 from ..services.loans_analytics import (
+    book_leasing_rent,
     book_loan_icne,
     book_loan_installment,
+    compute_leasing_schedule_summary,
+    compute_loan_schedule,
     get_analytics_and_budget,
     get_leasings_overview,
     get_loans_overview,
@@ -421,6 +436,10 @@ class GedDuplicateDecisionReq(BaseModel):
     detach_if_linked: bool = False
 
 
+class GedFixDirectionsReq(BaseModel):
+    doc_ids: Optional[List[int]] = None
+
+
 def _delete_ged_doc_row_and_files(db: Session, doc: GedDocument) -> None:
     doc_id = doc.id
     p = Path(doc.file_path) if doc.file_path else None
@@ -434,7 +453,60 @@ def _delete_ged_doc_row_and_files(db: Session, doc: GedDocument) -> None:
     shutil.rmtree(GED_DIR / "_previews" / f"doc_{doc_id}", ignore_errors=True)
 
 
-def _serialize_ged_doc(d: GedDocument, dup_info: Optional[dict] = None) -> dict:
+def _compute_doc_direction_info(
+    d: GedDocument,
+    ocr_data: dict,
+    company: Optional[Company],
+    entry_by_id: dict,
+) -> dict:
+    cat_upper = str(d.category or "").strip().upper()
+    if cat_upper not in ("ACHATS", "VENTES", "FACTURE"):
+        return {"direction_mismatch": False, "direction_mismatch_detail": ""}
+
+    reasons = []
+    det_dir = str(ocr_data.get("detected_direction") or "").strip().upper()
+    conf = str(ocr_data.get("direction_confidence") or "").strip().upper()
+    ocr_ttc = float(ocr_data.get("amount_ttc") or 0.0)
+    self_party = bool(
+        company
+        and matches_active_company(
+            ocr_data.get("supplier_name"),
+            ocr_data.get("siren"),
+            company.name,
+            company.siren,
+        )
+    )
+    if self_party:
+        reasons.append(f"Tiers lu = société du dossier ({ocr_data.get('supplier_name')})")
+
+    if conf == "COMPANY_MATCH":
+        if det_dir == "VENTE" and cat_upper == "ACHATS":
+            reasons.append("Facture de vente classée dans Achats")
+        elif det_dir == "ACHAT" and cat_upper == "VENTES":
+            reasons.append("Facture d'achat classée dans Ventes")
+
+    if d.linked_entry_id and d.linked_entry_id in entry_by_id:
+        e_info = entry_by_id[d.linked_entry_id]
+        e_jrn = e_info["journal_code"]
+        e_ttc = e_info["total_ttc"]
+        if conf == "COMPANY_MATCH" or self_party:
+            expected_jrn = "VE" if (det_dir == "VENTE" or self_party) else "AC"
+            if e_jrn != expected_jrn:
+                reasons.append(f"Écriture {e_info['ecriture_num']} en {e_jrn} au lieu de {expected_jrn}")
+        if ocr_ttc > 0 and e_ttc > 0 and abs(e_ttc - ocr_ttc) > 0.05:
+            reasons.append(f"Montant écriture ({e_ttc:.2f} €) != facture ({ocr_ttc:.2f} €)")
+
+    return {
+        "direction_mismatch": bool(reasons),
+        "direction_mismatch_detail": " • ".join(reasons),
+    }
+
+
+def _serialize_ged_doc(
+    d: GedDocument,
+    dup_info: Optional[dict] = None,
+    direction_info: Optional[dict] = None,
+) -> dict:
     p = Path(d.file_path) if d.file_path else None
     file_size = p.stat().st_size if (p and p.exists()) else 0
     ocr_data = json.loads(d.ocr_summary or "{}")
@@ -459,7 +531,7 @@ def _serialize_ged_doc(d: GedDocument, dup_info: Optional[dict] = None) -> dict:
         "filename": d.filename,
         "mime_type": d.mime_type,
         "file_size": file_size,
-        "ocr_data": ocr_data,
+        "ocr_data": ocr_data if isinstance(ocr_data, dict) else {},
         "linked_entry_id": d.linked_entry_id,
         "status": effective_status,
         "uploaded_at": d.uploaded_at.isoformat(),
@@ -467,6 +539,8 @@ def _serialize_ged_doc(d: GedDocument, dup_info: Optional[dict] = None) -> dict:
         "duplicate_decision": dup_decision,
         "duplicate_reasons": list((dup_info or {}).get("reasons", [])),
         "duplicate_matches": list((dup_info or {}).get("matches", [])),
+        "direction_mismatch": bool((direction_info or {}).get("direction_mismatch", False)),
+        "direction_mismatch_detail": str((direction_info or {}).get("direction_mismatch_detail", "")),
     }
 
 
@@ -492,9 +566,51 @@ def api_list_ged(company_id: int, folder: Optional[str] = None, db: Session = De
         .order_by(GedDocument.uploaded_at.desc())
         .all()
     )
+    company = db.query(Company).filter(Company.id == company_id).first()
+    linked_ids = [d.linked_entry_id for d in all_docs if d.linked_entry_id]
+    entry_by_id = {}
+    if linked_ids:
+        for e in db.query(JournalEntry).filter(JournalEntry.id.in_(linked_ids)).all():
+            entry_by_id[e.id] = {
+                "journal_code": (e.journal_code or "").upper(),
+                "ecriture_num": e.ecriture_num,
+                "total_ttc": round(sum(float(l.debit or 0.0) for l in e.lines), 2),
+            }
     dup_map = compute_company_ged_duplicates_map(all_docs)
     docs = [d for d in all_docs if d.folder == folder] if folder else all_docs
-    return [_serialize_ged_doc(d, dup_map.get(d.id)) for d in docs]
+    out = []
+    for d in docs:
+        try:
+            ocr_dict = json.loads(d.ocr_summary or "{}")
+            if not isinstance(ocr_dict, dict):
+                ocr_dict = {}
+        except Exception:
+            ocr_dict = {}
+        dir_info = _compute_doc_direction_info(d, ocr_dict, company, entry_by_id)
+        out.append(_serialize_ged_doc(d, dup_map.get(d.id), dir_info))
+    return out
+
+
+@router.get("/companies/{company_id}/v3/ged/direction-audit")
+def api_audit_ged_directions(company_id: int, db: Session = Depends(get_db)):
+    return audit_and_fix_ged_directions(db, company_id, apply_fix=False)
+
+
+@router.post("/companies/{company_id}/v3/ged/fix-directions")
+def api_fix_ged_directions(
+    company_id: int,
+    payload: Optional[GedFixDirectionsReq] = None,
+    x_zl_actor: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    return audit_and_fix_ged_directions(
+        db,
+        company_id,
+        apply_fix=True,
+        doc_ids=payload.doc_ids if payload else None,
+        actor_name=actor,
+    )
 
 
 @router.post("/companies/{company_id}/v3/ged/upload")
@@ -845,6 +961,32 @@ class LoanCreateReq(BaseModel):
     start_date: date
     monthly_insurance: float = 0.0
     account_loan: str = "164000"
+    account_interest: str = "661100"
+    account_insurance: str = "616000"
+    account_bank: str = "512000"
+    account_icne: str = "168840"
+    journal_code: str = "BQ"
+    icne_journal_code: str = "OD"
+    custom_schedule: Optional[List[dict]] = None
+
+
+class LoanUpdateReq(BaseModel):
+    name: Optional[str] = None
+    lender: Optional[str] = None
+    principal: Optional[float] = None
+    annual_rate: Optional[float] = None
+    duration_months: Optional[int] = None
+    start_date: Optional[date] = None
+    monthly_insurance: Optional[float] = None
+    account_loan: Optional[str] = None
+    account_interest: Optional[str] = None
+    account_insurance: Optional[str] = None
+    account_bank: Optional[str] = None
+    account_icne: Optional[str] = None
+    journal_code: Optional[str] = None
+    icne_journal_code: Optional[str] = None
+    custom_schedule: Optional[List[dict]] = None
+    clear_custom_schedule: bool = False
 
 
 class LeasingCreateReq(BaseModel):
@@ -852,12 +994,42 @@ class LeasingCreateReq(BaseModel):
     lessor: str = "Crédit-Bailleur"
     contract_type: str = "MOBILIER"
     account_num: str = "612200"
+    account_tva: str = "445660"
+    account_counterparty: str = "401000"
+    account_deposit: str = "275000"
+    account_option_asset: str = "218200"
+    tva_rate: float = 20.0
+    journal_code: str = "AC"
     asset_original_value: float = 0.0
     start_date: date
     duration_months: int = 48
     monthly_rent_ht: float = 0.0
     residual_purchase_option: float = 0.0
     deposit_amount: float = 0.0
+    is_active: bool = True
+    custom_schedule: Optional[List[dict]] = None
+
+
+class LeasingUpdateReq(BaseModel):
+    name: Optional[str] = None
+    lessor: Optional[str] = None
+    contract_type: Optional[str] = None
+    account_num: Optional[str] = None
+    account_tva: Optional[str] = None
+    account_counterparty: Optional[str] = None
+    account_deposit: Optional[str] = None
+    account_option_asset: Optional[str] = None
+    tva_rate: Optional[float] = None
+    journal_code: Optional[str] = None
+    asset_original_value: Optional[float] = None
+    start_date: Optional[date] = None
+    duration_months: Optional[int] = None
+    monthly_rent_ht: Optional[float] = None
+    residual_purchase_option: Optional[float] = None
+    deposit_amount: Optional[float] = None
+    is_active: Optional[bool] = None
+    custom_schedule: Optional[List[dict]] = None
+    clear_custom_schedule: bool = False
 
 
 class FecSuggestionsApplyReq(BaseModel):
@@ -887,18 +1059,80 @@ def api_get_loans(company_id: int, fiscal_year_id: int = Query(...), db: Session
     return get_loans_overview(db, company_id, fiscal_year_id)
 
 
+@router.get("/companies/{company_id}/v3/loans/import-template")
+def api_loan_import_template(company_id: int):
+    xlsx = build_loan_excel_template()
+    return Response(
+        content=xlsx,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="modele-tableau-emprunt.xlsx"'},
+    )
+
+
+@router.post("/companies/{company_id}/v3/loans/parse-file")
+async def api_parse_loan_file(
+    company_id: int,
+    file: UploadFile = File(...),
+    fiscal_year_id: Optional[int] = Form(None),
+    db: Session = Depends(get_db),
+):
+    fy = (
+        db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+        if fiscal_year_id
+        else db.query(FiscalYear).filter(FiscalYear.company_id == company_id).order_by(FiscalYear.id.desc()).first()
+    )
+    default_year = fy.millesime if fy else 2026
+    raw = await file.read()
+    return parse_loan_document(raw, file.filename or "emprunt.xlsx", default_year=default_year)
+
+
 @router.post("/companies/{company_id}/v3/loans")
 def api_create_loan(company_id: int, payload: LoanCreateReq, db: Session = Depends(get_db)):
-    loan = Loan(company_id=company_id, **payload.model_dump())
+    data = payload.model_dump(exclude={"custom_schedule"})
+    if payload.custom_schedule:
+        data["custom_schedule_json"] = json.dumps(payload.custom_schedule, ensure_ascii=False)
+    loan = Loan(company_id=company_id, **data)
     db.add(loan)
     db.commit()
     db.refresh(loan)
-    return {"id": loan.id, "name": loan.name}
+    return compute_loan_schedule(loan)
+
+
+@router.put("/companies/{company_id}/v3/loans/{loan_id}")
+def api_update_loan(company_id: int, loan_id: int, payload: LoanUpdateReq, db: Session = Depends(get_db)):
+    loan = db.query(Loan).filter(Loan.id == loan_id, Loan.company_id == company_id).first()
+    if not loan:
+        raise HTTPException(status_code=404, detail="Emprunt introuvable.")
+    updates = payload.model_dump(exclude_unset=True, exclude={"custom_schedule", "clear_custom_schedule"})
+    for k, v in updates.items():
+        if v is not None:
+            setattr(loan, k, v)
+    if payload.clear_custom_schedule:
+        loan.custom_schedule_json = ""
+    elif payload.custom_schedule is not None:
+        loan.custom_schedule_json = json.dumps(payload.custom_schedule, ensure_ascii=False) if payload.custom_schedule else ""
+    db.commit()
+    db.refresh(loan)
+    return compute_loan_schedule(loan)
+
+
+@router.delete("/companies/{company_id}/v3/loans/{loan_id}")
+def api_delete_loan(company_id: int, loan_id: int, db: Session = Depends(get_db)):
+    loan = db.query(Loan).filter(Loan.id == loan_id, Loan.company_id == company_id).first()
+    if not loan:
+        raise HTTPException(status_code=404, detail="Emprunt introuvable.")
+    db.delete(loan)
+    db.commit()
+    return {"deleted": loan_id}
 
 
 @router.post("/companies/{company_id}/v3/loans/{loan_id}/book-icne")
 def api_book_icne(company_id: int, loan_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
-    return book_loan_icne(db, company_id, loan_id, fiscal_year_id)
+    try:
+        return book_loan_icne(db, company_id, loan_id, fiscal_year_id)
+    except ValueError as e:
+        msg = str(e)
+        raise HTTPException(status_code=404 if "introuvable" in msg.lower() else 400, detail=msg)
 
 
 @router.get("/companies/{company_id}/v3/analytics")
@@ -1540,7 +1774,38 @@ def api_book_installment(
     installment_num: int = Query(1),
     db: Session = Depends(get_db),
 ):
-    return book_loan_installment(db, company_id, loan_id, fiscal_year_id, installment_num)
+    try:
+        return book_loan_installment(db, company_id, loan_id, fiscal_year_id, installment_num)
+    except ValueError as e:
+        msg = str(e)
+        raise HTTPException(status_code=404 if "introuvable" in msg.lower() else 400, detail=msg)
+
+
+@router.get("/companies/{company_id}/v3/leasings/import-template")
+def api_leasing_import_template(company_id: int):
+    xlsx = build_leasing_excel_template()
+    return Response(
+        content=xlsx,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="modele-credit-bail.xlsx"'},
+    )
+
+
+@router.post("/companies/{company_id}/v3/leasings/parse-file")
+async def api_parse_leasing_file(
+    company_id: int,
+    file: UploadFile = File(...),
+    fiscal_year_id: Optional[int] = Form(None),
+    db: Session = Depends(get_db),
+):
+    fy = (
+        db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+        if fiscal_year_id
+        else db.query(FiscalYear).filter(FiscalYear.company_id == company_id).order_by(FiscalYear.id.desc()).first()
+    )
+    default_year = fy.millesime if fy else 2026
+    raw = await file.read()
+    return parse_leasing_document(raw, file.filename or "credit-bail.xlsx", default_year=default_year)
 
 
 @router.get("/companies/{company_id}/v3/leasings")
@@ -1550,11 +1815,86 @@ def api_get_leasings(company_id: int, fiscal_year_id: int = Query(...), db: Sess
 
 @router.post("/companies/{company_id}/v3/leasings")
 def api_create_leasing(company_id: int, payload: LeasingCreateReq, db: Session = Depends(get_db)):
-    c = LeasingContract(company_id=company_id, **payload.model_dump())
+    data = payload.model_dump(exclude={"custom_schedule"})
+    if payload.custom_schedule:
+        data["custom_schedule_json"] = json.dumps(payload.custom_schedule, ensure_ascii=False)
+    c = LeasingContract(company_id=company_id, **data)
     db.add(c)
     db.commit()
     db.refresh(c)
+    fy = db.query(FiscalYear).filter(FiscalYear.company_id == company_id).order_by(FiscalYear.id.desc()).first()
+    if fy:
+        return compute_leasing_schedule_summary(c, fy)
     return {"id": c.id, "name": c.name}
+
+
+@router.put("/companies/{company_id}/v3/leasings/{contract_id}")
+def api_update_leasing(
+    company_id: int,
+    contract_id: int,
+    payload: LeasingUpdateReq,
+    fiscal_year_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+):
+    c = (
+        db.query(LeasingContract)
+        .filter(LeasingContract.id == contract_id, LeasingContract.company_id == company_id)
+        .first()
+    )
+    if not c:
+        raise HTTPException(status_code=404, detail="Contrat de crédit-bail introuvable.")
+    updates = payload.model_dump(exclude_unset=True, exclude={"custom_schedule", "clear_custom_schedule"})
+    for k, v in updates.items():
+        if v is not None:
+            setattr(c, k, v)
+    if payload.clear_custom_schedule:
+        c.custom_schedule_json = ""
+    elif payload.custom_schedule is not None:
+        c.custom_schedule_json = json.dumps(payload.custom_schedule, ensure_ascii=False) if payload.custom_schedule else ""
+    db.commit()
+    db.refresh(c)
+    fy = (
+        db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+        if fiscal_year_id
+        else db.query(FiscalYear).filter(FiscalYear.company_id == company_id).order_by(FiscalYear.id.desc()).first()
+    )
+    if fy:
+        return compute_leasing_schedule_summary(c, fy)
+    return {
+        "id": c.id,
+        "name": c.name,
+        "lessor": c.lessor,
+        "contract_type": c.contract_type,
+        "account_num": c.account_num,
+        "account_tva": c.account_tva,
+        "account_counterparty": c.account_counterparty,
+        "account_deposit": c.account_deposit,
+        "account_option_asset": c.account_option_asset,
+        "tva_rate": c.tva_rate,
+        "journal_code": c.journal_code,
+        "asset_original_value": c.asset_original_value,
+        "start_date": str(c.start_date),
+        "duration_months": c.duration_months,
+        "monthly_rent_ht": c.monthly_rent_ht,
+        "residual_purchase_option": c.residual_purchase_option,
+        "deposit_amount": c.deposit_amount,
+        "is_active": c.is_active,
+    }
+
+
+@router.post("/companies/{company_id}/v3/leasings/{contract_id}/book-rent")
+def api_book_leasing_rent(
+    company_id: int,
+    contract_id: int,
+    fiscal_year_id: int = Query(...),
+    installment_num: int = Query(1),
+    db: Session = Depends(get_db),
+):
+    try:
+        return book_leasing_rent(db, company_id, contract_id, fiscal_year_id, installment_num)
+    except ValueError as e:
+        msg = str(e)
+        raise HTTPException(status_code=404 if "introuvable" in msg.lower() else 400, detail=msg)
 
 
 @router.delete("/companies/{company_id}/v3/leasings/{contract_id}")

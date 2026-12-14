@@ -1,15 +1,24 @@
 """Administration du serveur MCP depuis l'interface ZLCompta : clés d'accès et journal des appels IA."""
 from __future__ import annotations
 
+import os
+import sys
 from datetime import datetime
+from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ..database import get_db
-from ..mcp_server.security import SCOPES, create_personal_token, normalize_scopes, revoke_token
+from ..database import DATA_DIR, get_db
+from ..mcp_server.desktop_install import (
+    DMG_BACKEND_BIN,
+    get_desktop_clients_status,
+    install_desktop_client,
+    uninstall_desktop_client,
+)
+from ..mcp_server.security import SCOPES, create_personal_token, delete_token_permanently, normalize_scopes, revoke_token
 from ..models import McpAccessToken, McpCallLog
 
 router = APIRouter(prefix="/api/mcp", tags=["Serveur MCP (assistants IA)"])
@@ -21,6 +30,14 @@ class TokenCreate(BaseModel):
     company_ids: Optional[List[int]] = None
     actor_name: Optional[str] = None
     expires_in_days: Optional[int] = Field(default=None, ge=1, le=3650)
+
+
+class DesktopInstallReq(BaseModel):
+    install_mode: str = "dmg"
+    token: Optional[str] = None
+    scopes: Optional[List[str]] = None
+    company_ids: Optional[List[int]] = None
+    expires_in_days: Optional[int] = Field(default=90, ge=1, le=3650)
 
 
 def _token_out(t: McpAccessToken, db: Session) -> dict:
@@ -49,7 +66,27 @@ def mcp_info():
     from ..mcp_server.server import public_url
 
     url = public_url()
-    return {"mcp_url": f"{url}/mcp", "issuer": url, "scopes": SCOPES}
+    is_frozen = bool(getattr(sys, "frozen", False))
+    resolved_data_dir = str(DATA_DIR.resolve())
+    dmg_data_dir = (
+        resolved_data_dir
+        if is_frozen
+        else str((Path.home() / "Library" / "Application Support" / "ZLCompta").resolve())
+    )
+    return {
+        "mcp_url": f"{url}/mcp",
+        "issuer": url,
+        "scopes": SCOPES,
+        "data_dir": resolved_data_dir,
+        "is_packaged_macos": bool(is_frozen and sys.platform == "darwin"),
+        "dmg_command": "/Applications/ZLCompta.app/Contents/Resources/backend/zlcompta-backend",
+        "dmg_args": ["mcp", "stdio"],
+        "dmg_data_dir": dmg_data_dir,
+        "local_command": sys.executable,
+        "local_args": ["mcp", "stdio"] if is_frozen else ["-m", "app.mcp_server", "stdio"],
+        "local_cwd": None if is_frozen else str(Path(__file__).resolve().parents[2]),
+        "mcp_port": int(os.environ.get("ZLCOMPTA_MCP_PORT", 8765)),
+    }
 
 
 @router.get("/tokens")
@@ -69,11 +106,59 @@ def create_token(payload: TokenCreate, db: Session = Depends(get_db)):
 
 
 @router.delete("/tokens/{token_id}")
-def delete_token(token_id: int, db: Session = Depends(get_db)):
+def delete_token(
+    token_id: int,
+    permanent: bool = Query(False),
+    db: Session = Depends(get_db),
+):
     tok = db.query(McpAccessToken).filter(McpAccessToken.id == token_id, McpAccessToken.kind == "PAT").first()
     if not tok:
         raise HTTPException(status_code=404, detail="Clé introuvable.")
+    if permanent:
+        deleted_count = delete_token_permanently(db, token_id)
+        return {"deleted": True, "deleted_count": deleted_count, "token_id": token_id}
     return {"revoked_count": revoke_token(db, token_id), "revoked_at": datetime.utcnow().isoformat()}
+
+
+@router.get("/desktop-clients")
+def list_desktop_clients():
+    return {
+        "clients": get_desktop_clients_status(),
+        "dmg_binary_exists": Path(DMG_BACKEND_BIN).is_file(),
+    }
+
+
+@router.post("/desktop-clients/{client_id}/install")
+def api_install_desktop_client(client_id: str, payload: DesktopInstallReq, db: Session = Depends(get_db)):
+    try:
+        scopes = normalize_scopes(payload.scopes) if payload.scopes else None
+        return install_desktop_client(
+            db,
+            client_id=client_id,
+            install_mode=payload.install_mode,
+            token=payload.token,
+            scopes=scopes,
+            company_ids=payload.company_ids,
+            expires_in_days=payload.expires_in_days,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Erreur d'accès au fichier de configuration : {exc}")
+
+
+@router.delete("/desktop-clients/{client_id}/install")
+def api_uninstall_desktop_client(client_id: str):
+    try:
+        return uninstall_desktop_client(client_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Erreur d'accès au fichier de configuration : {exc}")
 
 
 @router.get("/logs")

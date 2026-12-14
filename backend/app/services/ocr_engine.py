@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+import unicodedata
 from datetime import date
 from pathlib import Path
 from typing import Optional
@@ -147,6 +148,8 @@ def _extract_facturx_xml_from_pdf(file_bytes: bytes) -> Optional[dict]:
             ttc_str = _find_text(("GrandTotalAmount", "DuePayableAmount"))
             supplier = ""
             siren = ""
+            buyer_name = ""
+            buyer_siren = ""
             for el in root.iter():
                 local = el.tag.split("}")[-1]
                 if local == "SellerTradeParty":
@@ -158,6 +161,15 @@ def _extract_facturx_xml_from_pdf(file_bytes: bytes) -> Optional[dict]:
                             digits = re.sub(r"\D", "", sub.text)
                             if len(digits) in (9, 14) and not siren:
                                 siren = digits[:9]
+                elif local == "BuyerTradeParty":
+                    for sub in el.iter():
+                        sl = sub.tag.split("}")[-1]
+                        if sl == "Name" and sub.text and not buyer_name:
+                            buyer_name = sub.text.strip()
+                        elif sl == "ID" and sub.text:
+                            digits = re.sub(r"\D", "", sub.text)
+                            if len(digits) in (9, 14) and not buyer_siren:
+                                buyer_siren = digits[:9]
             if not (ttc_str or ht_str):
                 return None
             ht = round(float(ht_str.replace(",", ".")), 2) if ht_str else 0.0
@@ -175,6 +187,10 @@ def _extract_facturx_xml_from_pdf(file_bytes: bytes) -> Optional[dict]:
                 "ocr_confidence": 1.0,
                 "invoice_number": inv_num or f"FX-{date.today().strftime('%Y%m%d')}",
                 "siren": siren,
+                "issuer_name": supplier or "Fournisseur Factur-X",
+                "issuer_siren": siren,
+                "buyer_name": buyer_name,
+                "buyer_siren": buyer_siren,
                 "supplier_name": supplier or "Fournisseur Factur-X",
                 "issue_date": issue_date,
                 "amount_ht": ht,
@@ -362,33 +378,106 @@ def _parse_french_date_from_text(text: str) -> str:
     return str(date.today())
 
 
+_LEGAL_FORM_TOKENS = {
+    "sas", "sasu", "sarl", "eurl", "sa", "sci", "snc", "selarl", "ei", "eirl", "societe", "ste", "ets",
+}
+
+
+def normalize_company_core_name(name: Optional[str]) -> str:
+    """Normalise une raison sociale pour comparer émetteur/client au dossier actif."""
+    raw = unicodedata.normalize("NFD", str(name or "").lower())
+    raw = "".join(ch for ch in raw if unicodedata.category(ch) != "Mn")
+    tokens = re.findall(r"[a-z0-9]+", raw)
+    core = [t for t in tokens if t not in _LEGAL_FORM_TOKENS]
+    return " ".join(core).strip()
+
+
+def matches_active_company(
+    party_name: Optional[str],
+    party_siren: Optional[str],
+    company_name: Optional[str],
+    company_siren: Optional[str],
+) -> bool:
+    """Retourne True si le tiers identifié (SIREN ou nom) correspond à la société du dossier actif."""
+    p_siren = re.sub(r"\D", "", str(party_siren or ""))[:9]
+    c_siren = re.sub(r"\D", "", str(company_siren or ""))[:9]
+    if len(p_siren) == 9 and len(c_siren) == 9 and p_siren == c_siren:
+        return True
+    p_core = normalize_company_core_name(party_name)
+    c_core = normalize_company_core_name(company_name)
+    if len(p_core) < 4 or len(c_core) < 4:
+        return False
+    if p_core == c_core:
+        return True
+    if len(p_core) >= 6 and len(c_core) >= 6:
+        if re.search(rf"(?:^|\s){re.escape(c_core)}(?:\s|$)", p_core) or re.search(
+            rf"(?:^|\s){re.escape(p_core)}(?:\s|$)", c_core
+        ):
+            return True
+    return False
+
+
 def _infer_pcg_account(text: str) -> str:
-    low = (text or "").lower()
+    raw = unicodedata.normalize("NFD", (text or "").lower())
+    low = "".join(ch for ch in raw if unicodedata.category(ch) != "Mn")
     mapping = [
-        (["ovh", "cloud", "aws", "azure", "orange", "bouygues", "sfr", "free", "telecom", "fibre", "internet"], "626000"),
+        (["ovh", "ovhcloud", "cloud", "aws", "azure", "orange", "bouygues", "sfr", "free", "telecom", "fibre", "internet"], "626000"),
         (["saas", "adobe", "microsoft", "google workspace", "licence", "logiciel", "abonnement"], "651600"),
-        (["edf", "engie", "totalenergies", "électricité", "electricite", "energie", "gaz", "eau"], "606100"),
-        (["loyer", "bail", "location immobili", "sci", "quittance"], "613200"),
+        (["edf", "engie", "totalenergies", "electricite", "energie", "gaz", "eau"], "606100"),
+        (["loyer", "bail", "location immobiliere", "sci", "quittance"], "613200"),
         (["assurance", "axa", "allianz", "maaf", "generali", "rc pro"], "616000"),
         (["honoraire", "avocat", "notaire", "expert-comptable", "conseil", "audit", "juridique"], "622600"),
-        (["sncf", "air france", "uber", "taxi", "hotel", "hôtel", "voyage", "train", "péage", "peage", "carburant"], "625100"),
-        (["restaurant", "traiteur", "repas", "boulangerie", "déjeuner"], "625700"),
-        (["publicité", "publicite", "google ads", "meta ads", "linkedin", "marketing", "imprimerie"], "623100"),
-        (["maintenance", "réparation", "reparation", "entretien"], "615500"),
+        (["sncf", "air france", "uber", "taxi", "hotel", "voyage", "train", "peage", "carburant"], "625100"),
+        (["restaurant", "traiteur", "repas", "boulangerie", "dejeuner"], "625700"),
+        (["publicite", "google ads", "meta ads", "linkedin", "marketing", "imprimerie"], "623100"),
+        (["maintenance", "reparation", "entretien"], "615500"),
         (["fourniture", "bureau", "papeterie", "amazon", "fnac", "ldlc"], "606400"),
     ]
     for keywords, acc in mapping:
-        if any(k in low for k in keywords):
-            return acc
+        for k in keywords:
+            if re.search(rf"(?<![a-z0-9]){re.escape(k)}(?:s)?(?![a-z0-9])", low):
+                return acc
     return "607000"
 
 
-def _infer_supplier_name(text: str, filename: str) -> str:
+def _infer_sale_pcg_account(body_text: str) -> str:
+    raw = unicodedata.normalize("NFD", (body_text or "").lower())
+    low = "".join(ch for ch in raw if unicodedata.category(ch) != "Mn")
+    if any(
+        re.search(rf"(?<![a-z0-9]){pat}", low)
+        for pat in ("marchandise", "vente de produit", "revente", "fourniture materiel")
+    ):
+        return "707000"
+    return "706000"
+
+
+def _extract_siren_and_tva_from_zone(zone: str) -> tuple[str, str]:
+    siret_m = re.search(r"SIRET\s*[:#n°.\s]*(\d[\d\s]{12,18}\d)", zone or "", re.IGNORECASE)
+    siren_m = re.search(r"SIREN\s*[:#n°.\s]*(\d[\d\s]{7,12}\d)", zone or "", re.IGNORECASE)
+    tva_intra_m = re.search(r"\b(FR\s?[0-9A-Z]{2}\s?\d{3}\s?\d{3}\s?\d{3})\b", zone or "", re.IGNORECASE)
+    siren_clean = ""
+    if siren_m:
+        siren_clean = re.sub(r"\D", "", siren_m.group(1))[:9]
+    elif siret_m:
+        siren_clean = re.sub(r"\D", "", siret_m.group(1))[:9]
+    elif tva_intra_m:
+        siren_clean = re.sub(r"\D", "", tva_intra_m.group(1))[-9:]
+    if len(siren_clean) != 9:
+        siren_clean = ""
+    tva_clean = re.sub(r"\s+", "", tva_intra_m.group(1).upper()) if tva_intra_m else ""
+    return siren_clean, tva_clean
+
+
+def _extract_party_name_from_zone(zone: str) -> str:
     skip_prefixes = (
-        "facture", "avoir", "devis", "siren", "siret", "tva", "date", "total", "montant",
+        "facture", "avoir", "devis", "siren", "siret", "tva", "n° tva", "date", "total", "montant",
         "ht", "ttc", "n°", "no ", "ref", "réf", "client", "adresse", "page ", "net à payer",
+        "facturer", "facturé", "destinataire", "acheteur", "bill to", "doit", "coordonn",
+        "titulaire", "banque", "iban", "bic", "mode de paiement", "tél", "tel", "email", "mail",
+        "rcs", "sas au capital", "sarl au capital", "eurl au capital", "capital ", "échéance",
+        "echeance", "conditions", "description", "désignation", "designation", "prestation",
     )
-    for line in (text or "").splitlines():
+    for line in (zone or "").splitlines():
         clean = line.strip()
         if len(clean) < 3 or len(clean) > 100:
             continue
@@ -397,9 +486,160 @@ def _infer_supplier_name(text: str, filename: str) -> str:
         low = clean.lower()
         if low.startswith(skip_prefixes):
             continue
+        if re.match(r"^\d{5}\b", clean):
+            continue
+        if re.match(r"^\d{1,4}\s+(?:rue|avenue|av\.?|boulevard|bd|chemin|impasse|place|all[ée]e)\b", low):
+            continue
         return clean[:120]
+    return ""
+
+
+def _infer_supplier_name(text: str, filename: str) -> str:
+    name = _extract_party_name_from_zone(text)
+    if name:
+        return name
     stem = Path(filename or "Fournisseur").stem
-    return re.sub(r"[_\-]+", " ", stem).strip()[:120] or "Fournisseur OCR"
+    return re.sub(r"[_\-]+", " ", stem).strip()[:120] or "Tiers OCR"
+
+
+def _extract_issuer_and_buyer(text: str, filename: str) -> tuple[dict, dict, str]:
+    """Sépare une facture française en zone Émetteur, zone Destinataire/Client et zone Prestations."""
+    raw_text = text or ""
+    buyer_hdr_pat = re.compile(
+        r"(?im)^\s*(?:FACTUR[ÉE]R?\s*[ÀA](?:\s*\(\s*CLIENT\s*\))?|ADRESSE\s+DE\s+FACTURATION|DESTINATAIRE|ACHETEUR|BILL\s+TO|CLIENT|DOIT)\s*[:#-]?\s*(.*)$"
+    )
+    table_hdr_pat = re.compile(
+        r"(?im)^\s*(?:(?:DESCRIPTION(?:\s+DE\s+LA\s+PRESTATION)?|D[ÉE]SIGNATION|LIBELL[ÉE]|ARTICLE|PRODUIT)\b.*\b(?:QT[ÉE]|PRIX|TVA|TOTAL|HT|MONTANT)\b|(?:TOTAL|SOUS[- ]TOTAL|BASE)\s*HT\b|(?:TOTAL|NET\s*[ÀA]\s*PAYER)\s*TTC\b).*$"
+    )
+
+    m_buyer = buyer_hdr_pat.search(raw_text)
+    if m_buyer:
+        issuer_zone = raw_text[: m_buyer.start()].strip()
+        after_buyer_hdr = raw_text[m_buyer.end() :]
+        inline_buyer = (m_buyer.group(1) or "").strip()
+        if inline_buyer.startswith("(") and inline_buyer.endswith(")"):
+            inline_buyer = ""
+        m_tbl = table_hdr_pat.search(after_buyer_hdr)
+        if m_tbl:
+            buyer_zone = (inline_buyer + "\n" if inline_buyer else "") + after_buyer_hdr[: m_tbl.start()]
+            body_zone = after_buyer_hdr[m_tbl.start() :].strip()
+        else:
+            buyer_zone = (inline_buyer + "\n" if inline_buyer else "") + after_buyer_hdr
+            body_zone = ""
+    else:
+        m_tbl = table_hdr_pat.search(raw_text)
+        if m_tbl:
+            issuer_zone = raw_text[: m_tbl.start()].strip()
+            body_zone = raw_text[m_tbl.start() :].strip()
+        else:
+            issuer_zone = raw_text
+            body_zone = raw_text
+        buyer_zone = ""
+
+    issuer_siren, issuer_tva = _extract_siren_and_tva_from_zone(issuer_zone)
+    if not issuer_siren and not buyer_zone:
+        issuer_siren, issuer_tva = _extract_siren_and_tva_from_zone(raw_text)
+    issuer_name = _extract_party_name_from_zone(issuer_zone)
+    if not issuer_name:
+        tit_m = re.search(r"Titulaire\s*:\s*([^\n]+)", issuer_zone, re.IGNORECASE)
+        if tit_m:
+            issuer_name = tit_m.group(1).strip()[:120]
+    if not issuer_name:
+        issuer_name = _infer_supplier_name(raw_text, filename)
+
+    buyer_siren, buyer_tva = _extract_siren_and_tva_from_zone(buyer_zone) if buyer_zone else ("", "")
+    buyer_name = _extract_party_name_from_zone(buyer_zone) if buyer_zone else ""
+
+    issuer = {"name": issuer_name, "siren": issuer_siren, "tva_intracom": issuer_tva}
+    buyer = {"name": buyer_name, "siren": buyer_siren, "tva_intracom": buyer_tva}
+    return issuer, buyer, body_zone
+
+
+def resolve_invoice_direction(
+    parsed: dict,
+    company_name: str = "",
+    company_siren: str = "",
+    upload_category: str = "",
+    body_text: str = "",
+    issuer_text: str = "",
+) -> dict:
+    """Détermine si la pièce est une VENTE ou un ACHAT en comparant émetteur/client à la société du dossier."""
+    issuer_name = str(parsed.get("issuer_name") or parsed.get("supplier_name") or "").strip()
+    issuer_siren = str(parsed.get("issuer_siren") or parsed.get("siren") or "").strip()
+    issuer_tva = str(parsed.get("issuer_tva") or parsed.get("tva_intracom") or "").strip()
+    buyer_name = str(parsed.get("buyer_name") or "").strip()
+    buyer_siren = str(parsed.get("buyer_siren") or "").strip()
+    buyer_tva = str(parsed.get("buyer_tva") or "").strip()
+
+    issuer_is_company = bool(
+        (company_name or company_siren)
+        and matches_active_company(issuer_name, issuer_siren, company_name, company_siren)
+    )
+    buyer_is_company = bool(
+        (company_name or company_siren)
+        and (buyer_name or buyer_siren)
+        and matches_active_company(buyer_name, buyer_siren, company_name, company_siren)
+    )
+
+    cat_u = (upload_category or "").strip().upper()
+    if issuer_is_company and not buyer_is_company:
+        direction = "VENTE"
+        confidence = "COMPANY_MATCH"
+        reason = f"Émetteur identifié comme la société du dossier ({issuer_name or company_name})"
+        counterparty_name = buyer_name or "Client à préciser"
+        counterparty_siren = buyer_siren
+        counterparty_tva = buyer_tva
+        suggested_journal = "VE"
+        suggested_category = "VENTES"
+        suggested_account = _infer_sale_pcg_account(body_text or parsed.get("raw_excerpt", ""))
+    elif buyer_is_company and not issuer_is_company:
+        direction = "ACHAT"
+        confidence = "COMPANY_MATCH"
+        reason = f"Destinataire identifié comme la société du dossier ({buyer_name or company_name})"
+        counterparty_name = issuer_name or "Fournisseur à préciser"
+        counterparty_siren = issuer_siren
+        counterparty_tva = issuer_tva
+        suggested_journal = "AC"
+        suggested_category = "ACHATS"
+        suggested_account = _infer_pcg_account(f"{issuer_text}\n{issuer_name}\n{body_text}")
+    else:
+        is_sale_folder = cat_u == "VENTES" or str(parsed.get("suggested_journal") or "").upper() == "VE"
+        direction = "VENTE" if is_sale_folder else "ACHAT"
+        confidence = "UPLOAD_FOLDER"
+        reason = "Classement selon la catégorie de dépôt"
+        if direction == "VENTE":
+            counterparty_name = buyer_name or issuer_name or "Client"
+            counterparty_siren = buyer_siren or issuer_siren
+            counterparty_tva = buyer_tva or issuer_tva
+            suggested_journal = "VE"
+            suggested_category = "VENTES"
+            suggested_account = _infer_sale_pcg_account(body_text or parsed.get("raw_excerpt", ""))
+        else:
+            counterparty_name = issuer_name or "Fournisseur"
+            counterparty_siren = issuer_siren
+            counterparty_tva = issuer_tva
+            suggested_journal = "AC"
+            suggested_category = "ACHATS"
+            suggested_account = _infer_pcg_account(f"{issuer_text}\n{issuer_name}\n{body_text}")
+
+    out = dict(parsed)
+    out.update({
+        "issuer_name": issuer_name,
+        "issuer_siren": issuer_siren,
+        "buyer_name": buyer_name,
+        "buyer_siren": buyer_siren,
+        "supplier_name": counterparty_name,
+        "counterparty_name": counterparty_name,
+        "siren": counterparty_siren,
+        "tva_intracom": counterparty_tva,
+        "detected_direction": direction,
+        "direction_confidence": confidence,
+        "direction_reason": reason,
+        "suggested_category": suggested_category,
+        "suggested_journal": suggested_journal,
+        "suggested_account": suggested_account,
+    })
+    return out
 
 
 _FALSE_INVOICE_WORDS = {"FACTURE", "INVOICE", "CLIENT", "DATE", "TOTAL", "DUPLICATA", "ORIGINAL", "AVOIR", "DEVIS"}
@@ -427,22 +667,18 @@ def extract_invoice_number_from_text(text: str, filename: str = "") -> str:
     return ""
 
 
-def parse_french_invoice_fields(text: str, filename: str, engine: str, confidence: float) -> dict:
-    """Parseur expert de factures françaises à partir du texte OCR brut."""
-    # SIREN / SIRET / TVA Intracom
-    siret_m = re.search(r"SIRET\s*[:#n°.\s]*(\d[\d\s]{12,18}\d)", text, re.IGNORECASE)
-    siren_m = re.search(r"SIREN\s*[:#n°.\s]*(\d[\d\s]{7,12}\d)", text, re.IGNORECASE)
-    tva_intra_m = re.search(r"\b(FR\s?[0-9A-Z]{2}\s?\d{3}\s?\d{3}\s?\d{3})\b", text, re.IGNORECASE)
-
-    siren_clean = ""
-    if siren_m:
-        siren_clean = re.sub(r"\D", "", siren_m.group(1))[:9]
-    elif siret_m:
-        siren_clean = re.sub(r"\D", "", siret_m.group(1))[:9]
-    elif tva_intra_m:
-        siren_clean = re.sub(r"\D", "", tva_intra_m.group(1))[-9:]
-    if len(siren_clean) != 9:
-        siren_clean = "552100554"
+def parse_french_invoice_fields(
+    text: str,
+    filename: str,
+    engine: str,
+    confidence: float,
+    company_name: str = "",
+    company_siren: str = "",
+    upload_category: str = "",
+) -> dict:
+    """Parseur expert de factures françaises (émetteur, destinataire, sens Achat/Vente, montants)."""
+    issuer, buyer, body_zone = _extract_issuer_and_buyer(text, filename)
+    is_credit_note = bool(re.search(r"(?im)^\s*(?:AVOIR|FACTURE\s+D['’]AVOIR|NOTE\s+DE\s+CR[ÉE]DIT)\b", text or ""))
 
     # Numéro de facture (recherche sur la même ligne uniquement, avec chiffre obligatoire)
     invoice_number = extract_invoice_number_from_text(text, filename)
@@ -498,42 +734,76 @@ def parse_french_invoice_fields(text: str, filename: str, engine: str, confidenc
                 tva_rate = legal
                 break
 
-    return {
+    base_parsed = {
         "ocr_engine": engine,
         "ocr_confidence": round(float(confidence), 3),
         "invoice_number": invoice_number or f"OCR-{date.today().strftime('%Y%m%d')}",
-        "siren": siren_clean,
-        "tva_intracom": re.sub(r"\s+", "", tva_intra_m.group(1).upper()) if tva_intra_m else "",
-        "supplier_name": _infer_supplier_name(text, filename),
+        "issuer_name": issuer["name"],
+        "issuer_siren": issuer["siren"],
+        "issuer_tva": issuer["tva_intracom"],
+        "buyer_name": buyer["name"],
+        "buyer_siren": buyer["siren"],
+        "buyer_tva": buyer["tva_intracom"],
+        "siren": issuer["siren"],
+        "tva_intracom": issuer["tva_intracom"],
+        "supplier_name": issuer["name"],
         "issue_date": _parse_french_date_from_text(text),
         "amount_ht": round(ht, 2),
         "amount_tva": round(tva, 2),
         "amount_ttc": round(ttc, 2),
         "tva_rate": tva_rate,
-        "suggested_account": _infer_pcg_account(text),
-        "suggested_journal": "AC",
+        "is_credit_note": is_credit_note,
         "rule_matched": False,
         "raw_excerpt": text[:450].strip(),
     }
+    return resolve_invoice_direction(
+        base_parsed,
+        company_name=company_name,
+        company_siren=company_siren,
+        upload_category=upload_category,
+        body_text=body_zone or text,
+        issuer_text=issuer["name"],
+    )
 
 
-def extract_invoice_with_free_ocr(file_bytes: bytes, filename: str, db=None) -> dict:
+def extract_invoice_with_free_ocr(
+    file_bytes: bytes,
+    filename: str,
+    db=None,
+    company_name: str = "",
+    company_siren: str = "",
+    upload_category: str = "",
+) -> dict:
     """
     Pipeline complet OCR gratuit :
     Factur-X XML -> PyPDF -> Apple Vision (fr-FR) / RapidOCR / Tesseract -> Parseur fiscal FR
+    -> Séparation émetteur/client & détection auto Achat/Vente
     -> Raffinement optionnel par l'Agent IA connecté (si activé).
     """
     low = (filename or "").lower()
     if low.endswith(".pdf") or file_bytes[:5] == b"%PDF-":
         fx = _extract_facturx_xml_from_pdf(file_bytes)
         if fx:
-            fx.setdefault("suggested_account", _infer_pcg_account(fx.get("supplier_name", "")))
-            fx.setdefault("suggested_journal", "AC")
             fx.setdefault("rule_matched", False)
-            return fx
+            return resolve_invoice_direction(
+                fx,
+                company_name=company_name,
+                company_siren=company_siren,
+                upload_category=upload_category,
+                body_text=fx.get("raw_excerpt", ""),
+                issuer_text=fx.get("issuer_name", ""),
+            )
 
     text, conf, engine = extract_raw_text_hybrid(file_bytes, filename)
-    parsed = parse_french_invoice_fields(text, filename, engine=engine, confidence=conf)
+    parsed = parse_french_invoice_fields(
+        text,
+        filename,
+        engine=engine,
+        confidence=conf,
+        company_name=company_name,
+        company_siren=company_siren,
+        upload_category=upload_category,
+    )
 
     # Raffinement IA optionnel si un fournisseur IA (Cloud ou Local) est configuré avec use_ai_for_ocr=True
     if db is not None and text and len(text) >= 20:

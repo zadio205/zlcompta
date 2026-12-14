@@ -83,6 +83,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
   const [thirdParties, setThirdParties] = useState<any[]>([])
   const [rules, setRules] = useState<SupplierOcrRule[]>([])
   const [ocrStatus, setOcrStatus] = useState<any | null>(null)
+  const [directionAudit, setDirectionAudit] = useState<any | null>(null)
 
   // Sidebar tree filters (mzc-expert style)
   const [catFilter, setCatFilter] = useState('')
@@ -108,13 +109,14 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
   const [ruleTva, setRuleTva] = useState('20')
 
   const loadAll = async () => {
-    const [d, e, a, crm, r, ocr] = await Promise.all([
+    const [d, e, a, crm, r, ocr, dirAudit] = await Promise.all([
       api.listGed(company.id),
       api.listEntries(company.id, fy.id),
       api.listAccounts(company.id),
       api.getCrm(company.id, fy.id).catch(() => ({ third_parties: [] })),
       api.listSupplierOcrRules(company.id),
       api.getOcrStatus().catch(() => null),
+      api.auditGedDirections(company.id).catch(() => null),
     ])
     setDocs(d)
     setEntries(e)
@@ -122,6 +124,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
     setThirdParties(crm.third_parties || [])
     setRules(r)
     if (ocr) setOcrStatus(ocr)
+    setDirectionAudit(dirAudit)
   }
 
   useEffect(() => {
@@ -130,6 +133,20 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
   }, [company.id, fy.id])
 
   const duplicateDocs = useMemo(() => docs.filter((d) => Boolean(d.is_duplicate)), [docs])
+  const directionMismatchById = useMemo(() => {
+    const m = new Map<number, any>()
+    for (const item of directionAudit?.mismatches || []) {
+      m.set(item.doc_id, item)
+    }
+    return m
+  }, [directionAudit])
+  const directionMismatchCount = useMemo(() => {
+    const ids = new Set<number>(directionMismatchById.keys())
+    for (const d of docs) {
+      if (d.direction_mismatch) ids.add(d.id)
+    }
+    return ids.size
+  }, [docs, directionMismatchById])
 
   const filteredDocs = useMemo(() => {
     const nq = norm(search)
@@ -174,13 +191,25 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
           const ruleHint = uploaded.ocr_data?.rule_matched
             ? ` (règle SIREN ${uploaded.ocr_data.suggested_account} appliquée)`
             : ''
-          setMsg(`Pièce « ${uploaded.filename} » déposée & lue par OCR${ruleHint} ✓`)
+          const reclassHint = uploaded.ocr_data?.auto_reclassified_to
+            ? ` — détectée comme ${
+                uploaded.ocr_data.detected_direction === 'VENTE' ? 'facture de vente' : "facture d'achat"
+              } (${uploaded.ocr_data.supplier_name || 'tiers'}) et reclassée automatiquement dans ${
+                CATS[normalizeCat(uploaded.ocr_data.auto_reclassified_to)] || uploaded.ocr_data.auto_reclassified_to
+              }`
+            : ''
+          setMsg(`Pièce « ${uploaded.filename} » déposée & lue par OCR${reclassHint}${ruleHint} ✓`)
         }
       } else {
         const res = await api.uploadGedBatch(company.id, fy.id, 'ANNUEL', targetCat, files)
         uploadedDocs = res.documents || []
+        const reclassed = uploadedDocs.filter((x) => Boolean(x?.ocr_data?.auto_reclassified_to)).length
         if (!(res.duplicate_count > 0)) {
-          setMsg(`${res.uploaded_count} pièce(s) déposée(s) et analysée(s) par OCR ✓`)
+          setMsg(
+            `${res.uploaded_count} pièce(s) déposée(s) et analysée(s) par OCR${
+              reclassed > 0 ? ` • ${reclassed} reclassée(s) auto Achat/Vente` : ''
+            } ✓`
+          )
         }
       }
       const detectedDups = uploadedDocs.filter((d) => Boolean(d?.is_duplicate))
@@ -191,6 +220,25 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
       await loadAll()
     } catch (err: any) {
       setErrMsg(err.message || 'Erreur lors du dépôt en GED.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleFixDirections = async () => {
+    setBusy(true)
+    setMsg('')
+    setErrMsg('')
+    try {
+      const res = await api.fixGedDirections(company.id)
+      setMsg(
+        `${res.fixed_count || 0} pièce(s) rectifiée(s) (extournes : ${
+          res.extourned_entries?.length || 0
+        }, règles auto-référencées supprimées : ${res.rules_removed || 0}) ✓`
+      )
+      await loadAll()
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erreur lors de la correction des factures Achat/Vente.')
     } finally {
       setBusy(false)
     }
@@ -520,6 +568,32 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
               />
             </div>
 
+            {/* Direction Mismatch (Achat vs Vente) Alert Banner */}
+            {directionMismatchCount > 0 && (
+              <div className="p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-300 dark:border-red-700 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold text-red-950 dark:text-red-200">
+                      {directionMismatchCount} pièce{directionMismatchCount > 1 ? 's' : ''} mal orientée
+                      {directionMismatchCount > 1 ? 's' : ''} (Achat / Vente ou écriture rattachée incohérente)
+                    </div>
+                    <div className="text-[11px] text-red-900/90 dark:text-red-300">
+                      Des factures émises par {company.name} ont été classées ou comptabilisées en Achats (ou inversement).
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleFixDirections()}
+                  className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  Corriger automatiquement ({directionMismatchCount})
+                </button>
+              </div>
+            )}
+
             {/* Duplicate Alert Banner */}
             {duplicateDocs.length > 0 && (
               <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -591,7 +665,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                     <tr>
                       <th className="w-9 px-3 py-2.5 text-center" />
                       <th className="px-3 py-2.5 text-left">Pièce</th>
-                      <th className="px-3 py-2.5 text-left">Fournisseur lu</th>
+                      <th className="px-3 py-2.5 text-left">Tiers lu</th>
                       <th className="px-3 py-2.5 text-right">TTC lu</th>
                       <th className="px-3 py-2.5 text-left">Catégorie</th>
                       <th className="px-3 py-2.5 text-left">Statut</th>
@@ -652,6 +726,17 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                                     className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300 text-[9px] font-bold shrink-0"
                                   >
                                     Doublon
+                                  </span>
+                                )}
+                                {(d.direction_mismatch || directionMismatchById.has(d.id)) && (
+                                  <span
+                                    title={
+                                      d.direction_mismatch_detail ||
+                                      (directionMismatchById.get(d.id)?.reasons || []).join(' • ')
+                                    }
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-red-100 text-red-900 border border-red-300 text-[9px] font-bold shrink-0"
+                                  >
+                                    Sens Achat/Vente erroné
                                   </span>
                                 )}
                                 {o.rule_matched && (

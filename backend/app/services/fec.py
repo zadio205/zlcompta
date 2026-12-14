@@ -2,9 +2,15 @@
 Générateur et Validateur FEC (Fichier des Écritures Comptables)
 Conforme à l'Article L.47 A I & A.47 A-1 du Livre des Procédures Fiscales (18 colonnes obligatoires).
 """
-from typing import Tuple
+import csv
+import io
+import re
+import zipfile
+from pathlib import Path
+from typing import Dict, List, Tuple
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
-from ..models import Company, FiscalYear, JournalEntry
+from ..models import Company, FiscalYear, GedDocument, JournalEntry
 
 FEC_HEADERS = [
     "JournalCode",
@@ -36,13 +42,64 @@ def _fmt_amount(val: float) -> str:
     return f"{val:.2f}".replace(".", ",")
 
 
-def generate_fec(db: Session, company_id: int, fiscal_year_id: int, separator: str = "\t") -> Tuple[str, str, dict]:
+def _sanitize_archive_stem(raw: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", (raw or "").strip())
+    cleaned = cleaned.replace("..", "_")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ._")
+    return cleaned[:140]
+
+
+def _extract_safe_ext(doc: GedDocument) -> str:
+    for candidate in (doc.filename, doc.file_path):
+        if candidate:
+            ext = Path(candidate).suffix.lower()
+            if re.fullmatch(r"\.[a-z0-9]{1,10}", ext):
+                return ext
+    if (doc.mime_type or "").lower() == "application/pdf":
+        return ".pdf"
+    return ""
+
+
+def _collect_fec_attached_documents(
+    db: Session,
+    company_id: int,
+    entries: List[JournalEntry],
+) -> List[Tuple[GedDocument, JournalEntry]]:
+    """Récupère les justificatifs GED rattachés aux écritures de l'exercice sans clause IN massive."""
+    if not entries:
+        return []
+    entry_by_id: Dict[int, JournalEntry] = {e.id: e for e in entries}
+    docs = (
+        db.query(GedDocument)
+        .filter(
+            GedDocument.company_id == company_id,
+            GedDocument.linked_entry_id.isnot(None),
+        )
+        .order_by(GedDocument.linked_entry_id.asc(), GedDocument.id.asc())
+        .all()
+    )
+    return [
+        (doc, entry_by_id[doc.linked_entry_id])
+        for doc in docs
+        if doc.linked_entry_id in entry_by_id
+    ]
+
+
+def _generate_fec_core(
+    db: Session,
+    company_id: int,
+    fiscal_year_id: int,
+    separator: str = "\t",
+) -> Tuple[str, str, dict, List[Tuple[GedDocument, JournalEntry]]]:
     company = db.query(Company).filter(Company.id == company_id).first()
     fy = (
         db.query(FiscalYear)
         .filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id)
         .first()
     )
+    if not company or not fy:
+        raise HTTPException(status_code=404, detail="Dossier ou exercice introuvable.")
+
     entries = (
         db.query(JournalEntry)
         .filter(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id)
@@ -96,6 +153,24 @@ def generate_fec(db: Session, company_id: int, fiscal_year_id: int, separator: s
     filename = f"{company.siren}FEC{fy.end_date.strftime('%Y%m%d')}.txt"
     content = "\r\n".join(lines_out)
 
+    attached_pairs = _collect_fec_attached_documents(db, company_id, entries)
+    attached_documents_count = 0
+    missing_documents_count = 0
+    attached_entries_ids = set()
+    attached_documents_total_bytes = 0
+
+    for doc, entry in attached_pairs:
+        file_path = Path(doc.file_path) if doc.file_path else None
+        if file_path and file_path.is_file():
+            attached_documents_count += 1
+            attached_entries_ids.add(entry.id)
+            try:
+                attached_documents_total_bytes += file_path.stat().st_size
+            except OSError:
+                pass
+        else:
+            missing_documents_count += 1
+
     validation_report = {
         "filename": filename,
         "standard": "Article A.47 A-1 du LPF (18 colonnes, séparateur TAB, UTF-8)",
@@ -109,5 +184,135 @@ def generate_fec(db: Session, company_id: int, fiscal_year_id: int, separator: s
         "errors": errors,
         "warnings": warnings[:15],
         "warnings_count": len(warnings),
+        "attached_documents_count": attached_documents_count,
+        "attached_entries_count": len(attached_entries_ids),
+        "missing_documents_count": missing_documents_count,
+        "attached_documents_total_bytes": attached_documents_total_bytes,
     }
+    return filename, content, validation_report, attached_pairs
+
+
+def generate_fec(db: Session, company_id: int, fiscal_year_id: int, separator: str = "\t") -> Tuple[str, str, dict]:
+    filename, content, validation_report, _ = _generate_fec_core(
+        db, company_id, fiscal_year_id, separator=separator
+    )
     return filename, content, validation_report
+
+
+def generate_fec_with_documents_zip(
+    db: Session,
+    company_id: int,
+    fiscal_year_id: int,
+    separator: str = "\t",
+    naming: str = "piece_ref",
+) -> Tuple[str, bytes, dict]:
+    """Génère une archive ZIP contenant le FEC 18 colonnes, les justificatifs GED attachés et index_pieces.csv."""
+    naming_mode = "original" if naming == "original" else "piece_ref"
+    fec_filename, fec_content, _, attached_pairs = _generate_fec_core(
+        db, company_id, fiscal_year_id, separator=separator
+    )
+    zip_filename = f"{Path(fec_filename).stem}_avec_pieces.zip"
+
+    used_names = set()
+    included_documents = 0
+    missing_documents = 0
+    included_entry_ids = set()
+    index_rows: List[List[str]] = []
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(fec_filename, fec_content.encode("utf-8"))
+
+        for doc, entry in attached_pairs:
+            file_path = Path(doc.file_path) if doc.file_path else None
+            entry_label = (entry.label or "").replace("\r", " ").replace("\n", " ")
+
+            if not file_path or not file_path.is_file():
+                missing_documents += 1
+                index_rows.append(
+                    [
+                        entry.ecriture_num,
+                        _fmt_date(entry.ecriture_date),
+                        entry.journal_code,
+                        entry.piece_ref,
+                        _fmt_date(entry.piece_date),
+                        entry_label,
+                        "",
+                        doc.filename or "",
+                        doc.category or "",
+                        "FICHIER_MANQUANT",
+                    ]
+                )
+                continue
+
+            ext = _extract_safe_ext(doc)
+            if naming_mode == "original":
+                base_stem = (
+                    _sanitize_archive_stem(Path(doc.filename or "").stem)
+                    or _sanitize_archive_stem(entry.piece_ref or "")
+                    or _sanitize_archive_stem(entry.ecriture_num or "")
+                    or f"piece_{doc.id}"
+                )
+            else:
+                base_stem = (
+                    _sanitize_archive_stem(entry.piece_ref or "")
+                    or _sanitize_archive_stem(entry.ecriture_num or "")
+                    or _sanitize_archive_stem(Path(doc.filename or "").stem)
+                    or f"piece_{doc.id}"
+                )
+
+            candidate = f"{base_stem}{ext}"
+            suffix_idx = 2
+            while candidate.lower() in used_names:
+                candidate = f"{base_stem}_{suffix_idx}{ext}"
+                suffix_idx += 1
+            used_names.add(candidate.lower())
+
+            archive_rel_path = f"justificatifs/{candidate}"
+            zf.writestr(archive_rel_path, file_path.read_bytes())
+            included_documents += 1
+            included_entry_ids.add(entry.id)
+
+            index_rows.append(
+                [
+                    entry.ecriture_num,
+                    _fmt_date(entry.ecriture_date),
+                    entry.journal_code,
+                    entry.piece_ref,
+                    _fmt_date(entry.piece_date),
+                    entry_label,
+                    archive_rel_path,
+                    doc.filename or "",
+                    doc.category or "",
+                    "INCLUS",
+                ]
+            )
+
+        csv_buf = io.StringIO()
+        writer = csv.writer(csv_buf, delimiter=";", lineterminator="\r\n")
+        writer.writerow(
+            [
+                "EcritureNum",
+                "EcritureDate",
+                "JournalCode",
+                "PieceRef",
+                "PieceDate",
+                "LibelleEcriture",
+                "NomFichierArchive",
+                "NomFichierOriginal",
+                "CategorieGED",
+                "StatutFichier",
+            ]
+        )
+        writer.writerows(index_rows)
+        zf.writestr("index_pieces.csv", csv_buf.getvalue().encode("utf-8-sig"))
+
+    stats = {
+        "fec_filename": fec_filename,
+        "zip_filename": zip_filename,
+        "naming": naming_mode,
+        "included_documents": included_documents,
+        "missing_documents": missing_documents,
+        "included_entries_count": len(included_entry_ids),
+    }
+    return zip_filename, buf.getvalue(), stats

@@ -213,7 +213,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-bold hover:opacity-95 cursor-pointer shadow-xs"
           >
             <Plus className="w-4 h-4" />
-            Nouvelle écriture
+            Saisie pièce
           </button>
         </div>
       </div>
@@ -321,7 +321,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                   <td colSpan={9} className="px-4 py-10 text-center text-[#5c7361]">
                     {entries.length > 0
                       ? 'Aucune écriture ne correspond aux filtres sélectionnés.'
-                      : 'Aucune écriture sur cet exercice — cliquez sur « Nouvelle écriture » ou « Saisie guidée ».'}
+                      : 'Aucune écriture sur cet exercice — cliquez sur « Saisie pièce » ou « Saisie guidée ».'}
                   </td>
                 </tr>
               ) : (

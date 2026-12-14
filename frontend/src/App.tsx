@@ -10,6 +10,7 @@ import { BackupRestoreModal } from './components/BackupRestoreModal'
 import { McpConnectorModal } from './components/McpConnectorModal'
 import { ProfileSettingsModal } from './components/ProfileSettingsModal'
 import { AiAgentDrawer } from './components/AiAgentDrawer'
+import { ZlLogo } from './components/ZlLogo'
 import { DashboardPage } from './pages/DashboardPage'
 import { PortefeuillePage } from './pages/PortefeuillePage'
 import { FicheClientPage } from './pages/FicheClientPage'
@@ -267,9 +268,10 @@ export function App() {
             <div className="max-w-3xl mx-auto py-10 space-y-6">
               <div className="rounded-3xl bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-800 p-8 shadow-sm space-y-6">
                 <div className="flex items-start gap-4">
-                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-pistache-400 via-pistache-500 to-pistache-700 flex items-center justify-center shadow-md shadow-pistache-500/25 shrink-0">
-                    <span className="font-bold text-white text-xl tracking-tight">ZL</span>
-                  </div>
+                  <ZlLogo
+                    variant="badge"
+                    className="w-16 h-16 rounded-2xl p-1.5 shadow-md shadow-pistache-500/20"
+                  />
                   <div className="space-y-1">
                     <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-pistache-100 dark:bg-pistache-500/15 text-[11px] font-semibold text-pistache-800 dark:text-pistache-300">
                       <ShieldCheck className="w-3.5 h-3.5" />
@@ -361,6 +363,7 @@ export function App() {
       {showNewCompany && (
         <NewCompanyModal
           initialMode={newCompanyMode}
+          companies={companies}
           onClose={() => setShowNewCompany(false)}
           onCreated={(c) => {
             setShowNewCompany(false)

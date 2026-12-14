@@ -1,4 +1,4 @@
-ZLCompta 0.0.1 — Installation macOS
+ZLCompta 0.0.2 — Installation macOS
 ===================================
 
 1. Glissez l'icône « ZLCompta.app » sur le dossier « Applications ».

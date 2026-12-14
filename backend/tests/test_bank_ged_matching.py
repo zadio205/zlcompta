@@ -348,3 +348,174 @@ def test_ged_duplicate_detection_keep_and_delete_decisions():
         assert bjson["duplicate_count"] == 1
         assert bjson["documents"][0]["is_duplicate"] is False
         assert bjson["documents"][1]["is_duplicate"] is True
+
+
+def test_ged_auto_detect_sales_vs_purchase_and_fix_misclassified():
+    """Vérifie la distinction auto Achat/Vente, le reclassement à l'upload et la correction + extourne d'une pièce mal orientée."""
+    import io
+    from fastapi.testclient import TestClient
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+    from app.database import SessionLocal
+    from app.main import app
+    from app.models import FiscalYear, GedDocument, JournalEntry, SupplierOcrRule
+
+    def _sale_pdf(issuer_name: str, buyer_name: str, buyer_siret: str, inv_num: str) -> bytes:
+        buf = io.BytesIO()
+        c = canvas.Canvas(buf, pagesize=A4)
+        c.drawString(60, 780, issuer_name)
+        c.drawString(60, 760, "SIRET : 914 820 345 00012")
+        c.drawString(60, 740, "FACTURE")
+        c.drawString(60, 720, f"Facture N° : {inv_num}")
+        c.drawString(60, 700, "Date d'émission : 09/09/2026")
+        c.drawString(60, 675, "FACTURER À (CLIENT)")
+        c.drawString(60, 660, buyer_name)
+        c.drawString(60, 645, "7 Rue Jean Chatel, 97400 Saint-Denis")
+        c.drawString(60, 630, f"SIRET : {buyer_siret}")
+        c.drawString(60, 600, "DESCRIPTION DE LA PRESTATION   QTÉ   PRIX UNIT. HT   TVA (%)   TOTAL HT")
+        c.drawString(60, 585, "Création gabarits réseaux sociaux   1   1 355,00 €   8,5 %   1 355,00 €")
+        c.drawString(60, 560, "Total HT : 1 355,00 €")
+        c.drawString(60, 545, "Total TVA (8,5 %) : 115,18 €")
+        c.drawString(60, 530, "TOTAL TTC : 1 470,18 €")
+        c.showPage()
+        c.save()
+        return buf.getvalue()
+
+    def _purchase_pdf(company_name: str, company_siren_fmt: str) -> bytes:
+        buf = io.BytesIO()
+        c = canvas.Canvas(buf, pagesize=A4)
+        c.drawString(60, 780, "Atelier Réseaux Pro SARL")
+        c.drawString(60, 760, "SIRET : 443 061 841 00019")
+        c.drawString(60, 740, "FACTURE")
+        c.drawString(60, 720, "Facture N° : ACH-2026-44")
+        c.drawString(60, 700, "Date d'émission : 15/10/2026")
+        c.drawString(60, 675, "FACTURER À (CLIENT)")
+        c.drawString(60, 660, company_name)
+        c.drawString(60, 645, f"SIREN : {company_siren_fmt}")
+        c.drawString(60, 610, "DESCRIPTION DE LA PRESTATION   QTÉ   PRIX UNIT. HT   TVA (%)   TOTAL HT")
+        c.drawString(60, 595, "Lot matériel informatique   1   1 000,00 €   20 %   1 000,00 €")
+        c.drawString(60, 565, "Total HT : 1 000,00 €")
+        c.drawString(60, 550, "Total TVA (20 %) : 200,00 €")
+        c.drawString(60, 535, "TOTAL TTC : 1 200,00 €")
+        c.showPage()
+        c.save()
+        return buf.getvalue()
+
+    with TestClient(app) as client:
+        companies = client.get("/api/companies").json()
+        comp = companies[0]
+        cid = comp["id"]
+        cname = comp["name"]
+        csiren = comp["siren"]
+        fy_id = comp["fiscal_years"][0]["id"]
+
+        # 1. Facture de VENTE déposée par erreur dans ACHATS -> reclassée auto en VENTES
+        sale_bytes = _sale_pdf(cname.upper(), "Cabinet Architecture & Sud", "798 321 654 00039", "2026-888")
+        up_sale = client.post(
+            f"/api/companies/{cid}/v3/ged/upload?fiscal_year_id={fy_id}&folder=ANNUEL&category=ACHATS",
+            files={"file": ("vente-egaree-achats.pdf", sale_bytes, "application/pdf")},
+        )
+        assert up_sale.status_code == 200
+        ds = up_sale.json()
+        assert ds["category"] == "VENTES"
+        assert ds["ocr_data"]["detected_direction"] == "VENTE"
+        assert ds["ocr_data"]["auto_reclassified_to"] == "VENTES"
+        assert ds["ocr_data"]["suggested_journal"] == "VE"
+        assert ds["ocr_data"]["suggested_account"] == "706000"
+        assert ds["ocr_data"]["supplier_name"] == "Cabinet Architecture & Sud"
+        assert ds["ocr_data"]["siren"] == "798321654"
+        assert ds["ocr_data"]["tva_rate"] == 8.5
+
+        # 2. Facture d'ACHAT déposée par erreur dans VENTES -> reclassée auto en ACHATS (et "réseaux" ne déclenche pas "eau" = 606100)
+        purch_bytes = _purchase_pdf(cname, csiren)
+        up_purch = client.post(
+            f"/api/companies/{cid}/v3/ged/upload?fiscal_year_id={fy_id}&folder=ANNUEL&category=VENTES",
+            files={"file": ("achat-egare-ventes.pdf", purch_bytes, "application/pdf")},
+        )
+        assert up_purch.status_code == 200
+        dp = up_purch.json()
+        assert dp["category"] == "ACHATS"
+        assert dp["ocr_data"]["detected_direction"] == "ACHAT"
+        assert dp["ocr_data"]["auto_reclassified_to"] == "ACHATS"
+        assert dp["ocr_data"]["suggested_journal"] == "AC"
+        assert dp["ocr_data"]["supplier_name"] == "Atelier Réseaux Pro SARL"
+        assert dp["ocr_data"]["suggested_account"] == "607000"
+
+        # 3. Simuler une ancienne facture de vente comptabilisée à tort en AC VALIDE + règle auto-référencée, puis corriger
+        wrong_sale = _sale_pdf(cname.upper(), "Épicerie Fine Le Jardin Créole", "902 654 187 00015", "2026-889")
+        up_err = client.post(
+            f"/api/companies/{cid}/v3/ged/upload?fiscal_year_id={fy_id}&folder=ANNUEL&category=VENTES",
+            files={"file": ("vente-erronee-ac.pdf", wrong_sale, "application/pdf")},
+        )
+        assert up_err.status_code == 200
+        err_doc_id = up_err.json()["id"]
+
+        db = SessionLocal()
+        try:
+            fy_obj = db.query(FiscalYear).filter(FiscalYear.id == fy_id).first()
+            wrong_entry_res = client.post(
+                f"/api/companies/{cid}/entries",
+                json={
+                    "fiscal_year_id": fy_id,
+                    "journal_code": "AC",
+                    "ecriture_date": fy_obj.end_date.isoformat(),
+                    "piece_ref": "2026-889",
+                    "piece_date": fy_obj.end_date.isoformat(),
+                    "label": f"Facture 2026-889 — {cname}",
+                    "validate_immediately": True,
+                    "lines": [
+                        {"account_num": "607000", "line_label": "Charge erronée", "debit": 1355.0, "credit": 0.0, "tva_rate": 8.5},
+                        {"account_num": "445660", "line_label": "TVA erronée", "debit": 115.18, "credit": 0.0, "tva_rate": 8.5},
+                        {"account_num": "401000", "comp_aux_num": f"F-{csiren}", "comp_aux_lib": cname, "line_label": "Fournisseur erroné", "debit": 0.0, "credit": 1470.18},
+                    ],
+                },
+            )
+            assert wrong_entry_res.status_code == 200
+            wrong_eid = wrong_entry_res.json()["id"]
+
+            row = db.query(GedDocument).filter(GedDocument.id == err_doc_id).first()
+            row.category = "ACHATS"
+            row.linked_entry_id = wrong_eid
+            row.status = "RATTACHEE"
+            ocr_s = json.loads(row.ocr_summary or "{}")
+            ocr_s.update({"supplier_name": cname, "siren": "914820345", "suggested_journal": "AC"})
+            row.ocr_summary = json.dumps(ocr_s, ensure_ascii=False)
+            db.add(
+                SupplierOcrRule(
+                    company_id=cid,
+                    siren="914820345",
+                    supplier_name=cname.upper(),
+                    default_account_num="607000",
+                    default_journal_code="AC",
+                    default_tva_rate=8.5,
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+
+        audit = client.get(f"/api/companies/{cid}/v3/ged/direction-audit").json()
+        assert audit["mismatch_count"] >= 1
+        assert any(m["doc_id"] == err_doc_id for m in audit["mismatches"])
+
+        fixed = client.post(f"/api/companies/{cid}/v3/ged/fix-directions", json={"doc_ids": [err_doc_id]}).json()
+        assert fixed["fixed_count"] == 1
+        assert fixed["rules_removed"] >= 1
+        assert len(fixed["extourned_entries"]) == 1
+        new_eid = fixed["fixed"][0]["new_entry_id"]
+        assert new_eid and new_eid != wrong_eid
+
+        db = SessionLocal()
+        try:
+            refreshed = db.query(GedDocument).filter(GedDocument.id == err_doc_id).first()
+            assert refreshed.category == "VENTES"
+            assert refreshed.linked_entry_id == new_eid
+            new_entry = db.query(JournalEntry).filter(JournalEntry.id == new_eid).first()
+            assert new_entry.journal_code == "VE"
+            accs = {l.account_num for l in new_entry.lines}
+            assert {"411000", "706000", "445710"}.issubset(accs)
+        finally:
+            db.close()
+
+        audit_after = client.get(f"/api/companies/{cid}/v3/ged/direction-audit").json()
+        assert not any(m["doc_id"] == err_doc_id for m in audit_after["mismatches"])

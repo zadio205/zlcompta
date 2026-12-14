@@ -11,7 +11,7 @@ from typing import Iterable, Optional
 from mcp.server.auth.provider import AccessToken
 from sqlalchemy.orm import Session
 
-from ..models import McpAccessToken
+from ..models import McpAccessToken, McpOAuthCode
 
 SCOPE_LECTURE = "zlcompta:lecture"
 SCOPE_REVISION = "zlcompta:revision"
@@ -115,6 +115,35 @@ def revoke_token(db: Session, token_id: int) -> int:
         pending.extend(c.id for c in db.query(McpAccessToken).filter(McpAccessToken.parent_id == tid).all())
     db.commit()
     return count
+
+
+def delete_token_permanently(db: Session, token_id: int) -> int:
+    """Supprime définitivement une clé et ses jetons/codes OAuth dérivés tout en préservant les logs d'audit."""
+    ordered_ids: list[int] = []
+    seen: set[int] = set()
+    queue: list[int] = [token_id]
+    while queue:
+        tid = queue.pop(0)
+        if tid in seen:
+            continue
+        tok = db.query(McpAccessToken).filter(McpAccessToken.id == tid).first()
+        if not tok:
+            continue
+        seen.add(tid)
+        ordered_ids.append(tid)
+        children = db.query(McpAccessToken).filter(McpAccessToken.parent_id == tid).all()
+        for child in children:
+            if child.id not in seen:
+                queue.append(child.id)
+
+    if not ordered_ids:
+        return 0
+
+    db.query(McpOAuthCode).filter(McpOAuthCode.pat_id.in_(ordered_ids)).delete(synchronize_session=False)
+    for tid in reversed(ordered_ids):
+        db.query(McpAccessToken).filter(McpAccessToken.id == tid).delete(synchronize_session=False)
+    db.commit()
+    return len(ordered_ids)
 
 
 def find_active_token(db: Session, secret: str, kinds: Iterable[str] | None = None) -> Optional[McpAccessToken]:
