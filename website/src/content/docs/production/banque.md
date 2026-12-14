@@ -1,0 +1,41 @@
+---
+title: "Banque & Règles"
+description: "Importer les relevés, imputer automatiquement et rapprocher la banque."
+sidebar:
+  order: 3
+---
+
+Importez vos relevés bancaires, laissez les règles imputer les opérations récurrentes et rapprochez le compte 512 avec le relevé.
+
+![Banque, règles d'affectation et rapprochement](../../../assets/screens/banque.webp)
+
+## Les indicateurs
+
+En haut de l'écran : **Solde comptable (512000)**, **Solde relevé bancaire**, **Opérations en suspens** et **Écart de rapprochement**.
+
+## Importer un relevé
+
+Onglet **Passerelles & Imports** :
+
+- **Synchroniser** une connexion bancaire (Powens Open Banking ou EBICS) ;
+- ou importer un fichier : **CFONB 120**, **CAMT.053** (ISO 20022 XML), **MT940** (SWIFT) ou **CSV** bancaire.
+
+Les opérations arrivent dans l'onglet **Opérations**.
+
+## Comptabiliser
+
+Pour chaque opération : **Comptabiliser** sur le compte cible proposé, ou **Rapprocher facture** quand une facture de la GED correspond (montant et tiers). Les opérations se valident aussi en lot. Filtres : **Toutes**, **À rapprocher**, **Rapprochées**.
+
+## Règles automatiques
+
+Onglet **Règles** → **Nouvelle règle automatique** :
+
+1. **Si le libellé bancaire contient** un mot-clé ;
+2. imputer sur un **compte PCG**, avec un taux de **TVA** et un **libellé comptable** facultatif ;
+3. **Créer & appliquer**.
+
+**Appliquer les règles** (ou **Réappliquer aux suspens**) relance toutes les règles sur les opérations non traitées.
+
+## État de rapprochement
+
+**Rapprochement PDF** produit l'état de rapprochement bancaire pour le dossier de révision (cycle A, Trésorerie & banques).

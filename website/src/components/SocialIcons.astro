@@ -1,0 +1,22 @@
+---
+// Pastille « version actuelle » (lue dans frontend/package.json) + liens habituels.
+import Default from '@astrojs/starlight/components/SocialIcons.astro';
+import meta from '../generated/meta.json';
+const href = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/reference/nouveautes/`;
+---
+
+<a class="zl-version" href={href} title="Voir les nouveautés">v{meta.version}</a>
+<Default />
+
+<style>
+  .zl-version {
+    font-size: var(--sl-text-xs);
+    font-weight: 600;
+    text-decoration: none;
+    padding: 0.2rem 0.6rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 999px;
+    color: var(--sl-color-text-accent);
+    white-space: nowrap;
+  }
+</style>

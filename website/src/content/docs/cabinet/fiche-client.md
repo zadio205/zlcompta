@@ -1,0 +1,37 @@
+---
+title: "Fiche Client (Dossier)"
+description: "Identité, paramétrage fiscal, associés, exercices et lettre de mission d'un dossier."
+sidebar:
+  order: 3
+---
+
+La Fiche Client contient tout ce que le cabinet sait du dossier. Ces informations alimentent la liasse fiscale, la télétransmission et les documents de la plaquette.
+
+![Fiche client du dossier](../../../assets/screens/fiche-client.webp)
+
+## Identité juridique et coordonnées
+
+Raison sociale, forme juridique, SIREN, SIRET, TVA intracommunautaire, code APE, greffe, date de création, capital social, objet social et adresse du siège.
+
+## Paramétrage fiscal, liasses et EDI DGFiP
+
+- **Régime fiscal (liasse)** : BIC/IS Réel Normal (2050–2059), BIC/IS Réel Simplifié (2033-A à G), BNC déclaration contrôlée (2035), SCI revenus fonciers (2072-S / 2072-C).
+- **Système d'imposition** : IS (2065-SD) ou IR (BIC, BNC, SCI).
+- **Régime de TVA** : CA3 mensuelle, CA3 trimestrielle ou CA12 annuelle.
+- **SIE de rattachement** et références ROF (résultat, TVA, CVAE) pour la télétransmission.
+
+## Dirigeant et coordonnées bancaires
+
+Le dirigeant (nom, e-mail, téléphone) et l'IBAN utilisé pour le mandat SEPA B2B des paiements EDI.
+
+## Associés
+
+Les associés détenant au moins 10 %, repris dans les tableaux 2059-F, 2033-F et 2072-S-A2.
+
+## Exercices fiscaux
+
+La liste des exercices du dossier. **Ouvrir un nouvel exercice** crée l'exercice suivant avec son millésime.
+
+## Lettre de mission, KYC et notes permanentes
+
+Type de mission, honoraires annuels HT, statut KYC / LAB-FT et notes permanentes du cabinet.

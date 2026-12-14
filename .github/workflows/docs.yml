@@ -1,0 +1,121 @@
+# Documentation ZLCompta (website/) : construite à chaque PR, publiée sur GitHub Pages
+# à chaque Release, à chaque fusion sur main qui touche la doc, ou à la demande.
+name: Docs
+
+on:
+  release:
+    types: [published]
+  push:
+    branches: [main]
+    paths:
+      - 'website/**'
+      - 'docs/**'
+      - 'GLOSSARY.md'
+      - 'frontend/package.json'
+      - 'backend/app/mcp_server/**'
+      - '.github/workflows/docs.yml'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      screenshots:
+        description: "Refaire les captures d'écran"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Rappel non bloquant : un écran modifié sans page de doc modifiée.
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Écrans modifiés sans documentation ?
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE"...HEAD)
+          screens=$(echo "$changed" | grep -E '^frontend/src/(pages|components)/' || true)
+          docs=$(echo "$changed" | grep -E '^(website/src/content/docs/|docs/)' || true)
+          if [ -n "$screens" ] && [ -z "$docs" ]; then
+            echo "::warning title=Documentation::Cette PR modifie des écrans sans toucher à website/src/content/docs/. Pensez à mettre à jour la page concernée."
+            echo "$screens"
+          else
+            echo "OK"
+          fi
+
+  build:
+    runs-on: ubuntu-latest
+    env:
+      DOCS_SITE: ${{ vars.DOCS_SITE }}
+      DOCS_BASE: ${{ vars.DOCS_BASE }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            website/package-lock.json
+            frontend/package-lock.json
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      # Backend : nécessaire pour la page API (schéma OpenAPI) et les captures.
+      - name: Dépendances du backend
+        run: |
+          python -m venv backend/.venv
+          backend/.venv/bin/pip install -q -r backend/requirements.txt
+
+      - name: Dépendances du site
+        run: npm ci
+        working-directory: website
+
+      # Captures : à chaque Release ou à la demande. En cas d'échec, les captures
+      # déjà présentes dans le dépôt sont utilisées.
+      - name: Captures d'écran de l'application
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.screenshots)
+        continue-on-error: true
+        run: |
+          (cd frontend && npm ci)
+          cd website
+          npm install --no-save playwright@1.66.0
+          npx playwright install --with-deps chromium
+          npm run screens
+
+      - name: Construction du site
+        run: npm run build
+        working-directory: website
+
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name != 'pull_request'
+        with:
+          path: website/dist
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
