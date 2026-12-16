@@ -1,0 +1,118 @@
+name: Installeur Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (ex. 0.0.3). Vide = version du dernier tag."
+        required: false
+  push:
+    tags: ["v*"]
+    branches: ["claude/**"]
+    paths:
+      - "packaging/windows/**"
+      - ".github/workflows/windows-installer.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            packaging/windows/requirements-windows.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "${{ github.event.inputs.version }}"
+          if (-not $v -and "${{ github.ref_type }}" -eq "tag") { $v = "${{ github.ref_name }}" }
+          if (-not $v) { $v = (git describe --tags --abbrev=0 2>$null) }
+          if (-not $v) { $v = "0.0.0" }
+          $v = $v.TrimStart("v")
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build
+        shell: pwsh
+        run: ./packaging/windows/build_windows.ps1 -Version "${{ steps.ver.outputs.version }}"
+
+      - name: Test installation + lancement de ZLCompta.exe
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $setup = (Get-ChildItem dist -Filter "ZLCompta-*-Windows-x64-Setup.exe").FullName
+          $dir = "$env:RUNNER_TEMP\ZLComptaInstall"
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir","/LOG=$env:RUNNER_TEMP\setup.log" -PassThru
+          # Pas de -Wait : il attendrait aussi ZLCompta.exe lancé en fin d'installation.
+          if (-not $p.WaitForExit(300000)) { throw "Installeur bloqué" }
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "Installeur : code $($p.ExitCode)" }
+          foreach ($f in "ZLCompta.exe","zlcompta-backend.exe","VERSION","frontend\index.html") {
+            if (-not (Test-Path "$dir\$f")) { throw "Fichier manquant après installation : $f" }
+          }
+          # L'installeur peut lancer ZLCompta (postinstall) : on repart d'un état propre.
+          Get-Process ZLCompta, zlcompta-backend -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+          $env:ZLCOMPTA_DISABLE_UPDATES = "1"
+          $launcher = Start-Process "$dir\ZLCompta.exe" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 120 -and -not $ok; $i++) {
+            Start-Sleep -Milliseconds 500
+            try { $ok = (Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:18420/api/health" -TimeoutSec 2).StatusCode -eq 200 } catch { }
+          }
+          Get-Content "$env:LOCALAPPDATA\ZLCompta\logs\launcher.log" -ErrorAction SilentlyContinue
+          if (-not $ok) { throw "ZLCompta.exe n'a pas démarré le moteur" }
+          if ($launcher.HasExited) { throw "Le lanceur s'est arrêté (code $($launcher.ExitCode))" }
+          Write-Host "Lanceur + moteur OK"
+          # Le moteur doit s'arrêter avec le lanceur (Job Object), même en cas d'arrêt brutal.
+          Stop-Process -Id $launcher.Id -Force
+          Start-Sleep 3
+          if (Get-Process zlcompta-backend -ErrorAction SilentlyContinue) { throw "Moteur orphelin après fermeture du lanceur" }
+          Write-Host "Arrêt du moteur avec le lanceur OK"
+          $unins = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -PassThru
+          if (-not $unins.WaitForExit(120000)) { throw "Désinstalleur bloqué" }
+          if ($unins.ExitCode -ne 0) { throw "Désinstallation : code $($unins.ExitCode)" }
+          Write-Host "Désinstallation OK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZLCompta-${{ steps.ver.outputs.version }}-Windows-x64
+          path: |
+            dist/ZLCompta-*-Windows-x64-Setup.exe
+            dist/ZLCompta-*-Windows-x64-Setup.exe.sha256
+          if-no-files-found: error
+
+      - name: Joindre à la release du tag
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${{ github.ref_name }}" *> $null
+          if ($LASTEXITCODE -ne 0) { gh release create "${{ github.ref_name }}" --title "ZLCompta ${{ github.ref_name }}" --notes "" }
+          $files = Get-ChildItem dist -Filter "ZLCompta-*-Windows-x64-Setup.exe*" | ForEach-Object { $_.FullName }
+          gh release upload "${{ github.ref_name }}" @files --clobber

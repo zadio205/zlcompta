@@ -6,6 +6,7 @@
 
 # Python / Backend
 backend/.venv/
+backend/.venv-win/
 __pycache__/
 *.py[cod]
 *.egg-info/
