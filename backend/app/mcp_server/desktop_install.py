@@ -15,6 +15,34 @@ from ..database import DATA_DIR
 from .security import create_personal_token, delete_token_permanently, find_active_token
 
 DMG_BACKEND_BIN = "/Applications/ZLCompta.app/Contents/Resources/backend/zlcompta-backend"
+IS_WINDOWS = sys.platform == "win32"
+
+
+def _windows_local_appdata() -> Path:
+    return Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+
+
+def _windows_roaming_appdata() -> Path:
+    return Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+
+
+def packaged_backend_bin() -> str:
+    """Chemin du moteur de l'application installée (.dmg macOS ou installeur Windows)."""
+    if getattr(sys, "frozen", False):
+        # Dans l'application packagée, ce processus EST zlcompta-backend(.exe).
+        return sys.executable
+    if IS_WINDOWS:
+        return str(_windows_local_appdata() / "Programs" / "ZLCompta" / "zlcompta-backend.exe")
+    return DMG_BACKEND_BIN
+
+
+def packaged_data_dir() -> str:
+    """Dossier de données de l'application installée."""
+    if getattr(sys, "frozen", False):
+        return str(DATA_DIR.resolve())
+    if IS_WINDOWS:
+        return str(_windows_local_appdata() / "ZLCompta")
+    return str((_desktop_home() / "Library" / "Application Support" / "ZLCompta").resolve())
 
 
 def _desktop_home() -> Path:
@@ -26,11 +54,26 @@ def _desktop_home() -> Path:
 
 def _client_specs() -> dict[str, dict]:
     home = _desktop_home()
-    claude_cfg = (
-        home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
-        if sys.platform == "darwin"
-        else home / ".config" / "Claude" / "claude_desktop_config.json"
-    )
+    if sys.platform == "darwin":
+        claude_cfg = home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+    elif IS_WINDOWS:
+        # Claude Desktop (installeur classique) : %APPDATA%\Claude ; version Microsoft Store
+        # (MSIX) : dossier virtualisé %LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude.
+        claude_cfg = _windows_roaming_appdata() / "Claude" / "claude_desktop_config.json"
+        if not claude_cfg.parent.exists():
+            for pkg in sorted((_windows_local_appdata() / "Packages").glob("Claude_*")):
+                msix_dir = pkg / "LocalCache" / "Roaming" / "Claude"
+                if msix_dir.exists():
+                    claude_cfg = msix_dir / "claude_desktop_config.json"
+                    break
+    else:
+        claude_cfg = home / ".config" / "Claude" / "claude_desktop_config.json"
+    quit_hint = "Quittez complètement Claude Desktop (⌘Q) puis relancez-le."
+    reload_hint = "Redémarrez Cursor ou exécutez « Reload Window » (⌘⇧P)."
+    if IS_WINDOWS:
+        quit_hint = "Quittez complètement Claude Desktop (icône de la zone de notification > Quitter) puis relancez-le."
+        reload_hint = "Redémarrez Cursor ou exécutez « Reload Window » (Ctrl+Maj+P)."
+    local = _windows_local_appdata() if IS_WINDOWS else None
     antigravity_cfg = home / ".gemini" / "config" / "mcp_config.json"
     cursor_cfg = home / ".cursor" / "mcp.json"
     gemini_cfg = home / ".gemini" / "settings.json"
@@ -40,8 +83,10 @@ def _client_specs() -> dict[str, dict]:
             "id": "claude",
             "label": "Claude Desktop",
             "config_path": claude_cfg,
-            "app_detected": Path("/Applications/Claude.app").exists() or claude_cfg.parent.exists(),
-            "restart_hint": "Quittez complètement Claude Desktop (⌘Q) puis relancez-le.",
+            "app_detected": Path("/Applications/Claude.app").exists()
+            or claude_cfg.parent.exists()
+            or bool(local and (local / "AnthropicClaude").exists()),
+            "restart_hint": quit_hint,
         },
         "antigravity": {
             "id": "antigravity",
@@ -54,8 +99,10 @@ def _client_specs() -> dict[str, dict]:
             "id": "cursor",
             "label": "Cursor",
             "config_path": cursor_cfg,
-            "app_detected": Path("/Applications/Cursor.app").exists() or cursor_cfg.parent.exists(),
-            "restart_hint": "Redémarrez Cursor ou exécutez « Reload Window » (⌘⇧P).",
+            "app_detected": Path("/Applications/Cursor.app").exists()
+            or cursor_cfg.parent.exists()
+            or bool(local and (local / "Programs" / "cursor").exists()),
+            "restart_hint": reload_hint,
         },
         "gemini_cli": {
             "id": "gemini_cli",
@@ -206,20 +253,17 @@ def install_desktop_client(
 
     is_frozen = bool(getattr(sys, "frozen", False))
     if mode == "dmg":
-        dmg_data_dir = (
-            str(DATA_DIR.resolve())
-            if is_frozen
-            else str((_desktop_home() / "Library" / "Application Support" / "ZLCompta").resolve())
-        )
+        dmg_data_dir = packaged_data_dir()
+        packaged_bin = packaged_backend_bin()
         server_entry: dict = {
-            "command": DMG_BACKEND_BIN,
+            "command": packaged_bin,
             "args": ["mcp", "stdio"],
             "env": {
                 "ZLCOMPTA_DATA_DIR": dmg_data_dir,
                 "ZLCOMPTA_MCP_TOKEN": secret,
             },
         }
-        binary_exists = Path(DMG_BACKEND_BIN).is_file()
+        binary_exists = Path(packaged_bin).is_file()
     else:
         server_entry = {
             "command": sys.executable,

@@ -1,0 +1,4 @@
+# Dépendances supplémentaires du build Windows (en plus de backend/requirements.txt)
+pyinstaller>=6.11
+pywebview>=6.1
+pillow>=10.4

@@ -33,7 +33,7 @@ La version installable native pour **macOS (Apple Silicon M1/M2/M3/M4 — macOS 
 
 - **Backend** : Python 3.14, FastAPI, SQLAlchemy 2.0, SQLite (WAL), ReportLab, PyPDF
 - **Frontend** : React 19, TypeScript, Vite 6, Tailwind CSS v4
-- **Application Desktop** : Enveloppe native macOS (Swift / WebKit + PyInstaller)
+- **Application Desktop** : Enveloppe native macOS (Swift / WebKit + PyInstaller) et Windows (Edge WebView2 via pywebview + PyInstaller, installeur Inno Setup)
 
 ## Développement local
 
@@ -58,6 +58,21 @@ cd backend && .venv/bin/python -m pytest -q
 ```
 
 Génère `dist/ZLCompta.app`, `dist/ZLCompta-<version>-macOS-arm64.dmg` et `dist/ZLCompta-<version>-macOS-arm64.dmg.sha256` prêts à joindre à une GitHub Release.
+
+## Build Windows (installeur `.exe`)
+
+Sur un PC Windows 10/11 x64 avec Python 3.12, Node.js 20+ et Inno Setup 6+ (`winget install JRSoftware.InnoSetup`) :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Version 0.0.2
+```
+
+Génère `dist\ZLCompta-<version>-Windows-x64-Setup.exe` et son `.sha256`. Sans PC Windows : le workflow GitHub Actions **Installeur Windows** construit l'installeur à chaque tag `v*` et le joint automatiquement à la release (ou à la demande via *Actions → Installeur Windows → Run workflow*).
+
+- Installation par utilisateur, sans droits administrateur, dans `%LOCALAPPDATA%\Programs\ZLCompta`.
+- Données dans `%LOCALAPPDATA%\ZLCompta` (conservées lors des mises à jour et de la désinstallation).
+- Mises à jour intégrées : menu **Aide → Rechercher des mises à jour…** (vérification SHA-256, installation silencieuse, redémarrage).
+- Serveur MCP : `"%LOCALAPPDATA%\Programs\ZLCompta\zlcompta-backend.exe" mcp stdio`.
 
 ## Licence
 

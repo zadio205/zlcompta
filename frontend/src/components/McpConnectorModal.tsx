@@ -53,7 +53,7 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
         api.getMcpDesktopClients().catch(() => null),
       ])
       setInfo(i)
-      if (i?.is_packaged_macos) {
+      if (i?.is_packaged_macos || i?.is_packaged_windows) {
         setInstallMode('dmg')
       }
       setTokens(t)
@@ -131,6 +131,7 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
     }
   }
 
+  const isWindows = info?.platform === 'windows'
   const mcpUrl = info?.mcp_url || 'http://localhost:8765/mcp'
   const tokenValue = created || 'zlc_pat_COLLEZ_VOTRE_CLE'
   const dmgCommand = info?.dmg_command || '/Applications/ZLCompta.app/Contents/Resources/backend/zlcompta-backend'
@@ -196,7 +197,9 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
         : `Clé existante « ${res.token_name} » réutilisée.`
       const binaryWarning =
         installMode === 'dmg' && res.binary_exists === false
-          ? "ZLCompta.app n'est pas encore détecté dans /Applications. Installez le .dmg dans /Applications ou cliquez sur « Source (dev) » puis « Mettre à jour »."
+          ? isWindows
+            ? "ZLCompta n'est pas encore installé sur ce PC. Lancez l'installeur Windows ou cliquez sur « Source (dev) » puis « Mettre à jour »."
+            : "ZLCompta.app n'est pas encore détecté dans /Applications. Installez le .dmg dans /Applications ou cliquez sur « Source (dev) » puis « Mettre à jour »."
           : undefined
       setInstallSuccess({
         message: `Configuration écrite dans ${res.config_path} (${keyInfo})`,
@@ -396,7 +399,7 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
                       : 'text-[#5c7361]'
                   }`}
                 >
-                  App macOS (.dmg)
+                  {isWindows ? 'App Windows (installée)' : 'App macOS (.dmg)'}
                 </button>
                 <button
                   type="button"
@@ -451,7 +454,7 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
                       <span>Installation en 1 clic ({activeMeta.label})</span>
                       {activeStatus?.installed ? (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-pistache-200/80 dark:bg-pistache-500/20 text-pistache-900 dark:text-pistache-200">
-                          Installé ✓ ({activeStatus.installed_mode === 'dmg' ? 'App .dmg' : activeStatus.installed_mode === 'local' ? 'Source dev' : 'Personnalisé'})
+                          Installé ✓ ({activeStatus.installed_mode === 'dmg' ? isWindows ? 'App installée' : 'App .dmg' : activeStatus.installed_mode === 'local' ? 'Source dev' : 'Personnalisé'})
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/80 dark:bg-forest-800 text-[#5c7361] dark:text-slate-300 border border-[#dce6d2] dark:border-forest-700">
@@ -499,7 +502,9 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
 
                 {installMode === 'dmg' && dmgBinaryExists === false && !installSuccess?.binaryWarning && (
                   <div className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-1.5">
-                    /Applications/ZLCompta.app n&apos;est pas détecté sur ce Mac : si vous testez hors .dmg, basculez sur « Source (dev) » ci-dessus.
+                    {isWindows
+                      ? "ZLCompta n'est pas détecté sur ce PC : si vous testez hors installeur, basculez sur « Source (dev) » ci-dessus."
+                      : "/Applications/ZLCompta.app n'est pas détecté sur ce Mac : si vous testez hors .dmg, basculez sur « Source (dev) » ci-dessus."}
                   </div>
                 )}
 

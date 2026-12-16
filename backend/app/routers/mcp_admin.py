@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session
 
 from ..database import DATA_DIR, get_db
 from ..mcp_server.desktop_install import (
-    DMG_BACKEND_BIN,
     get_desktop_clients_status,
     install_desktop_client,
+    packaged_backend_bin,
+    packaged_data_dir,
     uninstall_desktop_client,
 )
 from ..mcp_server.security import SCOPES, create_personal_token, delete_token_permanently, normalize_scopes, revoke_token
@@ -68,18 +69,16 @@ def mcp_info():
     url = public_url()
     is_frozen = bool(getattr(sys, "frozen", False))
     resolved_data_dir = str(DATA_DIR.resolve())
-    dmg_data_dir = (
-        resolved_data_dir
-        if is_frozen
-        else str((Path.home() / "Library" / "Application Support" / "ZLCompta").resolve())
-    )
+    dmg_data_dir = packaged_data_dir()
     return {
         "mcp_url": f"{url}/mcp",
         "issuer": url,
         "scopes": SCOPES,
         "data_dir": resolved_data_dir,
         "is_packaged_macos": bool(is_frozen and sys.platform == "darwin"),
-        "dmg_command": "/Applications/ZLCompta.app/Contents/Resources/backend/zlcompta-backend",
+        "is_packaged_windows": bool(is_frozen and sys.platform == "win32"),
+        "platform": "windows" if sys.platform == "win32" else ("macos" if sys.platform == "darwin" else "linux"),
+        "dmg_command": packaged_backend_bin(),
         "dmg_args": ["mcp", "stdio"],
         "dmg_data_dir": dmg_data_dir,
         "local_command": sys.executable,
@@ -124,7 +123,7 @@ def delete_token(
 def list_desktop_clients():
     return {
         "clients": get_desktop_clients_status(),
-        "dmg_binary_exists": Path(DMG_BACKEND_BIN).is_file(),
+        "dmg_binary_exists": Path(packaged_backend_bin()).is_file(),
     }
 
 
