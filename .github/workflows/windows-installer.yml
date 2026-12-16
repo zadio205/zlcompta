@@ -63,10 +63,13 @@ jobs:
 
       - name: Test installation + lancement de ZLCompta.exe
         shell: pwsh
+        timeout-minutes: 10
         run: |
           $setup = (Get-ChildItem dist -Filter "ZLCompta-*-Windows-x64-Setup.exe").FullName
           $dir = "$env:RUNNER_TEMP\ZLComptaInstall"
-          $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir","/LOG=$env:RUNNER_TEMP\setup.log" -Wait -PassThru
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir","/LOG=$env:RUNNER_TEMP\setup.log" -PassThru
+          # Pas de -Wait : il attendrait aussi ZLCompta.exe lancé en fin d'installation.
+          if (-not $p.WaitForExit(300000)) { throw "Installeur bloqué" }
           if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "Installeur : code $($p.ExitCode)" }
           foreach ($f in "ZLCompta.exe","zlcompta-backend.exe","VERSION","frontend\index.html") {
             if (-not (Test-Path "$dir\$f")) { throw "Fichier manquant après installation : $f" }
@@ -90,7 +93,8 @@ jobs:
           Start-Sleep 3
           if (Get-Process zlcompta-backend -ErrorAction SilentlyContinue) { throw "Moteur orphelin après fermeture du lanceur" }
           Write-Host "Arrêt du moteur avec le lanceur OK"
-          $unins = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          $unins = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -PassThru
+          if (-not $unins.WaitForExit(120000)) { throw "Désinstalleur bloqué" }
           if ($unins.ExitCode -ne 0) { throw "Désinstallation : code $($unins.ExitCode)" }
           Write-Host "Désinstallation OK"
 
