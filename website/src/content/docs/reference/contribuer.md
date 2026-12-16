@@ -1,0 +1,36 @@
+---
+title: "Développer et contribuer"
+description: "Lancer ZLCompta en développement, tester et construire l'application macOS."
+sidebar:
+  order: 4
+---
+
+## Stack technique
+
+- **Backend** : Python, FastAPI, SQLAlchemy 2.0, SQLite (WAL), ReportLab, PyPDF.
+- **Frontend** : React 19, TypeScript, Vite 6, Tailwind CSS v4.
+- **Application macOS** : enveloppe native Swift / WebKit, backend empaqueté avec PyInstaller.
+
+## Lancer en développement
+
+```bash
+./start.sh
+```
+
+- API FastAPI : `http://127.0.0.1:8000` (documentation interactive sur `/docs`)
+- Interface : `http://127.0.0.1:5173`
+- Serveur MCP (facultatif) : `ZLCOMPTA_MCP=1 ./start.sh`
+
+## Tests
+
+```bash
+cd backend && .venv/bin/python -m pytest -q
+```
+
+## Construire l'application macOS
+
+```bash
+./packaging/macos/build_macos_app.sh --version 0.0.2
+```
+
+Le script produit `dist/ZLCompta.app`, le `.dmg` et son fichier `.sha256`, à joindre à une GitHub Release.

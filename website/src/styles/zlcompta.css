@@ -1,0 +1,13 @@
+/* Couleurs de l'application ZLCompta (palette « pistache » de frontend/src/index.css). */
+:root {
+  --sl-color-accent-low: #ecfccb;
+  --sl-color-accent: #65a30d;
+  --sl-color-accent-high: #365314;
+}
+:root[data-theme='dark'] {
+  --sl-color-accent-low: #1f2d0a;
+  --sl-color-accent: #a3e635;
+  --sl-color-accent-high: #ecfccb;
+}
+.sl-markdown-content img.zl-shot,
+.sl-markdown-content p > img { border: 1px solid var(--sl-color-gray-5); border-radius: 10px; }

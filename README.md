@@ -20,6 +20,12 @@ La version installable native pour **macOS (Apple Silicon M1/M2/M3/M4 — macOS 
 
 ---
 
+## Documentation
+
+Le guide de chaque écran de ZLCompta est un site de documentation, republié automatiquement à chaque nouvelle version. Ses sources sont dans [`website/`](website/) (`cd website && npm install && npm run dev`).
+
+---
+
 ## Fonctionnalités principales
 
 - **Portefeuille Cabinet & Création rapide** : supervision multi-dossiers, création avec **remplissage automatique par SIREN** (API officielle INSEE / RNE).

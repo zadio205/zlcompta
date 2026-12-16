@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.astro/
+# Généré par scripts/generate.mjs à chaque build
+src/generated/
+src/content/docs/concepts/glossaire.md
+src/content/docs/ia/outils-mcp.md
+src/content/docs/reference/nouveautes.md
+src/content/docs/reference/api.md
+src/content/docs/ia/connecteur-mcp.md
