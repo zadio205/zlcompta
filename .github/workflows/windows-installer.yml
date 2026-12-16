@@ -61,6 +61,39 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/build_windows.ps1 -Version "${{ steps.ver.outputs.version }}"
 
+      - name: Test installation + lancement de ZLCompta.exe
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist -Filter "ZLCompta-*-Windows-x64-Setup.exe").FullName
+          $dir = "$env:RUNNER_TEMP\ZLComptaInstall"
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir","/LOG=$env:RUNNER_TEMP\setup.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "Installeur : code $($p.ExitCode)" }
+          foreach ($f in "ZLCompta.exe","zlcompta-backend.exe","VERSION","frontend\index.html") {
+            if (-not (Test-Path "$dir\$f")) { throw "Fichier manquant après installation : $f" }
+          }
+          # L'installeur peut lancer ZLCompta (postinstall) : on repart d'un état propre.
+          Get-Process ZLCompta, zlcompta-backend -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+          $env:ZLCOMPTA_DISABLE_UPDATES = "1"
+          $launcher = Start-Process "$dir\ZLCompta.exe" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 120 -and -not $ok; $i++) {
+            Start-Sleep -Milliseconds 500
+            try { $ok = (Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:18420/api/health" -TimeoutSec 2).StatusCode -eq 200 } catch { }
+          }
+          Get-Content "$env:LOCALAPPDATA\ZLCompta\logs\launcher.log" -ErrorAction SilentlyContinue
+          if (-not $ok) { throw "ZLCompta.exe n'a pas démarré le moteur" }
+          if ($launcher.HasExited) { throw "Le lanceur s'est arrêté (code $($launcher.ExitCode))" }
+          Write-Host "Lanceur + moteur OK"
+          # Le moteur doit s'arrêter avec le lanceur (Job Object), même en cas d'arrêt brutal.
+          Stop-Process -Id $launcher.Id -Force
+          Start-Sleep 3
+          if (Get-Process zlcompta-backend -ErrorAction SilentlyContinue) { throw "Moteur orphelin après fermeture du lanceur" }
+          Write-Host "Arrêt du moteur avec le lanceur OK"
+          $unins = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($unins.ExitCode -ne 0) { throw "Désinstallation : code $($unins.ExitCode)" }
+          Write-Host "Désinstallation OK"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ZLCompta-${{ steps.ver.outputs.version }}-Windows-x64
