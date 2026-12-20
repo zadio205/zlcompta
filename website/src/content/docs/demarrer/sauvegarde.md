@@ -2,7 +2,7 @@
 title: "Sauvegarde et restauration"
 description: "Sauvegarder, restaurer ou réinitialiser la base ZLCompta."
 sidebar:
-  order: 6
+  order: 7
 ---
 
 Le bouton **Sauvegarde** de la barre du haut ouvre la fenêtre *Sauvegarde, Restauration & Base de données*.
@@ -11,7 +11,7 @@ Le bouton **Sauvegarde** de la barre du haut ouvre la fenêtre *Sauvegarde, Rest
 
 - **Télécharger sauvegarde complète (.zip)** : la base comptable SQLite, toutes les pièces justificatives de la GED et vos millésimes fiscaux personnalisés. C'est la sauvegarde à conserver.
 - **Export base SQLite (.db)** : la base seule, sans les pièces.
-- **Créer un instantané local** : une copie gardée sur le Mac, listée dans la fenêtre et téléchargeable plus tard.
+- **Créer un instantané local** : une copie gardée en local sur votre poste, listée dans la fenêtre et téléchargeable plus tard.
 
 ## Restaurer
 

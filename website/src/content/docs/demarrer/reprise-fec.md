@@ -4,7 +4,7 @@ description: "Créer un dossier complet à partir du FEC d'un autre logiciel, av
 since: v3.0.0-beta
 updatedIn: v0.0.1
 sidebar:
-  order: 5
+  order: 6
 ---
 
 La reprise par FEC crée en une fois le dossier, l'exercice, le plan comptable, les journaux et les tiers à partir d'un Fichier des Écritures Comptables. Elle est accessible depuis **Nouveau dossier → Reprise complète par FEC** ou le bouton **Reprise dossier (FEC)** du Portefeuille.

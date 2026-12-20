@@ -3,11 +3,12 @@
 **ZLCompta (Beta)** — Suite Comptable, Fiscale & Cabinet Nouvelle Génération (PCG ANC n° 2022-06)
 ---
 
-## Télécharger l'application macOS (Disponible)
+## Télécharger l'application (macOS & Windows)
 
-La version installable native pour **macOS (Apple Silicon M1/M2/M3/M4 — macOS 13.0+)** est disponible en téléchargement direct :
+Des versions installables natives sont disponibles en téléchargement direct :
 
 - **[Télécharger ZLCompta pour macOS (.dmg — Apple Silicon)](https://github.com/zadio205/zlcompta/releases/latest/download/ZLCompta-0.0.2-macOS-arm64.dmg)**
+- **[Télécharger ZLCompta pour Windows (.exe — x64)](https://github.com/zadio205/zlcompta/releases/latest/download/ZLCompta-0.0.2-Windows-x64-Setup.exe)**
 - [Voir toutes les versions et notes de publication (GitHub Releases)](https://github.com/zadio205/zlcompta/releases/latest)
 
 ### Installation et mise à jour sur macOS
@@ -16,13 +17,18 @@ La version installable native pour **macOS (Apple Silicon M1/M2/M3/M4 — macOS 
 3. Au premier lancement (application signée localement hors App Store) : faites un **clic droit → Ouvrir** sur `ZLCompta.app` dans `Applications` (ou autorisez-la dans *Réglages Système → Confidentialité et sécurité*).
 4. **Mises à jour intégrées en 1 clic** : une fois installée dans `Applications`, ZLCompta vérifie automatiquement les nouvelles versions sur GitHub Releases au démarrage (ou manuellement via le menu **ZLCompta → Rechercher des mises à jour…** / `⌘U`), télécharge et vérifie l'empreinte SHA-256, remplace l'application sans toucher à vos données et redémarre automatiquement.
 
-> Aucune installation de Python ou Node.js n'est requise : le backend FastAPI, l'interface React et les référentiels fiscaux sont intégrés dans l'application. Vos données comptables restent **100 % locales** dans `~/Library/Application Support/ZLCompta/`.
+### Installation et mise à jour sur Windows
+1. Téléchargez et lancez **`ZLCompta-0.0.2-Windows-x64-Setup.exe`** (installation par utilisateur dans `%LOCALAPPDATA%\Programs\ZLCompta`, sans droits administrateur ; Edge WebView2 est installé si absent).
+2. Au premier lancement, Windows SmartScreen peut afficher un avertissement (installeur non signé) : cliquez sur **Informations complémentaires → Exécuter quand même**.
+3. **Mises à jour intégrées** : menu **Aide → Rechercher des mises à jour…** (vérification SHA-256, installation silencieuse et redémarrage automatique, données conservées dans `%LOCALAPPDATA%\ZLCompta`).
+
+> Aucune installation de Python ou Node.js n'est requise : le backend FastAPI, l'interface React et les référentiels fiscaux sont intégrés dans l'application. Vos données comptables restent **100 % locales** (`~/Library/Application Support/ZLCompta/` sur macOS, `%LOCALAPPDATA%\ZLCompta` sur Windows).
 
 ---
 
 ## Documentation
 
-Le guide de chaque écran de ZLCompta est un site de documentation, republié automatiquement à chaque nouvelle version. Ses sources sont dans [`website/`](website/) (`cd website && npm install && npm run dev`).
+Le guide de chaque écran de ZLCompta est disponible en ligne sur **[zadio205.github.io/zlcompta](https://zadio205.github.io/zlcompta/)** et republié automatiquement à chaque nouvelle version. Ses sources sont dans [`website/`](website/) (`cd website && npm install && npm run dev`).
 
 ---
 

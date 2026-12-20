@@ -8,10 +8,6 @@ on:
         required: false
   push:
     tags: ["v*"]
-    branches: ["claude/**"]
-    paths:
-      - "packaging/windows/**"
-      - ".github/workflows/windows-installer.yml"
 
 permissions:
   contents: write

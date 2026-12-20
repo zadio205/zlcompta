@@ -145,6 +145,22 @@ droits. Disponibilité selon l'offre (Team/Enterprise : ajout par un administrat
 `ZLCOMPTA_DATA_DIR` doit être le dossier de données de l'application (affiché dans *Sauvegarde → Dossier données*).
 Le même binaire accepte `mcp http` (serveur HTTP sur le port 8765) et `mcp token create|list|revoke`.
 
+**Application Windows installée depuis le .exe** : le binaire embarqué fonctionne de la même façon (`%APPDATA%\Claude\claude_desktop_config.json`) :
+```json
+{
+  "mcpServers": {
+    "zlcompta": {
+      "command": "C:\\Users\\VOUS\\AppData\\Local\\Programs\\ZLCompta\\zlcompta-backend.exe",
+      "args": ["mcp", "stdio"],
+      "env": {
+        "ZLCOMPTA_DATA_DIR": "C:\\Users\\VOUS\\AppData\\Local\\ZLCompta",
+        "ZLCOMPTA_MCP_TOKEN": "zlc_pat_…"
+      }
+    }
+  }
+}
+```
+
 **Claude Code** :
 ```bash
 claude mcp add --transport http zlcompta https://mcp.moncabinet.fr/mcp --header "Authorization: Bearer zlc_pat_…"

@@ -45,7 +45,7 @@ sidebar:
 
 Le workflow `.github/workflows/docs.yml` construit et publie le site sur GitHub Pages :
 
-- à chaque **publication d'une Release** (le même geste que pour le `.dmg`) ;
+- à chaque **publication d'une Release** (le même geste que pour le `.dmg` et l'installeur Windows) ;
 - à chaque fusion sur `main` qui touche `website/`, `docs/` ou `GLOSSARY.md` ;
 - à la demande, depuis l'onglet Actions (**Run workflow**).
 

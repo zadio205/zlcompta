@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-ZLCompta est une suite comptable, fiscale et cabinet pour la France, conforme au PCG 2025 (règlement ANC n° 2022-06). Elle s'installe sur le Mac et garde toutes les données **en local** : aucune donnée comptable ne part sur un serveur tiers.
+ZLCompta est une suite comptable, fiscale et cabinet pour la France, conforme au PCG 2025 (règlement ANC n° 2022-06). Elle s'installe sur **macOS** et **Windows** et garde toutes les données **en local** : aucune donnée comptable ne part sur un serveur tiers.
 
 Elle couvre tout le cycle d'un cabinet ou d'un service comptable :
 
