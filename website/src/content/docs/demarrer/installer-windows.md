@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-ZLCompta est distribué sous forme d'installeur Windows pour **Windows 10 et Windows 11 (x64)**.
+ZLCompta (version bêta) est distribué sous forme d'installeur Windows pour **Windows 10 et Windows 11 (x64)**.
 
 ## Installer
 

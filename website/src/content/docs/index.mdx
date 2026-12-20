@@ -14,13 +14,17 @@ hero:
     - text: Nouveautés
       link: reference/nouveautes/
       variant: minimal
-    - text: Télécharger (macOS & Windows)
+    - text: Télécharger la bêta (macOS & Windows)
       link: https://github.com/zadio205/zlcompta/releases/latest
       variant: minimal
       icon: external
 ---
 
-import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<Aside type="caution" title="Version Bêta">
+  ZLCompta est actuellement en **version bêta**. Effectuez régulièrement une [sauvegarde complète (`.zip`)](demarrer/sauvegarde/) de vos dossiers et vérifiez vos écritures et déclarations avant tout dépôt officiel.
+</Aside>
 
 <CardGrid>
   <Card title="Cabinet & relation client" icon="seti:folder">

@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-ZLCompta est distribué sous forme d'application macOS pour les Mac **Apple Silicon (M1, M2, M3, M4)** sous **macOS 13.0 ou plus récent**.
+ZLCompta (version bêta) est distribué sous forme d'application macOS pour les Mac **Apple Silicon (M1, M2, M3, M4)** sous **macOS 13.0 ou plus récent**.
 
 ## Installer
 
