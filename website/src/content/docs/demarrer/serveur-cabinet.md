@@ -48,30 +48,42 @@ Le programme doit rester ouvert. Pensez à autoriser le port `8443` dans le pare
 
 1. Ouvrez `https://nom-du-serveur:8443`. Le navigateur affiche un avertissement, car le certificat est créé par ZLCompta et non par une autorité reconnue. La connexion est bien chiffrée. Pour supprimer l'avertissement, installez le fichier `tls/serveur.crt` du dossier de données sur les postes, ou fournissez le certificat du cabinet avec `--tls-cert` et `--tls-key`.
 2. Saisissez le code de premier démarrage et créez le compte de l'expert-comptable.
-3. Dans le menu du profil, en bas à gauche, ouvrez **Comptes du cabinet** pour ajouter les collaborateurs. Chacun reçoit un mot de passe temporaire, à remplacer à la première connexion.
+3. Dans le menu du profil, en bas à gauche, ouvrez **Comptes du cabinet** pour ajouter les collaborateurs et choisir leurs dossiers. Chacun reçoit un mot de passe temporaire, à remplacer à la première connexion.
 
 ## Reprendre les données d'un poste
 
 1. Sur le poste, **Sauvegarde** puis téléchargez l'archive `.zip`.
 2. Sur le serveur, connecté en expert-comptable, **Sauvegarde** puis restaurez cette archive.
 3. Reconnectez-vous. Les comptes créés sur le serveur sont conservés.
+4. Dans **Comptes du cabinet**, attribuez de nouveau les dossiers aux collaborateurs qui n'ont pas accès à tous.
 
-Les identifiants des partenaires EDI et les clés API des assistants IA sont à saisir de nouveau.
+Les identifiants des partenaires EDI et les clés API des assistants IA suivent avec une archive faite par une version récente. Sinon, saisissez-les de nouveau.
 
 ## Qui peut faire quoi
 
 | Action | Expert-comptable | Collaborateur |
 |---|---|---|
+| Dossiers visibles | Tous | Ceux qui lui sont attribués |
 | Saisie, banque, GED, révision, états, liasses, télétransmission | Oui | Oui |
 | Statut « Validé EC » en révision, clôture d'exercice | Oui | Non |
 | Comptes du cabinet, sauvegarde et restauration | Oui | Non |
 | Configuration EDI, fournisseur IA, clés du connecteur IA | Oui | Non |
 
-Tous les comptes voient **tous les dossiers**. Les profils « Dirigeant » n'ont pas encore d'accès web. La piste d'audit est signée du nom de la personne connectée.
+### Attribuer les dossiers
+
+Dans **Comptes du cabinet**, cliquez sur le nombre de dossiers en face d'un collaborateur, cochez les siens, puis **Enregistrer les dossiers**. Le changement est immédiat, sans reconnexion. **Tous les dossiers** donne aussi accès à ceux créés plus tard.
+
+Un nouveau compte ne voit aucun dossier tant que rien n'est coché. Un collaborateur qui crée un dossier y a accès. Les clés du connecteur IA ont leur propre liste de dossiers.
+
+Les profils « Dirigeant » n'ont pas encore d'accès web. La piste d'audit est signée du nom de la personne connectée.
 
 ## Sauvegardes
 
-Une archive complète est créée chaque jour dans le dossier `backups` des données. Les 30 dernières archives sont conservées, sauvegardes manuelles comprises. Elles sont sur la même machine : **copiez-les aussi ailleurs**.
+Une archive complète est créée chaque jour dans le dossier `backups` des données. Les 14 dernières archives automatiques sont conservées. Vos sauvegardes manuelles ne sont jamais effacées. Elles sont sur la même machine : **copiez-les aussi ailleurs**.
+
+## Depuis un téléphone
+
+L'adresse du serveur s'ouvre aussi dans Safari ou Chrome sur un téléphone relié au réseau du cabinet ou à son VPN. Le bouton en haut à gauche ouvre le menu. Les tableaux larges se font glisser avec le doigt.
 
 ## Mot de passe oublié
 

@@ -63,9 +63,9 @@ class Server:
     def admin(self) -> httpx.Client:
         return self.login(**ADMIN)
 
-    def collaborator(self, username, full_name="Lucas Bernard") -> httpx.Client:
+    def collaborator(self, username, full_name="Lucas Bernard", all_dossiers=True) -> httpx.Client:
         with closing(self.admin()) as a:
-            r = a.post("/api/auth/users", json={"username": username, "full_name": full_name})
+            r = a.post("/api/auth/users", json={"username": username, "full_name": full_name, "all_dossiers": all_dossiers})
             assert r.status_code == 200, r.text
         temporary = r.json()["temporary_password"]
         c = self.login(username, temporary)
@@ -161,6 +161,20 @@ def test_collaborator_rights_and_identity(server, dossier):
     c.post(f"/api/companies/{company_id}/entries", json=entry, headers=fake).raise_for_status()
     block = c.get(f"/api/companies/{company_id}/paf-chain").json()["blocks"][0]
     assert (block["actor_name"], block["actor_role"]) == ("Lucas Bernard", "COLLABORATEUR")
+
+
+def test_collaborator_sees_only_assigned_files(server, dossier):
+    company_id, fy_id = dossier
+    url = f"/api/companies/{company_id}/entries?fiscal_year_id={fy_id}"
+    c = server.collaborator("nina.col", "Nina", all_dossiers=False)
+    assert c.get("/api/companies").json() == [] and c.get(url).status_code == 403
+    with closing(server.admin()) as a:
+        nina = next(u for u in a.get("/api/auth/users").json() if u["username"] == "nina.col")
+        assert a.patch(f"/api/auth/users/{nina['id']}", json={"company_ids": [999999]}).status_code == 404
+        r = a.patch(f"/api/auth/users/{nina['id']}", json={"company_ids": [company_id]})
+        assert (r.json()["all_dossiers"], r.json()["company_ids"]) == (False, [company_id])
+    assert [x["id"] for x in c.get("/api/companies").json()] == [company_id]  # sans se reconnecter
+    assert c.get(url).status_code == 200
 
 
 def test_edi_login_is_hidden_from_collaborators(server):

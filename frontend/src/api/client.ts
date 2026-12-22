@@ -44,9 +44,9 @@ export const api = {
   changePassword: (current_password: string, new_password: string) =>
     request<any>('/auth/password', { method: 'POST', body: JSON.stringify({ current_password, new_password }) }),
   listAccountsServer: () => request<ServerAccount[]>('/auth/users'),
-  createAccountServer: (data: { username: string; full_name: string; email: string; role: string }) =>
+  createAccountServer: (data: { username: string; full_name: string; email: string; role: string; all_dossiers: boolean; company_ids: number[] }) =>
     request<any>('/auth/users', { method: 'POST', body: JSON.stringify(data) }),
-  updateAccountServer: (userId: number, data: { role?: string; is_active?: boolean }) =>
+  updateAccountServer: (userId: number, data: { role?: string; is_active?: boolean; all_dossiers?: boolean; company_ids?: number[] }) =>
     request<any>(`/auth/users/${userId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   resetAccountPasswordServer: (userId: number) =>
     request<any>(`/auth/users/${userId}/reset-password`, { method: 'POST' }),

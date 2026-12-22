@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react'
+import React, { Fragment, useEffect, useState } from 'react'
 import { Copy, KeyRound, UserPlus, X } from 'lucide-react'
 import { api } from '../api/client'
-import { ServerAccount } from '../types'
+import { Company, ServerAccount } from '../types'
 
 const ROLES = [
   { id: 'COLLABORATEUR', label: 'Collaborateur' },
@@ -9,13 +9,55 @@ const ROLES = [
 ]
 const inputClass =
   'w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs focus:outline-none focus:ring-2 focus:ring-pistache-500'
-const EMPTY = { username: '', full_name: '', email: '', role: 'COLLABORATEUR' }
+const EMPTY = { username: '', full_name: '', email: '', role: 'COLLABORATEUR', all_dossiers: false, company_ids: [] as number[] }
+
+interface Access {
+  all_dossiers: boolean
+  company_ids: number[]
+}
+
+/** Choix des dossiers visibles par un collaborateur. */
+const DossierPicker: React.FC<{ companies: Company[]; value: Access; onChange: (v: Access) => void }> = ({ companies, value, onChange }) => {
+  const [search, setSearch] = useState('')
+  const wanted = search.trim().toLowerCase()
+  const shown = wanted ? companies.filter((c) => c.name.toLowerCase().includes(wanted) || c.siren.includes(wanted)) : companies
+  const toggle = (id: number) =>
+    onChange({
+      ...value,
+      company_ids: value.company_ids.includes(id) ? value.company_ids.filter((x) => x !== id) : [...value.company_ids, id],
+    })
+  return (
+    <div className="space-y-2">
+      <label className="flex items-center gap-2 font-semibold cursor-pointer">
+        <input type="checkbox" checked={value.all_dossiers} onChange={(e) => onChange({ ...value, all_dossiers: e.target.checked })} />
+        Tous les dossiers, y compris ceux créés plus tard
+      </label>
+      {!value.all_dossiers && (
+        <>
+          {companies.length > 8 && (
+            <input aria-label="Chercher un dossier" placeholder="Chercher un dossier" value={search} onChange={(e) => setSearch(e.target.value)} className={inputClass} />
+          )}
+          <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1.5">
+            {shown.map((c) => (
+              <label key={c.id} className="flex items-center gap-2 cursor-pointer min-w-0">
+                <input type="checkbox" checked={value.company_ids.includes(c.id)} onChange={() => toggle(c.id)} />
+                <span className="truncate">{c.name}</span>
+              </label>
+            ))}
+            {companies.length === 0 && <span className="text-[#5c7361] dark:text-slate-400">Aucun dossier dans la base.</span>}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
 
 /** Comptes de connexion du serveur du cabinet (expert-comptable uniquement). */
-export const AccountsModal: React.FC<{ currentUserId: number; onClose: () => void }> = ({ currentUserId, onClose }) => {
+export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: number; onClose: () => void }> = ({ companies, currentUserId, onClose }) => {
   const [accounts, setAccounts] = useState<ServerAccount[]>([])
   const [form, setForm] = useState(EMPTY)
   const [issued, setIssued] = useState<{ username: string; password: string } | null>(null)
+  const [editing, setEditing] = useState<({ userId: number } & Access) | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -50,7 +92,7 @@ export const AccountsModal: React.FC<{ currentUserId: number; onClose: () => voi
         role="dialog"
         aria-label="Comptes du cabinet"
         onClick={(e) => e.stopPropagation()}
-        className="bg-white dark:bg-forest-900 border border-[#e3ecd9] dark:border-forest-700 rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4 text-xs"
+        className="bg-white dark:bg-forest-900 border border-[#e3ecd9] dark:border-forest-700 rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-4 md:p-6 shadow-2xl space-y-4 text-xs"
       >
         <div className="flex items-start justify-between">
           <div>
@@ -88,18 +130,21 @@ export const AccountsModal: React.FC<{ currentUserId: number; onClose: () => voi
           </div>
         )}
 
-        <table className="w-full text-left">
+        <div className="overflow-x-auto">
+        <table className="w-full min-w-[600px] text-left">
           <thead className="text-[10px] uppercase tracking-wider text-[#7a8f7e]">
             <tr>
               <th className="py-1.5">Personne</th>
               <th>Rôle</th>
+              <th>Dossiers</th>
               <th>Dernière connexion</th>
               <th className="text-right">Actions</th>
             </tr>
           </thead>
           <tbody>
             {accounts.map((a) => (
-              <tr key={a.id} className={`border-t border-[#eef3e8] dark:border-forest-800 ${a.is_active ? '' : 'opacity-60'}`}>
+              <Fragment key={a.id}>
+              <tr className={`border-t border-[#eef3e8] dark:border-forest-800 ${a.is_active ? '' : 'opacity-60'}`}>
                 <td className="py-2">
                   <div className="font-semibold text-[#14291a] dark:text-white">{a.full_name}</div>
                   <div className="text-[#5c7361] dark:text-slate-400">
@@ -124,6 +169,25 @@ export const AccountsModal: React.FC<{ currentUserId: number; onClose: () => voi
                         </option>
                       ))}
                     </select>
+                  )}
+                </td>
+                <td>
+                  {a.role !== 'COLLABORATEUR' ? (
+                    a.role === 'DIRIGEANT' ? '' : 'Tous'
+                  ) : !a.has_password ? (
+                    'À définir'
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Dossiers de ${a.full_name}`}
+                      onClick={() =>
+                        setEditing(editing?.userId === a.id ? null : { userId: a.id, all_dossiers: a.all_dossiers, company_ids: a.company_ids })
+                      }
+                      className="font-semibold text-pistache-700 dark:text-pistache-400 hover:underline cursor-pointer"
+                    >
+                      {a.all_dossiers ? 'Tous' : a.company_ids.length === 0 ? 'Aucun' : `${a.company_ids.length} dossier${a.company_ids.length > 1 ? 's' : ''}`}
+                    </button>
                   )}
                 </td>
                 <td>
@@ -156,9 +220,31 @@ export const AccountsModal: React.FC<{ currentUserId: number; onClose: () => voi
                   )}
                 </td>
               </tr>
+              {editing?.userId === a.id && (
+                <tr>
+                  <td colSpan={5} className="pb-3">
+                    <div className="p-3 rounded-xl bg-[#f6f9f2] dark:bg-forest-800/60 border border-[#e3ecd9] dark:border-forest-700 space-y-3">
+                      <DossierPicker companies={companies} value={editing} onChange={(v) => setEditing({ ...v, userId: a.id })} />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          const { all_dossiers, company_ids } = editing
+                          if (await run(() => api.updateAccountServer(a.id, { all_dossiers, company_ids }))) setEditing(null)
+                        }}
+                        className="px-3 py-1.5 rounded-xl font-semibold bg-pistache-600 hover:bg-pistache-700 text-white cursor-pointer disabled:opacity-50"
+                      >
+                        Enregistrer les dossiers
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              )}
+              </Fragment>
             ))}
           </tbody>
         </table>
+        </div>
 
         <form onSubmit={add} className="p-3.5 rounded-2xl bg-[#f6f9f2] dark:bg-forest-800/60 border border-[#e3ecd9] dark:border-forest-700 space-y-3">
           <div className="font-bold text-[#14291a] dark:text-white">Ajouter une personne</div>
@@ -174,6 +260,12 @@ export const AccountsModal: React.FC<{ currentUserId: number; onClose: () => voi
               ))}
             </select>
           </div>
+          {form.role === 'COLLABORATEUR' && (
+            <div className="space-y-1.5">
+              <div className="font-semibold text-[#445949] dark:text-slate-300">Dossiers visibles</div>
+              <DossierPicker companies={companies} value={form} onChange={({ all_dossiers, company_ids }) => setForm({ ...form, all_dossiers, company_ids })} />
+            </div>
+          )}
           <button type="submit" disabled={busy} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl font-semibold bg-pistache-600 hover:bg-pistache-700 text-white cursor-pointer disabled:opacity-50">
             <UserPlus className="w-3.5 h-3.5" /> Créer le compte
           </button>

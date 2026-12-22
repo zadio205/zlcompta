@@ -6,16 +6,20 @@ import re
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import urlsplit
 
+from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
 from .context import current_user_var
+from .dossiers import refuse_foreign_dossier
 from .service import COOKIE_NAME, resolve_session
 
 PUBLIC_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/logout"}
 PASSWORD_CHANGE_PATHS = {"/api/auth/password"}
 DOC_PATHS = ("/docs", "/redoc", "/openapi.json")
+# Message clair pour l'utilisateur ; la protection elle-même est dans auth/dossiers.py
+DOSSIER_PATH = re.compile(r"^/api/companies/([0-9]{1,12})(/|$)")
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 # Remplacent le fichier de base : aucune autre requête ne doit être en cours.
@@ -115,6 +119,13 @@ class ServerAuthMiddleware:
             if method == "POST" and path.rstrip("/") in EXCLUSIVE_PATHS:
                 await self._run_alone(scope, receive, send_private)
             else:
+                dossier = DOSSIER_PATH.match(path)
+                if dossier:
+                    try:
+                        refuse_foreign_dossier(int(dossier[1]))
+                    except HTTPException as exc:
+                        await _json(exc.status_code, exc.detail, "forbidden")(scope, receive, send)
+                        return
                 await self.app(scope, receive, send_private)
         finally:
             current_user_var.reset(ctx)

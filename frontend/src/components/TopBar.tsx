@@ -7,6 +7,7 @@ import {
   Calendar,
   CheckCircle2,
   Database,
+  Menu,
   Moon,
   Plug,
   Plus,
@@ -20,6 +21,8 @@ interface TopBarProps {
   selectedCompany: Company | null
   selectedFy: FiscalYear | null
   anomalies: AnomaliesReport | null
+  /** Ouvre le menu sur petit écran, où la barre latérale est masquée. */
+  onOpenMenu: () => void
   onOpenAnomalies: () => void
   onSelectCompany: (company: Company) => void
   onSelectFy: (fy: FiscalYear) => void
@@ -36,6 +39,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   selectedCompany,
   selectedFy,
   anomalies,
+  onOpenMenu,
   onOpenAnomalies,
   onSelectCompany,
   onSelectFy,
@@ -47,8 +51,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleDarkMode,
 }) => {
   return (
-    <header className="h-12 px-5 border-b border-[#e6ece0] dark:border-forest-800 bg-white/90 dark:bg-forest-900/90 backdrop-blur-md sticky top-0 z-30 flex items-center justify-between gap-2 overflow-x-auto">
+    <header className="h-12 px-3 md:px-5 border-b border-[#e6ece0] dark:border-forest-800 bg-white/90 dark:bg-forest-900/90 backdrop-blur-md sticky top-0 z-30 flex items-center justify-between gap-2 overflow-x-auto">
       <div className="flex items-center gap-2 min-w-0 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenMenu}
+          aria-label="Ouvrir le menu"
+          className="md:hidden p-2 -ml-1 rounded-lg text-[#14291a] dark:text-pistache-300 hover:bg-pistache-100 dark:hover:bg-forest-700 cursor-pointer"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+
         {/* Company selector */}
         {companies.length > 0 ? (
           <div className="flex items-center gap-1.5 bg-[#f5f8f1] dark:bg-forest-800 border border-[#dfe8d5] dark:border-forest-700 rounded-lg px-2.5 py-1">

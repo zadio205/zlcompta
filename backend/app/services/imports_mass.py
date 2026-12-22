@@ -24,6 +24,7 @@ from typing import Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from ..auth.dossiers import refuse_hidden_siren
 from ..database import DATA_DIR
 from ..millesimes import get_millesime
 from ..models import (
@@ -1024,6 +1025,7 @@ def reprise_dossier_from_fec(
             detail="SIREN introuvable dans le nom du fichier FEC : veuillez saisir un SIREN à 9 chiffres pour créer le dossier.",
         )
 
+    refuse_hidden_siren(db, clean_siren)
     existing = db.query(Company).filter(Company.siren == clean_siren).first()
     company_created = False
 

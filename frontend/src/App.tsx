@@ -48,6 +48,7 @@ export function App({ session }: { session: ServerSession | null }) {
   const [activePage, setActivePage] = useState<PageId>('dashboard')
   const [showNewCompany, setShowNewCompany] = useState(false)
   const [newCompanyMode, setNewCompanyMode] = useState<'MANUAL' | 'FEC'>('MANUAL')
+  const [menuOpen, setMenuOpen] = useState(false)
   const [showBackups, setShowBackups] = useState(false)
   const [showMcp, setShowMcp] = useState(false)
   const [showProfileSettings, setShowProfileSettings] = useState(false)
@@ -154,7 +155,12 @@ export function App({ session }: { session: ServerSession | null }) {
     <div className="min-h-screen flex bg-[#fafbf8] dark:bg-forest-950 text-[#14291a] dark:text-[#edf5ea] transition-colors">
       <Sidebar
         activePage={activePage}
-        onNavigate={setActivePage}
+        onNavigate={(p) => {
+          setActivePage(p)
+          setMenuOpen(false)
+        }}
+        mobileOpen={menuOpen}
+        onCloseMobile={() => setMenuOpen(false)}
         users={session ? [] : users}
         onLogout={session?.logout}
         onOpenAccounts={session && canAdminister ? () => setShowAccounts(true) : undefined}
@@ -169,6 +175,7 @@ export function App({ session }: { session: ServerSession | null }) {
           selectedCompany={selectedCompany}
           selectedFy={selectedFy}
           anomalies={anomalies}
+          onOpenMenu={() => setMenuOpen(true)}
           onOpenAnomalies={() => {
             setShowAnomalies(true)
             loadAnomalies()
@@ -189,12 +196,13 @@ export function App({ session }: { session: ServerSession | null }) {
         <main
           className={
             activePage === 'revision'
-              ? 'flex-1 px-5 py-4 w-full'
-              : 'flex-1 p-6 max-w-[1440px] w-full mx-auto'
+              ? 'flex-1 px-3 md:px-5 py-4 w-full min-w-0'
+              : 'flex-1 p-3 md:p-6 min-w-0 max-w-[1440px] w-full mx-auto'
           }
         >
           <DataCheckupBanner
             user={selectedUser}
+            canClean={canAdminister}
             companies={companies}
             onNameUser={() => setShowProfileSettings(true)}
             onCleaned={() => loadCompanies(selectedCompany?.id)}
@@ -295,8 +303,9 @@ export function App({ session }: { session: ServerSession | null }) {
                       Bienvenue dans ZLCompta
                     </h1>
                     <p className="text-sm text-[#5c7361] dark:text-slate-300">
-                      Votre base locale est vierge et prête pour la production. Créez votre premier dossier client,
-                      restaurez une sauvegarde existante ou chargez des dossiers de démonstration pour explorer la suite.
+                      {canAdminister
+                        ? 'Votre base locale est vierge et prête pour la production. Créez votre premier dossier client, restaurez une sauvegarde existante ou chargez des dossiers de démonstration pour explorer la suite.'
+                        : "Aucun dossier ne vous est attribué pour l'instant. Demandez à l'expert-comptable de vous donner accès à vos dossiers, ou créez-en un nouveau."}
                     </p>
                   </div>
                 </div>
@@ -311,7 +320,7 @@ export function App({ session }: { session: ServerSession | null }) {
                       <Plus className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="font-bold text-sm">Créer mon premier dossier</div>
+                      <div className="font-bold text-sm">{canAdminister ? 'Créer mon premier dossier' : 'Créer un dossier'}</div>
                       <div className="text-xs opacity-80 mt-1">
                         SAS, SARL, EURL, BNC ou SCI avec plan comptable PCG 2025 et exercice initial.
                       </div>
@@ -414,7 +423,7 @@ export function App({ session }: { session: ServerSession | null }) {
         />
       )}
       {showAccounts && session && (
-        <AccountsModal currentUserId={session.user.id} onClose={() => setShowAccounts(false)} />
+        <AccountsModal companies={companies} currentUserId={session.user.id} onClose={() => setShowAccounts(false)} />
       )}
       <ProfileSettingsModal
         serverSession={session}

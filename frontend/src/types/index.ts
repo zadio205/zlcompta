@@ -447,6 +447,9 @@ export interface ServerAccount extends LocalUser {
   has_password: boolean
   must_change_password: boolean
   last_login_at: string | null
+  /** Vrai aussi pour un expert-comptable, qui voit toujours tous les dossiers. */
+  all_dossiers: boolean
+  company_ids: number[]
 }
 
 export type PageId =

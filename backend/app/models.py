@@ -38,6 +38,17 @@ class UserCredential(Base):
     password_hash = Column(String(200), nullable=False)
     must_change_password = Column(Boolean, default=False, nullable=False)
     last_login_at = Column(DateTime, nullable=True)
+    # Faux : le collaborateur ne voit que les dossiers de `dossier_access`. Sans effet pour un expert-comptable.
+    all_dossiers = Column(Boolean, default=False, nullable=False)
+
+
+class DossierAccess(Base):
+    """Dossier attribué à un collaborateur (mode serveur)."""
+
+    __tablename__ = "dossier_access"
+
+    user_id = Column(Integer, ForeignKey("local_users.id"), primary_key=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), primary_key=True)
 
 
 class WebSession(Base):

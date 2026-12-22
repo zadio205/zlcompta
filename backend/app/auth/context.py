@@ -24,6 +24,8 @@ class CurrentUser:
     role: str
     session_id: int
     must_change_password: bool = False
+    # Dossiers autorisés, None sans restriction. Un dossier créé pendant la requête y est ajouté.
+    dossiers: Optional[set[int]] = None
 
     @property
     def is_admin(self) -> bool:

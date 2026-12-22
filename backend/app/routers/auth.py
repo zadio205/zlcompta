@@ -7,13 +7,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ..auth.context import ROLE_COLLAB, current_user, is_server_mode
+from ..auth.context import ROLE_COLLAB, ROLE_EC, current_user, is_server_mode
 from ..auth.service import (
     COOKIE_NAME,
     MIN_PASSWORD_LENGTH,
     SESSION_MAX,
     WEB_ROLES,
     active_admin_ids,
+    assigned_dossiers,
     close_sessions,
     create_account,
     create_first_admin,
@@ -21,6 +22,7 @@ from ..auth.service import (
     ip_limiter,
     login_limiter,
     open_session,
+    set_dossiers,
     set_password,
     setup_required,
     verify_password,
@@ -60,11 +62,15 @@ class AccountCreateReq(BaseModel):
     full_name: str
     email: str = ""
     role: str = ROLE_COLLAB
+    all_dossiers: bool = False
+    company_ids: list[int] = []
 
 
 class AccountUpdateReq(BaseModel):
     role: Optional[str] = None
     is_active: Optional[bool] = None
+    all_dossiers: Optional[bool] = None
+    company_ids: Optional[list[int]] = None
 
 
 def _user_out(u: LocalUser) -> dict:
@@ -180,12 +186,14 @@ def change_password(payload: PasswordReq, request: Request, db: Session = Depend
 
 
 # --- Comptes du cabinet (expert-comptable uniquement, contrôlé par ServerAuthMiddleware) ---
-def _account_out(u: LocalUser, cred: Optional[UserCredential]) -> dict:
+def _account_out(db: Session, u: LocalUser, cred: Optional[UserCredential]) -> dict:
     return {
         **_user_out(u),
         "is_active": bool(u.is_active),
         "has_password": cred is not None,
         "must_change_password": bool(cred and cred.must_change_password),
+        "all_dossiers": u.role == ROLE_EC or bool(cred and cred.all_dossiers),
+        "company_ids": assigned_dossiers(db, u.id),
         "last_login_at": f"{cred.last_login_at.isoformat()}Z" if cred and cred.last_login_at else None,
     }
 
@@ -205,7 +213,7 @@ def list_accounts(db: Session = Depends(get_db)):
         .order_by(LocalUser.id.asc())
         .all()
     )
-    return [_account_out(u, c) for u, c in rows]
+    return [_account_out(db, u, c) for u, c in rows]
 
 
 @router.post("/users", dependencies=[Depends(_server_only)])
@@ -220,7 +228,9 @@ def add_account(payload: AccountCreateReq, db: Session = Depends(get_db)):
         password=password,
         must_change=True,
     )
-    return {**_account_out(user, db.get(UserCredential, user.id)), "temporary_password": password}
+    set_dossiers(db, user.id, all_dossiers=payload.all_dossiers, company_ids=payload.company_ids)
+    db.commit()
+    return {**_account_out(db, user, db.get(UserCredential, user.id)), "temporary_password": password}
 
 
 @router.patch("/users/{user_id}", dependencies=[Depends(_server_only)])
@@ -238,8 +248,10 @@ def update_account(user_id: int, payload: AccountUpdateReq, db: Session = Depend
         raise HTTPException(status_code=400, detail="Le cabinet doit garder au moins un expert-comptable actif.")
     if not user.is_active:
         close_sessions(db, user.id)
+    if payload.all_dossiers is not None or payload.company_ids is not None:
+        set_dossiers(db, user.id, all_dossiers=payload.all_dossiers, company_ids=payload.company_ids)
     db.commit()
-    return _account_out(user, db.get(UserCredential, user.id))
+    return _account_out(db, user, db.get(UserCredential, user.id))
 
 
 @router.post("/users/{user_id}/reset-password", dependencies=[Depends(_server_only)])
@@ -251,4 +263,4 @@ def reset_account_password(user_id: int, db: Session = Depends(get_db)):
     set_password(db, user.id, password, must_change=True)
     close_sessions(db, user.id)
     db.commit()
-    return {**_account_out(user, db.get(UserCredential, user.id)), "temporary_password": password}
+    return {**_account_out(db, user, db.get(UserCredential, user.id)), "temporary_password": password}

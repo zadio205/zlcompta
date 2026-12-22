@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from ..database import DATA_DIR, SessionLocal
-from ..models import LocalUser, UserCredential, WebSession
+from ..models import Company, DossierAccess, LocalUser, UserCredential, WebSession
 from .context import ROLE_COLLAB, ROLE_EC, CurrentUser
 
 COOKIE_NAME = "zlc_session"
@@ -159,6 +159,7 @@ def resolve_session(token: Optional[str]) -> Optional[CurrentUser]:
             role=user.role,
             session_id=sess.id,
             must_change_password=bool(cred.must_change_password),
+            dossiers=None if user.role == ROLE_EC or cred.all_dossiers else set(assigned_dossiers(db, user.id)),
         )
         if now - sess.last_seen_at > LAST_SEEN_REFRESH:
             sess.last_seen_at = now
@@ -216,6 +217,26 @@ def set_password(db: Session, user_id: int, password: str, must_change: bool) ->
         db.add(cred)
     cred.password_hash = hash_password(password)
     cred.must_change_password = must_change
+
+
+def assigned_dossiers(db: Session, user_id: int) -> list[int]:
+    rows = db.query(DossierAccess.company_id).filter(DossierAccess.user_id == user_id).order_by(DossierAccess.company_id)
+    return [r[0] for r in rows]
+
+
+def set_dossiers(db: Session, user_id: int, *, all_dossiers: Optional[bool], company_ids: Optional[list[int]]) -> None:
+    cred = db.get(UserCredential, user_id)
+    if cred is None:
+        raise HTTPException(status_code=400, detail="Donnez d'abord un mot de passe à ce compte.")
+    if all_dossiers is not None:
+        cred.all_dossiers = all_dossiers
+    if company_ids is not None:
+        wanted = set(company_ids)
+        known = {r[0] for r in db.query(Company.id).filter(Company.id.in_(wanted))}
+        if wanted - known:
+            raise HTTPException(status_code=404, detail="Dossier introuvable.")
+        db.query(DossierAccess).filter(DossierAccess.user_id == user_id).delete(synchronize_session=False)
+        db.add_all(DossierAccess(user_id=user_id, company_id=cid) for cid in sorted(wanted))
 
 
 def active_admin_ids(db: Session) -> list[int]:
@@ -277,6 +298,7 @@ def snapshot_accounts() -> list[dict]:
                 **{f: getattr(u, f) for f in _USER_FIELDS},
                 "password_hash": c.password_hash,
                 "must_change_password": c.must_change_password,
+                "all_dossiers": c.all_dossiers,
             }
             for u, c in rows
         ]
@@ -284,7 +306,8 @@ def snapshot_accounts() -> list[dict]:
 
 def reinstate_accounts(accounts: list[dict]) -> None:
     """Après remplacement de la base : une sauvegarde venant d'un poste n'a pas de mots de passe, les comptes
-    actuels du serveur y sont donc remis. Une sauvegarde de serveur garde ses propres comptes. Dans tous les
+    actuels du serveur y sont donc remis, sans leurs dossiers attribués : les numéros de dossier ne sont plus
+    les mêmes. Une sauvegarde de serveur garde ses propres comptes. Dans tous les
     cas, chacun doit se reconnecter."""
     with SessionLocal() as db:
         db.query(WebSession).delete(synchronize_session=False)
@@ -300,6 +323,7 @@ def reinstate_accounts(accounts: list[dict]) -> None:
                 cred = db.get(UserCredential, user.id) or UserCredential(user_id=user.id)
                 cred.password_hash = acc["password_hash"]
                 cred.must_change_password = acc["must_change_password"]
+                cred.all_dossiers = acc["all_dossiers"]
                 db.add(cred)
         db.commit()
     prepare_first_start()

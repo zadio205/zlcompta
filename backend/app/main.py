@@ -48,6 +48,11 @@ def _run_lightweight_migrations():
         if cols and "avatar_url" not in cols:
             conn.execute(text("ALTER TABLE local_users ADD COLUMN avatar_url TEXT DEFAULT ''"))
             conn.commit()
+        credential_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(user_credentials)")).fetchall()]
+        if credential_cols and "all_dossiers" not in credential_cols:
+            # Les comptes créés avant les droits par dossier voyaient tout : ils gardent cet accès
+            conn.execute(text("ALTER TABLE user_credentials ADD COLUMN all_dossiers BOOLEAN NOT NULL DEFAULT 1"))
+            conn.commit()
         entry_line_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(entry_lines)")).fetchall()]
         if entry_line_cols:
             conn.execute(text("UPDATE entry_lines SET ecriture_let = '' WHERE ecriture_let IS NULL"))

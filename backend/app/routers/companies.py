@@ -4,6 +4,7 @@ from typing import List
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
+from ..auth.dossiers import refuse_hidden_siren
 from ..database import get_db
 from ..millesimes import get_millesime, list_millesimes as get_all_millesimes
 from ..models import (
@@ -359,6 +360,7 @@ def update_company_profile(company_id: int, payload: CompanyUpdate, db: Session 
         clean_siren = "".join(ch for ch in updates["siren"] if ch.isdigit())
         if len(clean_siren) != 9:
             raise HTTPException(status_code=400, detail="Le SIREN doit contenir exactement 9 chiffres.")
+        refuse_hidden_siren(db, clean_siren)
         conflict = db.query(Company).filter(Company.siren == clean_siren, Company.id != company_id).first()
         if conflict:
             raise HTTPException(status_code=400, detail="Un autre dossier utilise déjà ce SIREN.")
@@ -405,6 +407,7 @@ def update_company_profile(company_id: int, payload: CompanyUpdate, db: Session 
 
 @router.post("", response_model=CompanyOut)
 def create_company(payload: CompanyCreate, db: Session = Depends(get_db)):
+    refuse_hidden_siren(db, payload.siren)
     existing = db.query(Company).filter(Company.siren == payload.siren).first()
     if existing:
         raise HTTPException(status_code=400, detail="Un dossier avec ce SIREN existe déjà.")
