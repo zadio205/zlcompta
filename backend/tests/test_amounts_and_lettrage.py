@@ -101,6 +101,22 @@ def test_a_dossier_already_damaged_opens_again(client, dossier):
         assert restarted.put(f"{url}/{entry}", json=entry_payload(fy)).status_code == 200
 
 
+def test_an_unreadable_entry_validated_by_an_older_version_does_not_block_the_screens(client, dossier):
+    """NaN des deux côtés : l'ancienne version laissait valider, et une écriture validée ne se corrige plus."""
+    cid, fy = dossier
+    url = f"/api/companies/{cid}/entries"
+    entry = client.post(url, json=entry_payload(fy)).json()["id"]
+    with SessionLocal() as db:
+        db.execute(text("UPDATE entry_lines SET debit = NULL, credit = NULL WHERE entry_id = :id"), {"id": entry})
+        db.commit()
+    assert client.post(f"{url}/{entry}/validate").status_code == 200
+    with TestClient(app, raise_server_exceptions=False) as restarted:
+        assert set(screens(restarted, cid, fy).values()) == {200}, screens(restarted, cid, fy)
+        assert restarted.get(f"/api/companies/{cid}/fec/validate?fiscal_year_id={fy}").status_code == 200
+        assert restarted.get(f"/api/companies/{cid}/v3/revision?fiscal_year_id={fy}").status_code == 200
+        assert restarted.post(f"{url}/{entry}/extourne", json={}).status_code != 500
+
+
 # --- 6. Lettrage ---
 
 

@@ -13,7 +13,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.orm import relationship
-from .database import Base, FiniteFloat
+from .database import Base, FiniteFloat, LineAmount
 
 
 class LocalUser(Base):
@@ -211,8 +211,8 @@ class EntryLine(Base):
     comp_aux_num = Column(String(30), default="")
     comp_aux_lib = Column(String(150), default="")
     line_label = Column(String(250), nullable=False)
-    debit = Column(FiniteFloat, default=0.0)
-    credit = Column(FiniteFloat, default=0.0)
+    debit = Column(LineAmount, default=0.0)
+    credit = Column(LineAmount, default=0.0)
     ecriture_let = Column(String(15), default="")
     date_let = Column(Date, nullable=True)
     is_pointed = Column(Boolean, default=False)

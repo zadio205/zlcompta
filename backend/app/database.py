@@ -63,6 +63,15 @@ class FiniteFloat(TypeDecorator):
         return value
 
 
+class LineAmount(FiniteFloat):
+    """Débit ou crédit d'une ligne : une valeur vide, laissée par un ancien NaN, se lit zéro."""
+
+    cache_ok = True
+
+    def process_result_value(self, value, dialect):
+        return 0.0 if value is None else value
+
+
 def take_write_lock(db, company_id: int) -> None:
     """Réserve l'écriture jusqu'au commit, avant de lire une valeur dont la suivante dépend (numéro, dernier bloc).
 
