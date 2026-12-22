@@ -284,7 +284,7 @@ export const EcritureEditorModal: React.FC<Props> = ({
             ))}
           </datalist>
 
-          <fieldset disabled={readOnly} className="space-y-3">
+          <fieldset disabled={readOnly} className="min-w-0 space-y-3">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div>
                 <label className="block text-[10px] font-semibold text-[#5c7361] mb-1">Journal</label>
@@ -329,7 +329,7 @@ export const EcritureEditorModal: React.FC<Props> = ({
             </div>
 
             <div className="rounded-xl border border-[#e6ece0] dark:border-forest-800 overflow-hidden">
-              <table className="w-full text-xs">
+              <table className="w-full min-w-[620px] md:min-w-0 text-xs">
                 <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase text-[#5c7361]">
                   <tr>
                     <th className="px-2 py-2 text-left w-28">Compte</th>
@@ -580,8 +580,8 @@ export const EcritureEditorModal: React.FC<Props> = ({
             </>
           ) : (
             <>
-              <span className="text-[11px] text-[#5c7361]">Ctrl + Entrée : enregistrer</span>
-              <div className="flex items-center gap-2">
+              <span className="hidden md:inline text-[11px] text-[#5c7361]">Ctrl + Entrée : enregistrer</span>
+              <div className="flex flex-wrap justify-end items-center gap-2 max-md:w-full">
                 <button
                   type="button"
                   onClick={onClose}
