@@ -48,6 +48,8 @@ interface Props {
   duplicateFrom?: JournalEntry | null
   onClose: () => void
   onSaved: () => Promise<void> | void
+  onDuplicate: (entry: JournalEntry) => void
+  onDelete: (entry: JournalEntry) => void
 }
 
 export const EcritureEditorModal: React.FC<Props> = ({
@@ -60,6 +62,8 @@ export const EcritureEditorModal: React.FC<Props> = ({
   duplicateFrom = null,
   onClose,
   onSaved,
+  onDuplicate,
+  onDelete,
 }) => {
   const source = entry || duplicateFrom
   const isEditing = Boolean(entry)
@@ -280,7 +284,7 @@ export const EcritureEditorModal: React.FC<Props> = ({
             ))}
           </datalist>
 
-          <fieldset disabled={readOnly} className="space-y-3">
+          <fieldset disabled={readOnly} className="min-w-0 space-y-3">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div>
                 <label className="block text-[10px] font-semibold text-[#5c7361] mb-1">Journal</label>
@@ -325,7 +329,7 @@ export const EcritureEditorModal: React.FC<Props> = ({
             </div>
 
             <div className="rounded-xl border border-[#e6ece0] dark:border-forest-800 overflow-hidden">
-              <table className="w-full text-xs">
+              <table className="w-full min-w-[620px] md:min-w-0 text-xs">
                 <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase text-[#5c7361]">
                   <tr>
                     <th className="px-2 py-2 text-left w-28">Compte</th>
@@ -534,6 +538,30 @@ export const EcritureEditorModal: React.FC<Props> = ({
           )}
         </div>
 
+        {/* Sur téléphone, la liste n'a pas de colonne d'actions : elles sont ici */}
+        {entry && (
+          <div className="md:hidden px-5 py-2.5 border-t border-[#e6ece0] dark:border-forest-800 flex items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDuplicate(entry)}
+              className="px-3 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 font-semibold cursor-pointer"
+            >
+              Dupliquer
+            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onDelete(entry)}
+                className="px-3 py-1.5 rounded-xl border border-red-200 text-red-600 font-semibold cursor-pointer"
+              >
+                Supprimer
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Footer */}
         <div className="px-5 py-3 bg-[#fafcf8] dark:bg-forest-950 border-t border-[#e6ece0] dark:border-forest-800 flex items-center justify-between gap-2">
           {readOnly ? (
@@ -552,8 +580,8 @@ export const EcritureEditorModal: React.FC<Props> = ({
             </>
           ) : (
             <>
-              <span className="text-[11px] text-[#5c7361]">Ctrl + Entrée : enregistrer</span>
-              <div className="flex items-center gap-2">
+              <span className="hidden md:inline text-[11px] text-[#5c7361]">Ctrl + Entrée : enregistrer</span>
+              <div className="flex flex-wrap justify-end items-center gap-2 max-md:w-full">
                 <button
                   type="button"
                   onClick={onClose}

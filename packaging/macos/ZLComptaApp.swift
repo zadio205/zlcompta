@@ -1294,15 +1294,21 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
         tempDir: URL
     ) {
         do {
-            if let expected = expectedSha256 {
-                let actual = try Self.computeSha256(fileURL: downloadedFile)
-                guard actual.lowercased() == expected.lowercased() else {
-                    throw NSError(
-                        domain: "ZLComptaUpdater",
-                        code: 10,
-                        userInfo: [NSLocalizedDescriptionKey: "Empreinte SHA-256 invalide (attendue : \(expected.prefix(12))…, obtenue : \(actual.prefix(12))…)."]
-                    )
-                }
+            // Sans empreinte publiée, rien ne prouve que le fichier est le bon : on n'installe pas.
+            guard let expected = expectedSha256 else {
+                throw NSError(
+                    domain: "ZLComptaUpdater",
+                    code: 11,
+                    userInfo: [NSLocalizedDescriptionKey: "L'empreinte de contrôle de cette version est introuvable. Mise à jour annulée par sécurité."]
+                )
+            }
+            let actual = try Self.computeSha256(fileURL: downloadedFile)
+            guard actual.lowercased() == expected.lowercased() else {
+                throw NSError(
+                    domain: "ZLComptaUpdater",
+                    code: 10,
+                    userInfo: [NSLocalizedDescriptionKey: "Empreinte SHA-256 invalide (attendue : \(expected.prefix(12))…, obtenue : \(actual.prefix(12))…)."]
+                )
             }
 
             let stagedDir = tempDir.appendingPathComponent("staged", isDirectory: true)

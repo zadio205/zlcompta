@@ -12,7 +12,7 @@ import json
 from datetime import date, datetime
 from typing import List, Optional
 from fastapi import HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload
 from ..actor import current_actor_name
 from ..database import take_write_lock
 from ..models import Account, AccountRevisionState, EntryLine, FiscalYear, JournalEntry, RevisionCycle
@@ -426,6 +426,7 @@ def compute_detailed_tva_cadrage(
     tva_lines = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .options(lazyload(JournalEntry.lines))
         .filter(
             JournalEntry.company_id == company_id,
             JournalEntry.fiscal_year_id == fiscal_year_id,
@@ -811,6 +812,7 @@ def get_account_workpaper(
     q_all = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .options(lazyload(JournalEntry.lines))
         .filter(
             JournalEntry.company_id == company_id,
             JournalEntry.fiscal_year_id == fiscal_year_id,

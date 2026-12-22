@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from .access import LocalAccessMiddleware, dev_origin_regex
@@ -152,6 +153,8 @@ async def add_security_headers(request: Request, call_next):
 if is_server_mode():
     # Interface et API partagent la même adresse : la session remplace le filtre d'accès local.
     app.add_middleware(ServerAuthMiddleware)
+    # Un grand livre de plusieurs Mo passe à quelques centaines de Ko sur le réseau du cabinet ou en 4G
+    app.add_middleware(GZipMiddleware, minimum_size=2000, compresslevel=4)
 else:
     app.add_middleware(
         CORSMiddleware,

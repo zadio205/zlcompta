@@ -198,7 +198,8 @@ class JournalEntry(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     fiscal_year = relationship("FiscalYear", back_populates="entries")
-    lines = relationship("EntryLine", back_populates="entry", cascade="all, delete-orphan")
+    # "selectin" : les lignes de toutes les écritures lues arrivent par lots, au lieu d'une requête par écriture.
+    lines = relationship("EntryLine", back_populates="entry", cascade="all, delete-orphan", lazy="selectin")
 
 
 class EntryLine(Base):

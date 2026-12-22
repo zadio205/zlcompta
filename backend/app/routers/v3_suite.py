@@ -16,7 +16,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload
 from ..actor import current_actor_name
 from ..auth.context import current_user, require_expert_comptable
 from ..database import get_db
@@ -1347,7 +1347,11 @@ def api_get_third_party_detail(
     q_mov = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry)
-        .filter(JournalEntry.company_id == company_id)
+        .options(lazyload(JournalEntry.lines))
+        .filter(
+            JournalEntry.company_id == company_id,
+            EntryLine.account_num.like("401%") | EntryLine.account_num.like("411%"),
+        )
     )
     if fiscal_year_id is not None:
         q_mov = q_mov.filter(JournalEntry.fiscal_year_id == fiscal_year_id)

@@ -358,9 +358,14 @@ class Updater:
         if answer != IDYES:
             return
         sha = expected_sha256(asset, rel.get("assets") or [])
+        if not sha:
+            message_box("L'empreinte de contrôle de cette version est introuvable. Mise à jour annulée par sécurité.\n"
+                        "Réessayez plus tard ou téléchargez l'installeur depuis la page du projet.",
+                        flags=MB_OK | MB_ICONERROR)
+            return
         tmp = Path(tempfile.mkdtemp(prefix="zlcompta-update-")) / asset["name"]
         data = _http_get(asset["browser_download_url"], timeout=600)
-        if sha and hashlib.sha256(data).hexdigest().lower() != sha:
+        if hashlib.sha256(data).hexdigest().lower() != sha:
             message_box("Le fichier téléchargé est corrompu (SHA-256 invalide). Mise à jour annulée.",
                         flags=MB_OK | MB_ICONERROR)
             return

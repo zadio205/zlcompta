@@ -8,6 +8,9 @@ interface Props {
   fy: FiscalYear
 }
 
+/** Mouvements affichés par compte avant de demander la suite. */
+const GL_ROWS = 100
+
 export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
   const [tab, setTab] = useState<'BALANCE' | 'GL' | 'AUX' | 'PCG'>('BALANCE')
   const [balance, setBalance] = useState<{
@@ -21,7 +24,8 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
     total_credit: 0,
     anomalies_count: 0,
   })
-  const [gl, setGl] = useState<any[]>([])
+  const [gl, setGl] = useState<any[] | null>(null)
+  const [glVisible, setGlVisible] = useState<Record<string, number>>({})
   const [auxData, setAuxData] = useState<any>(null)
   const [accounts, setAccounts] = useState<Account[]>([])
   const [search, setSearch] = useState('')
@@ -34,20 +38,28 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
   const load = () => {
     Promise.all([
       api.getTrialBalance(company.id, fy.id),
-      api.getGeneralLedger(company.id, fy.id),
       api.getAuxiliaryBalance(company.id, fy.id),
       api.listAccounts(company.id),
-    ]).then(([b, g, aux, a]) => {
+    ]).then(([b, aux, a]) => {
       setBalance(b)
-      setGl(g)
       setAuxData(aux)
       setAccounts(a)
     })
   }
 
+  // Le grand livre porte tous les mouvements : il n'est lu qu'à l'ouverture de son onglet.
+  const loadGl = () => api.getGeneralLedger(company.id, fy.id).then(setGl)
+
   useEffect(() => {
+    setGl(null)
+    setGlVisible({})
+    setSelectedLines([])
     load()
   }, [company.id, fy.id])
+
+  useEffect(() => {
+    if (tab === 'GL' && gl === null) loadGl()
+  }, [tab, gl])
 
   const handleLettrage = async () => {
     setMsg('')
@@ -56,6 +68,7 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
       setMsg(`Lettrage ${res.letter_code} appliqué sur ${res.matched_lines} lignes (${fmtEur(res.amount)}) ✓`)
       setSelectedLines([])
       load()
+      setGl(null)
     } catch (err: any) {
       setMsg(err.message)
     }
@@ -67,6 +80,7 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
       const res = await api.applyUnlettrage(company.id, { letter_code: letterCode })
       setMsg(`Code ${letterCode} délettré (${res.unmatched_lines} lignes libérées) ✓`)
       load()
+      setGl(null)
     } catch (err: any) {
       setMsg(err.message)
     }
@@ -78,6 +92,7 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
       const res = await api.autoLettrage(company.id, fy.id)
       setMsg(`Lettrage automatique terminé : ${res.groups_matched ?? res.matched_groups ?? 0} groupe(s) lettré(s) ✓`)
       load()
+      setGl(null)
     } catch (err: any) {
       setMsg(err.message)
     }
@@ -220,12 +235,12 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
               <tr>
                 <th className="text-left px-4 py-3">Compte</th>
                 <th className="text-left px-3 py-3">Libellé</th>
-                <th className="text-right px-3 py-3">Débit N</th>
-                <th className="text-right px-3 py-3">Crédit N</th>
+                <th className="hidden md:table-cell text-right px-3 py-3">Débit N</th>
+                <th className="hidden md:table-cell text-right px-3 py-3">Crédit N</th>
                 <th className="text-right px-3 py-3">Solde N</th>
-                <th className="text-right px-3 py-3">Solde N-1</th>
-                <th className="text-right px-3 py-3">Var. €</th>
-                <th className="text-right px-4 py-3">Var. %</th>
+                <th className="hidden md:table-cell text-right px-3 py-3">Solde N-1</th>
+                <th className="hidden md:table-cell text-right px-3 py-3">Var. €</th>
+                <th className="hidden md:table-cell text-right px-4 py-3">Var. %</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
@@ -242,19 +257,19 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
                       </div>
                     )}
                   </td>
-                  <td className="px-3 py-2.5 font-mono text-right">{fmtEur(r.debit)}</td>
-                  <td className="px-3 py-2.5 font-mono text-right">{fmtEur(r.credit)}</td>
+                  <td className="hidden md:table-cell px-3 py-2.5 font-mono text-right">{fmtEur(r.debit)}</td>
+                  <td className="hidden md:table-cell px-3 py-2.5 font-mono text-right">{fmtEur(r.credit)}</td>
                   <td className="px-3 py-2.5 font-mono text-right font-bold">{fmtEur(r.solde_net)}</td>
-                  <td className="px-3 py-2.5 font-mono text-right text-[#5c7361]">{fmtEur(r.solde_n1 ?? 0)}</td>
+                  <td className="hidden md:table-cell px-3 py-2.5 font-mono text-right text-[#5c7361]">{fmtEur(r.solde_n1 ?? 0)}</td>
                   <td
-                    className={`px-3 py-2.5 font-mono text-right font-semibold ${
+                    className={`hidden md:table-cell px-3 py-2.5 font-mono text-right font-semibold ${
                       (r.variation_eur || 0) > 0 ? 'text-pistache-700' : (r.variation_eur || 0) < 0 ? 'text-red-600' : 'text-[#7a8f7e]'
                     }`}
                   >
                     {(r.variation_eur || 0) > 0 ? '+' : ''}
                     {fmtEur(r.variation_eur ?? 0)}
                   </td>
-                  <td className="px-4 py-2.5 font-mono text-right text-[#5c7361]">
+                  <td className="hidden md:table-cell px-4 py-2.5 font-mono text-right text-[#5c7361]">
                     {r.variation_pct != null ? `${r.variation_pct > 0 ? '+' : ''}${r.variation_pct} %` : '—'}
                   </td>
                 </tr>
@@ -265,11 +280,15 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
                 <td colSpan={2} className="px-4 py-3">
                   TOTAUX BALANCE ({filteredBalance.length} comptes)
                 </td>
-                <td className="px-3 py-3 font-mono text-right">{fmtEur(balance.total_debit)}</td>
-                <td className="px-3 py-3 font-mono text-right">{fmtEur(balance.total_credit)}</td>
-                <td colSpan={4} className="px-4 py-3 text-right text-pistache-700">
-                  Équilibrée ✓
-                </td>
+                <td className="hidden md:table-cell px-3 py-3 font-mono text-right">{fmtEur(balance.total_debit)}</td>
+                <td className="hidden md:table-cell px-3 py-3 font-mono text-right">{fmtEur(balance.total_credit)}</td>
+                {Math.abs(balance.total_debit - balance.total_credit) < 0.01 ? (
+                  <td colSpan={4} className="px-4 py-3 text-right text-pistache-700">Équilibrée ✓</td>
+                ) : (
+                  <td colSpan={4} className="px-4 py-3 text-right text-red-600">
+                    Écart : {fmtEur(balance.total_debit - balance.total_credit)}
+                  </td>
+                )}
               </tr>
             </tfoot>
           </table>
@@ -279,7 +298,8 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
       {/* TAB 2 : GRAND LIVRE, LETTRAGE, DÉLETTRAGE & JUSTIFICATIFS GED */}
       {tab === 'GL' && (
         <div className="space-y-4">
-          {gl
+          {gl === null && <div className="p-6 text-sm text-[#5c7361]">Lecture du grand livre...</div>}
+          {(gl || [])
             .filter(
               (acc) =>
                 !search.trim() ||
@@ -289,6 +309,8 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
             .map((acc) => {
               const movs = onlyUnmatchedGl ? acc.movements.filter((m: any) => !m.ecriture_let) : acc.movements
               if (onlyUnmatchedGl && movs.length === 0) return null
+              const visible = glVisible[acc.account_num] || GL_ROWS
+              const shown = movs.slice(0, visible)
               return (
                 <div
                   key={acc.account_num}
@@ -309,17 +331,17 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
                         <tr className="border-b border-[#eef3e8] text-[10px] uppercase text-[#5c7361]">
                           <th className="w-8 px-3 py-1.5" />
                           <th className="text-left px-2 py-1.5">Date</th>
-                          <th className="text-left px-2 py-1.5">Jnl / Pièce</th>
+                          <th className="hidden md:table-cell text-left px-2 py-1.5">Jnl / Pièce</th>
                           <th className="text-left px-2 py-1.5">Libellé</th>
                           <th className="text-right px-2 py-1.5">Débit</th>
                           <th className="text-right px-2 py-1.5">Crédit</th>
-                          <th className="text-right px-2 py-1.5">Cumulé</th>
+                          <th className="hidden md:table-cell text-right px-2 py-1.5">Cumulé</th>
                           <th className="text-center px-2 py-1.5">Lettrage</th>
-                          <th className="text-right px-3 py-1.5">Pièce</th>
+                          <th className="hidden md:table-cell text-right px-3 py-1.5">Pièce</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
-                        {movs.map((m: any) => (
+                        {shown.map((m: any) => (
                           <tr key={m.line_id} className="hover:bg-[#fafcf8]">
                             <td className="px-3 py-1.5 text-center">
                               {!m.ecriture_let && (
@@ -331,13 +353,18 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
                               )}
                             </td>
                             <td className="px-2 py-1.5 font-mono text-[#5c7361] whitespace-nowrap">{m.ecriture_date}</td>
-                            <td className="px-2 py-1.5 font-mono text-[11px] whitespace-nowrap">
+                            <td className="hidden md:table-cell px-2 py-1.5 font-mono text-[11px] whitespace-nowrap">
                               {m.journal_code} · {m.piece_ref}
                             </td>
-                            <td className="px-2 py-1.5">{m.line_label}</td>
+                            <td className="px-2 py-1.5">
+                              {m.line_label}
+                              <div className="md:hidden font-mono text-[10px] text-[#5c7361]">
+                                {m.journal_code} • {m.piece_ref}
+                              </div>
+                            </td>
                             <td className="px-2 py-1.5 font-mono text-right">{m.debit > 0 ? fmtEur(m.debit) : ''}</td>
                             <td className="px-2 py-1.5 font-mono text-right">{m.credit > 0 ? fmtEur(m.credit) : ''}</td>
-                            <td className="px-2 py-1.5 font-mono text-right font-semibold">{fmtEur(m.solde_cumule)}</td>
+                            <td className="hidden md:table-cell px-2 py-1.5 font-mono text-right font-semibold">{fmtEur(m.solde_cumule)}</td>
                             <td className="px-2 py-1.5 text-center">
                               {m.ecriture_let ? (
                                 <button
@@ -352,7 +379,7 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
                                 <span className="text-[#94a3b8]">—</span>
                               )}
                             </td>
-                            <td className="px-3 py-1.5 text-right">
+                            <td className="hidden md:table-cell px-3 py-1.5 text-right">
                               {m.ged_doc_id ? (
                                 <a
                                   href={api.getGedFileUrl(company.id, m.ged_doc_id)}
@@ -372,6 +399,15 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
                       </tbody>
                     </table>
                   </div>
+                  {shown.length < movs.length && (
+                    <button
+                      type="button"
+                      onClick={() => setGlVisible((prev) => ({ ...prev, [acc.account_num]: visible + GL_ROWS }))}
+                      className="w-full px-4 py-2 text-xs font-semibold text-pistache-800 dark:text-pistache-300 border-t border-[#eef3e8] dark:border-forest-800 hover:bg-[#fafcf8] cursor-pointer"
+                    >
+                      Afficher la suite ({shown.length} sur {movs.length})
+                    </button>
+                  )}
                 </div>
               )
             })}

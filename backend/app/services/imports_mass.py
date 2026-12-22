@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, lazyload, selectinload
 
 from ..auth.dossiers import refuse_hidden_siren
 from ..database import DATA_DIR, take_write_lock
@@ -1371,6 +1371,7 @@ def detect_fec_post_import_suggestions(db: Session, company_id: int, fiscal_year
     rows = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .options(lazyload(JournalEntry.lines))
         .filter(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id)
         .order_by(JournalEntry.ecriture_date.asc(), EntryLine.id.asc())
         .all()

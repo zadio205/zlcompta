@@ -4,7 +4,7 @@ from datetime import date
 from typing import Dict, List, Optional
 from fastapi import HTTPException
 from sqlalchemy import Integer, cast, func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload
 from ..database import take_write_lock
 from ..models import Account, EntryLine, FiscalYear, GedDocument, Journal, JournalEntry, TvaPeriodLock
 from ..schemas import GuidedInvoiceCreate, JournalEntryCreate
@@ -536,12 +536,24 @@ def _detect_balance_anomaly(account_num: str, solde_net: float) -> Optional[str]
     return None
 
 
-def compute_trial_balance(db: Session, company_id: int, fiscal_year_id: int) -> List[dict]:
-    entries = (
-        db.query(JournalEntry)
+def account_totals(db: Session, company_id: int, fiscal_year_id: int) -> Dict[str, dict]:
+    """Débit, crédit et libellé de chaque compte mouvementé, additionnés par la base (un FEC de 10 000 écritures reste rapide)."""
+    rows = (
+        db.query(
+            EntryLine.account_num,
+            func.min(EntryLine.account_label),
+            func.coalesce(func.sum(EntryLine.debit), 0.0),
+            func.coalesce(func.sum(EntryLine.credit), 0.0),
+        )
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
         .filter(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id)
+        .group_by(EntryLine.account_num)
         .all()
     )
+    return {num: {"label": label, "debit": round(d, 2), "credit": round(c, 2)} for num, label, d, c in rows}
+
+
+def compute_trial_balance(db: Session, company_id: int, fiscal_year_id: int) -> List[dict]:
     accounts_map = {
         a.number: a for a in db.query(Account).filter(Account.company_id == company_id).all()
     }
@@ -556,32 +568,24 @@ def compute_trial_balance(db: Session, company_id: int, fiscal_year_id: int) -> 
             .first()
         )
         if prev_fy:
-            prev_entries = (
-                db.query(JournalEntry)
-                .filter(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == prev_fy.id)
-                .all()
-            )
-            for pe in prev_entries:
-                for pl in pe.lines:
-                    n1_soldes[pl.account_num] = round(n1_soldes.get(pl.account_num, 0.0) + pl.debit - pl.credit, 2)
+            n1_soldes = {
+                num: round(t["debit"] - t["credit"], 2)
+                for num, t in account_totals(db, company_id, prev_fy.id).items()
+            }
 
     agg: Dict[str, dict] = {}
-    for e in entries:
-        for l in e.lines:
-            if l.account_num not in agg:
-                acc = accounts_map.get(l.account_num)
-                agg[l.account_num] = {
-                    "account_num": l.account_num,
-                    "account_label": acc.label if acc else l.account_label,
-                    "account_class": int(l.account_num[0]) if l.account_num and l.account_num[0].isdigit() else 0,
-                    "category": acc.category if acc else "AUTRE",
-                    "ifrs_code": acc.ifrs_code if acc else None,
-                    "ifrs_label": acc.ifrs_label if acc else None,
-                    "debit": 0.0,
-                    "credit": 0.0,
-                }
-            agg[l.account_num]["debit"] += l.debit
-            agg[l.account_num]["credit"] += l.credit
+    for num, t in account_totals(db, company_id, fiscal_year_id).items():
+        acc = accounts_map.get(num)
+        agg[num] = {
+            "account_num": num,
+            "account_label": acc.label if acc else t["label"],
+            "account_class": int(num[0]) if num and num[0].isdigit() else 0,
+            "category": acc.category if acc else "AUTRE",
+            "ifrs_code": acc.ifrs_code if acc else None,
+            "ifrs_label": acc.ifrs_label if acc else None,
+            "debit": t["debit"],
+            "credit": t["credit"],
+        }
 
     # Inclure aussi les comptes présents uniquement en N-1 pour une revue analytique complète
     for num, s_n1 in n1_soldes.items():
@@ -630,9 +634,11 @@ def compute_auxiliary_and_aged_balance(db: Session, company_id: int, fiscal_year
     q = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .options(lazyload(JournalEntry.lines))
         .filter(
             JournalEntry.company_id == company_id,
             JournalEntry.fiscal_year_id == fiscal_year_id,
+            EntryLine.account_num.like("40%") | EntryLine.account_num.like("41%"),
         )
         .all()
     )
@@ -708,9 +714,55 @@ def compute_auxiliary_and_aged_balance(db: Session, company_id: int, fiscal_year
     }
 
 
+def list_entries_data(db: Session, company_id: int, fiscal_year_id: int, journal_code: Optional[str] = None) -> List[dict]:
+    """Écritures et lignes d'un exercice, lues par colonnes : bien plus rapide que des objets pour un gros dossier."""
+    entry_cols = [c for c in JournalEntry.__table__.columns if c.name != "created_at"]
+    line_cols = [c for c in EntryLine.__table__.columns if c.name != "is_pointed"]
+    where = [JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id]
+    if journal_code:
+        where.append(JournalEntry.journal_code == journal_code)
+    entries = [
+        {**row._mapping, "lines": []}
+        for row in db.query(*[getattr(JournalEntry, c.name) for c in entry_cols])
+        .filter(*where)
+        .order_by(JournalEntry.ecriture_date.desc(), JournalEntry.id.desc())
+    ]
+    by_id = {e["id"]: e for e in entries}
+    lines = (
+        db.query(*[getattr(EntryLine, c.name) for c in line_cols])
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .filter(*where)
+        .order_by(EntryLine.id.asc())
+    )
+    for row in lines:
+        line = dict(row._mapping)
+        for key in ("comp_aux_num", "comp_aux_lib", "ecriture_let", "idevise"):
+            line[key] = line[key] or ""
+        entry = by_id.get(line.pop("entry_id"))
+        if entry is not None:  # écriture ajoutée par un collègue entre les deux lectures
+            entry["lines"].append(line)
+    return entries
+
+
 def compute_general_ledger(db: Session, company_id: int, fiscal_year_id: int, account_prefix: Optional[str] = None) -> List[dict]:
     q = (
-        db.query(EntryLine, JournalEntry)
+        db.query(
+            EntryLine.id,
+            EntryLine.account_num,
+            EntryLine.account_label,
+            EntryLine.line_label,
+            EntryLine.comp_aux_num,
+            EntryLine.comp_aux_lib,
+            EntryLine.debit,
+            EntryLine.credit,
+            EntryLine.ecriture_let,
+            JournalEntry.id.label("entry_id"),
+            JournalEntry.ecriture_num,
+            JournalEntry.journal_code,
+            JournalEntry.ecriture_date,
+            JournalEntry.piece_ref,
+            JournalEntry.status,
+        )
         .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
         .filter(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id)
         .order_by(EntryLine.account_num.asc(), JournalEntry.ecriture_date.asc(), JournalEntry.id.asc())
@@ -728,23 +780,23 @@ def compute_general_ledger(db: Session, company_id: int, fiscal_year_id: int, ac
 
     grouped = defaultdict(list)
     labels = {}
-    for line, entry in q.all():
-        labels[line.account_num] = line.account_label
-        ged_info = ged_by_entry.get(entry.id)
-        grouped[line.account_num].append({
-            "line_id": line.id,
-            "entry_id": entry.id,
-            "ecriture_num": entry.ecriture_num,
-            "journal_code": entry.journal_code,
-            "ecriture_date": str(entry.ecriture_date),
-            "piece_ref": entry.piece_ref,
-            "line_label": line.line_label,
-            "comp_aux_num": line.comp_aux_num,
-            "comp_aux_lib": line.comp_aux_lib,
-            "debit": line.debit,
-            "credit": line.credit,
-            "ecriture_let": line.ecriture_let,
-            "status": entry.status,
+    for row in q.all():
+        labels[row.account_num] = row.account_label
+        ged_info = ged_by_entry.get(row.entry_id)
+        grouped[row.account_num].append({
+            "line_id": row.id,
+            "entry_id": row.entry_id,
+            "ecriture_num": row.ecriture_num,
+            "journal_code": row.journal_code,
+            "ecriture_date": str(row.ecriture_date),
+            "piece_ref": row.piece_ref,
+            "line_label": row.line_label,
+            "comp_aux_num": row.comp_aux_num,
+            "comp_aux_lib": row.comp_aux_lib,
+            "debit": row.debit,
+            "credit": row.credit,
+            "ecriture_let": row.ecriture_let,
+            "status": row.status,
             "ged_doc_id": ged_info["id"] if ged_info else None,
             "ged_filename": ged_info["filename"] if ged_info else None,
         })

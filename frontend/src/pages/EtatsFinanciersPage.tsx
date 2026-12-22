@@ -22,18 +22,16 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
   const [closing, setClosing] = useState(false)
 
   const load = () => {
-    Promise.all([
-      api.getStatements(company.id, fy.id),
-      api.getPreClose(company.id, fy.id),
-      api.validateFec(company.id, fy.id).catch(() => null),
-    ]).then(([s, p, f]) => {
-      setStmts(s)
-      setPreClose(p)
-      setFecInfo(f)
-    })
+    // Le bilan s'affiche dès qu'il est prêt, sans attendre le contrôle du FEC, plus long sur un gros dossier
+    api.getStatements(company.id, fy.id).then(setStmts)
+    api.getPreClose(company.id, fy.id).then(setPreClose)
+    api.validateFec(company.id, fy.id).then(setFecInfo).catch(() => setFecInfo(null))
   }
 
   useEffect(() => {
+    setStmts(null)
+    setPreClose(null)
+    setFecInfo(null)
     load()
   }, [company.id, fy.id])
 
