@@ -7,8 +7,11 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from .access import LocalAccessMiddleware, dev_origin_regex
 from .actor import set_current_actor
+from .auth.context import is_server_mode
+from .auth.middleware import ServerAuthMiddleware
+from .auth.service import prepare_first_start
 from .database import Base, SessionLocal, create_validated_num_index, engine
-from .routers import accounting, ai_agent, assets_tax_pdf, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite
+from .routers import accounting, ai_agent, assets_tax_pdf, auth, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite
 from .seed import seed_database
 from .services.auto_backup import start_auto_backup
 from .services.ged_ocr import relink_moved_documents
@@ -44,6 +47,11 @@ def _run_lightweight_migrations():
         cols = [row[1] for row in conn.execute(text("PRAGMA table_info(local_users)")).fetchall()]
         if cols and "avatar_url" not in cols:
             conn.execute(text("ALTER TABLE local_users ADD COLUMN avatar_url TEXT DEFAULT ''"))
+            conn.commit()
+        credential_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(user_credentials)")).fetchall()]
+        if credential_cols and "all_dossiers" not in credential_cols:
+            # Les comptes créés avant les droits par dossier voyaient tout : ils gardent cet accès
+            conn.execute(text("ALTER TABLE user_credentials ADD COLUMN all_dossiers BOOLEAN NOT NULL DEFAULT 1"))
             conn.commit()
         entry_line_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(entry_lines)")).fetchall()]
         if entry_line_cols:
@@ -111,6 +119,10 @@ async def lifespan(app: FastAPI):
         relink_moved_documents(db)
     finally:
         db.close()
+    if is_server_mode():
+        code = prepare_first_start()
+        if code:
+            print(f"\n  PREMIER DÉMARRAGE : code à saisir dans le navigateur : {code}\n", flush=True)
     start_auto_backup()
     yield
 
@@ -128,20 +140,27 @@ async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
+    if is_server_mode():
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     return response
 
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[],
-    allow_origin_regex=dev_origin_regex(),
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-# Ajouté en dernier, donc exécuté en premier
-app.add_middleware(LocalAccessMiddleware)
+if is_server_mode():
+    # Interface et API partagent la même adresse : la session remplace le filtre d'accès local.
+    app.add_middleware(ServerAuthMiddleware)
+else:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[],
+        allow_origin_regex=dev_origin_regex(),
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    # Ajouté en dernier, donc exécuté en premier
+    app.add_middleware(LocalAccessMiddleware)
 
 
+app.include_router(auth.router)
 app.include_router(companies.router)
 app.include_router(accounting.router)
 app.include_router(statements.router)

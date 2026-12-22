@@ -24,6 +24,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
+from ..auth.context import is_server_mode
+from ..auth.service import reinstate_accounts, snapshot_accounts
 from ..database import BACKUPS_DIR, DATA_DIR, DB_PATH, Base, SessionLocal, engine, get_db
 from ..models import Company, GedDocument, JournalEntry
 from ..seed import ensure_default_users, seed_demo_companies
@@ -349,6 +351,8 @@ async def restore_backup(file: UploadFile = File(...)):
         # Sauvegarde de sécurité automatique avant écrasement
         safety_backup = create_local_snapshot(prefix="zlcompta-avant-restauration") if DB_PATH.exists() else None
 
+        accounts = snapshot_accounts() if is_server_mode() else []
+
         _replace_database(extracted_db)
 
         extracted_key = tmp_root / EDI_KEY_FILE.name
@@ -385,6 +389,8 @@ async def restore_backup(file: UploadFile = File(...)):
             companies_count = db.query(Company).count()
         finally:
             db.close()
+        if is_server_mode():
+            reinstate_accounts(accounts)
 
     return {
         "status": "restored",
@@ -397,6 +403,7 @@ async def restore_backup(file: UploadFile = File(...)):
 @router.post("/reset")
 def reset_database_clean():
     safety_backup = create_local_snapshot(prefix="zlcompta-avant-reset") if DB_PATH.exists() else None
+    accounts = snapshot_accounts() if is_server_mode() else []
 
     _replace_database(":memory:")
 
@@ -411,6 +418,8 @@ def reset_database_clean():
         ensure_default_users(db)
     finally:
         db.close()
+    if is_server_mode():
+        reinstate_accounts(accounts)
 
     return {
         "status": "reset",

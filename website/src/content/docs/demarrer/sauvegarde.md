@@ -2,7 +2,7 @@
 title: "Sauvegarde et restauration"
 description: "Sauvegarder, restaurer ou réinitialiser la base ZLCompta."
 sidebar:
-  order: 7
+  order: 8
 ---
 
 Le bouton **Sauvegarde** de la barre du haut ouvre la fenêtre *Sauvegarde, Restauration & Base de données*.

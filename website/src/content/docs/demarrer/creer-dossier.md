@@ -2,7 +2,7 @@
 title: "Créer un dossier par SIREN"
 description: "Créer un dossier client avec remplissage automatique depuis l'INSEE."
 sidebar:
-  order: 5
+  order: 6
 ---
 
 Le bouton **Nouveau dossier** (barre du haut ou Portefeuille Cabinet) ouvre la fenêtre de création.

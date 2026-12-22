@@ -18,6 +18,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from ..actor import current_actor_name
+from ..auth.context import current_user
 from ..database import get_db
 from ..models import Company, EdiConfiguration, EdiSoftwareProfile, EdiTransmission
 from ..services.edi.adapters import EdiAdapterTransportError, resolve_edi_adapter
@@ -141,6 +142,7 @@ def _serialize_config(
             "updated_at": None,
             **sw_dict,
         }
+    me = current_user()  # l'identifiant partenaire n'est montré qu'à l'expert-comptable
     return {
         "id": cfg.id,
         "scope": scope,
@@ -150,7 +152,7 @@ def _serialize_config(
         "endpoint_url": cfg.endpoint_url or (
             "https://ws.jedeclare.com/v2" if cfg.partner == "JEDECLARE" else "https://api.net-declaration.fr/v1"
         ),
-        "login": cfg.login or "",
+        "login": (cfg.login or "") if me is None or me.is_admin else "",
         "has_password": bool(cfg.encrypted_password),
         "sender_siret": cfg.sender_siret or "",
         "partner_number": cfg.partner_number or "",

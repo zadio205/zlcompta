@@ -34,3 +34,5 @@ backend/data/*.db-wal
 backend/data/backups/
 backend/data/logs/
 backend/data/ged/
+backend/data/tls/
+backend/data/code-premier-demarrage.txt
