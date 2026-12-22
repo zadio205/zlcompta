@@ -6,9 +6,11 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
+    text,
 )
 from sqlalchemy.orm import relationship
 from .database import Base
@@ -125,6 +127,17 @@ class Journal(Base):
 
 class JournalEntry(Base):
     __tablename__ = "journal_entries"
+    __table_args__ = (
+        # Dernier rempart : deux écritures validées ne peuvent pas porter le même numéro
+        Index(
+            "uq_journal_entries_num_valide",
+            "fiscal_year_id",
+            "journal_code",
+            "ecriture_num",
+            unique=True,
+            sqlite_where=text("status = 'VALIDE'"),
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)

@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from .actor import set_current_actor
-from .database import Base, SessionLocal, engine
+from .database import Base, SessionLocal, create_validated_num_index, engine
 from .routers import accounting, ai_agent, assets_tax_pdf, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite
 from .seed import seed_database
 
@@ -75,6 +75,9 @@ def _run_lightweight_migrations():
                 if col_name not in leasing_cols:
                     conn.execute(text(f"ALTER TABLE leasing_contracts ADD COLUMN {col_name} {col_def}"))
             conn.commit()
+
+
+        create_validated_num_index(conn)
 
 
 @asynccontextmanager

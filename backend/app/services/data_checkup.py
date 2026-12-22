@@ -11,6 +11,8 @@ from typing import List, Optional
 from sqlalchemy.orm import Session
 
 from ..models import BankConnection, BankTransaction, Company, EdiTransmission, FiscalYear, JournalEntry, LabAssessment, TaxFormAdjustment
+from ..database import create_validated_num_index
+from .accounting import renumber_duplicate_entries
 from .cabinet import is_demo_company
 from .edi.transmission_status import LEGACY_FAKE_STATUSES, STATUS_GENERATED
 from .paf import append_audit_block
@@ -65,7 +67,7 @@ def _check_company(db: Session, company: Company, clean: bool) -> List[dict]:
         if any((getattr(adj, k) or 0) != v for k, v in _OLD_TAX_VALUES.items()):
             continue
         fy = years.get(adj.fiscal_year_id)
-        add("RETRAITEMENTS", f"Retraitements fiscaux jamais saisis, exercice {fy.label if fy else ''}".strip())
+        add("RETRAITEMENTS", f"Retraitements fiscaux jamais saisis ({fy.label if fy else 'exercice inconnu'})")
         if clean:
             for k in _OLD_TAX_VALUES:
                 setattr(adj, k, 0)
@@ -126,6 +128,14 @@ def _check_company(db: Session, company: Company, clean: bool) -> List[dict]:
         if clean:
             for tx in fake_edi:
                 tx.status, tx.contrl_ack, tx.autack_signature = STATUS_GENERATED, None, None
+
+    duplicates = renumber_duplicate_entries(db, company.id, apply=clean)
+    if duplicates["fixable"]:
+        nums = ", ".join(sorted(set(duplicates["fixable"]))[:5])
+        add("NUMEROS_EN_DOUBLE", f"Numéros portés par plusieurs écritures validées : {nums}", len(duplicates["fixable"]))
+    if duplicates["closed"]:
+        nums = ", ".join(sorted(set(duplicates["closed"]))[:5])
+        add("NUMEROS_EN_DOUBLE_CLOTURE", f"Numéros en double dans un exercice clôturé : {nums}", len(duplicates["closed"]), "VERIFIER")
     return items
 
 
@@ -152,6 +162,7 @@ def run_checkup(db: Session, *, clean: bool = False, company_id: Optional[int] =
             )
     if clean:
         db.commit()
+        create_validated_num_index(db.connection())
     return {
         "to_fix_count": sum(1 for d in dossiers for i in d["items"] if i["action"] == "CORRIGER"),
         "to_review_count": sum(1 for d in dossiers for i in d["items"] if i["action"] == "VERIFIER"),

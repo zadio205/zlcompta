@@ -843,11 +843,24 @@ def import_fec_file(
         target_supplier_prefix=target_supplier_prefix,
         target_client_prefix=target_client_prefix,
     )
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not fy:
+        raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
+    if parsed["start_date"] < fy.start_date or parsed["end_date"] > fy.end_date:
+        # Tout ou rien : un import partiel fausserait la balance
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Ce FEC va du {parsed['start_date']:%d/%m/%Y} au {parsed['end_date']:%d/%m/%Y}, "
+                f"alors que l'exercice {fy.label} va du {fy.start_date:%d/%m/%Y} au {fy.end_date:%d/%m/%Y}. "
+                "Aucune écriture n'a été importée : choisissez l'exercice correspondant."
+            ),
+        )
     master_stats = _ensure_fec_master_data(db, company_id, parsed)
 
     imported_entries = 0
     imported_lines = 0
-    skipped = 0
+    skipped_details: List[dict] = []
     piece_ref_to_entries: Dict[str, List[JournalEntry]] = defaultdict(list)
 
     for (jcode, enum), rows in parsed["grouped_entries"].items():
@@ -900,8 +913,8 @@ def import_fec_file(
             imported_lines += len(entry_lines)
             if piece_ref:
                 piece_ref_to_entries[_normalize_piece_key(piece_ref)].append(entry)
-        except Exception:
-            skipped += 1
+        except HTTPException as exc:
+            skipped_details.append({"journal_code": jcode, "ecriture_num": enum, "reason": exc.detail})
 
     db.commit()
 
@@ -941,7 +954,8 @@ def import_fec_file(
     return {
         "imported_entries": imported_entries,
         "imported_lines": imported_lines,
-        "skipped_entries": skipped,
+        "skipped_entries": len(skipped_details),
+        "skipped_details": skipped_details[:50],
         "millesime": parsed["millesime"],
         "start_date": str(parsed["start_date"]),
         "end_date": str(parsed["end_date"]),

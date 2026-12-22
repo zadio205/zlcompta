@@ -36,7 +36,7 @@ def check_pre_closing(db: Session, company_id: int, fiscal_year_id: int) -> dict
     )
     checks = [
         {"code": "BALANCE", "label": "Équilibre Bilan Actif = Passif", "ok": abs(stmts["bilan"]["ecart_equilibre"]) < 0.05},
-        {"code": "FEC", "label": "Conformité FEC 18 colonnes DGFiP", "ok": fec_report["dgfip_compliant"]},
+        {"code": "FEC", "label": "FEC sans erreur bloquante (18 colonnes)", "ok": not fec_report["errors"]},
         {"code": "PAF", "label": "Intégrité Chaîne PAF SHA-256", "ok": paf["is_intact"]},
     ]
     can_close = all(c["ok"] for c in checks) and not fy.is_closed
@@ -79,6 +79,7 @@ def close_fiscal_year_and_open_next(
             JournalEntry.fiscal_year_id == fiscal_year_id,
             JournalEntry.status != "VALIDE",
         )
+        .order_by(JournalEntry.ecriture_date.asc(), JournalEntry.id.asc())
         .all()
     )
     for e in open_entries:
