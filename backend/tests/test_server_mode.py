@@ -163,6 +163,15 @@ def test_collaborator_rights_and_identity(server, dossier):
     assert (block["actor_name"], block["actor_role"]) == ("Lucas Bernard", "COLLABORATEUR")
 
 
+def test_edi_login_is_hidden_from_collaborators(server):
+    with closing(server.admin()) as a:
+        r = a.put("/api/edi-edificas/config", json={"partner": "JEDECLARE", "login": "cabinet-edi", "password": "secret"})
+        assert r.status_code == 200, r.text
+        assert a.get("/api/edi-edificas/config").json()["login"] == "cabinet-edi"
+    seen = server.collaborator("edi.col", "Eddy").get("/api/edi-edificas/config")
+    assert seen.status_code == 200 and "cabinet-edi" not in seen.text
+
+
 def _entry(fy_id, amount, validate=False):
     return {
         "fiscal_year_id": fy_id, "journal_code": "OD", "ecriture_date": "2025-06-15", "piece_ref": f"T{amount}",
@@ -236,6 +245,25 @@ def test_restoring_a_desktop_backup_keeps_server_accounts(server, dossier, tmp_p
     with closing(server.admin()) as a:
         assert a.get("/api/companies").json()
         assert a.get("/api/auth/status").json()["setup_required"] is False
+
+
+def test_restore_and_reset_keep_other_processes_on_the_live_database(server, dossier):
+    """Le serveur MCP garde la base ouverte dans un autre processus : ses écritures doivent rester visibles."""
+    count = "SELECT count(*) FROM companies"
+    with closing(sqlite3.connect(server.data_dir / "zlcompta.db", timeout=15)) as other:
+        before = other.execute(count).fetchone()[0]
+        with closing(server.admin()) as a:
+            backup = a.get("/api/system/backup/download").content
+            assert a.post("/api/system/reset").status_code == 200
+        assert other.execute(count).fetchone()[0] == 0
+        with closing(server.admin()) as a:
+            assert a.post("/api/system/backup/restore", files={"file": ("b.zip", backup)}).status_code == 200
+        assert other.execute(count).fetchone()[0] == before
+        other.execute("UPDATE companies SET name = 'Écrit par le MCP' WHERE id = ?", (dossier[0],))
+        other.commit()
+        assert other.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    with closing(server.admin()) as a:
+        assert "Écrit par le MCP" in [c["name"] for c in a.get("/api/companies").json()]
 
 
 def test_daily_backup_and_restart(server):

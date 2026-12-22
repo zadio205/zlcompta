@@ -14,6 +14,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -153,14 +154,26 @@ def _validate_sqlite_file(db_file: Path) -> None:
         conn.close()
 
 
-def _cleanup_wal_files() -> None:
-    for suffix in ("-wal", "-shm"):
-        p = Path(f"{DB_PATH}{suffix}")
-        if p.exists():
-            try:
-                p.unlink()
-            except OSError:
-                pass
+def _replace_database(source: Path | str) -> None:
+    """Remplace le contenu de la base par celui de `source`, dans une seule transaction SQLite.
+
+    Le fichier n'est jamais supprimé ni recopié à la main : le serveur MCP peut l'avoir ouvert dans un autre
+    processus, et ses écritures seraient perdues ou mêlées à l'ancien journal WAL.
+    """
+    deadline = time.monotonic() + 15
+
+    def give_up_if_locked(_status: int, _remaining: int, _total: int) -> None:
+        if time.monotonic() > deadline:
+            raise HTTPException(status_code=503, detail="La base est occupée par un autre programme : réessayez dans un instant.")
+
+    engine.dispose()
+    src_conn = sqlite3.connect(str(source))
+    dst_conn = sqlite3.connect(str(DB_PATH))
+    try:
+        src_conn.backup(dst_conn, progress=give_up_if_locked)
+    finally:
+        dst_conn.close()
+        src_conn.close()
 
 
 @router.get("/info")
@@ -309,11 +322,7 @@ async def restore_backup(file: UploadFile = File(...)):
 
         accounts = snapshot_accounts() if is_server_mode() else []
 
-        # Fermer proprement le pool SQLAlchemy avant remplacement
-        engine.dispose()
-        _cleanup_wal_files()
-
-        shutil.copy2(extracted_db, DB_PATH)
+        _replace_database(extracted_db)
 
         if extracted_ged is not None:
             ged_target = DATA_DIR / "ged"
@@ -356,10 +365,7 @@ def reset_database_clean():
     safety_backup = _create_local_snapshot(prefix="zlcompta-avant-reset") if DB_PATH.exists() else None
     accounts = snapshot_accounts() if is_server_mode() else []
 
-    engine.dispose()
-    _cleanup_wal_files()
-    if DB_PATH.exists():
-        DB_PATH.unlink()
+    _replace_database(":memory:")
 
     ged_dir = DATA_DIR / "ged"
     if ged_dir.is_dir():
