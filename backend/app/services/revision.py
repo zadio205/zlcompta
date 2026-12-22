@@ -17,7 +17,7 @@ from ..actor import current_actor_name
 from ..database import take_write_lock
 from ..models import Account, AccountRevisionState, EntryLine, FiscalYear, JournalEntry, RevisionCycle
 from ..schemas import CutoffCreateRequest, JournalEntryCreate
-from .accounting import compute_trial_balance, create_journal_entry
+from .accounting import compute_trial_balance, create_journal_entry, release_lettrage
 from .continuous import generate_cutoff_entry
 from .paf import append_audit_block
 from .tva import RATE_LABELS, compute_vat, is_opening, is_vat_settlement
@@ -1027,6 +1027,8 @@ def reclassify_single_line(db: Session, company_id: int, line_id: int, new_accou
         raise HTTPException(status_code=400, detail="Compte 79x interdit en PCG 2025 (ANC 2022-06).")
     acc = db.query(Account).filter(Account.company_id == company_id, Account.number == new_account_num).first()
     old_acc = line.account_num
+    if new_account_num != old_acc:
+        release_lettrage(db, company_id, [line])
     line.account_num = new_account_num
     line.account_label = acc.label if acc else f"Compte {new_account_num}"
     db.commit()

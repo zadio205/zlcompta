@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel
 from sqlalchemy.orm import Session, lazyload
 from ..actor import current_actor_name
 from ..auth.context import current_user, require_expert_comptable
@@ -35,6 +34,7 @@ from ..models import (
     SupplierOcrRule,
     ThirdParty,
 )
+from ..schemas import ApiModel
 from ..services.crm_billing import (
     compute_aged_balance,
     ensure_doc_number_free,
@@ -109,7 +109,7 @@ router = APIRouter(prefix="/api", tags=["ZLCompta v3 — Suite Complète Cabinet
 
 
 # === 1. RÉVISION PAR CYCLES & CADRAGE TVA ===
-class RevisionUpdateReq(BaseModel):
+class RevisionUpdateReq(ApiModel):
     status: Optional[str] = None
     reviewer_comment: Optional[str] = None
     client_question: Optional[str] = None
@@ -138,7 +138,7 @@ def api_patch_cycle(company_id: int, cycle_id: int, payload: RevisionUpdateReq, 
     )
 
 
-class TvaOdGenerateReq(BaseModel):
+class TvaOdGenerateReq(ApiModel):
     fiscal_year_id: int
     mode: str = "CA3"  # CA3 | REGULARISATION
     period_label: Optional[str] = None
@@ -169,18 +169,18 @@ def api_generate_tva_od(
     )
 
 
-class RevisionSettingsReq(BaseModel):
+class RevisionSettingsReq(ApiModel):
     materiality_amount: float = 500.0
     materiality_pct_ca: float = 1.0
 
 
-class TvaLockReq(BaseModel):
+class TvaLockReq(ApiModel):
     fiscal_year_id: int
     period_code: str
     exigibilite: str = "DEBITS"
 
 
-class CutoffProrataReq(BaseModel):
+class CutoffProrataReq(ApiModel):
     fiscal_year_id: int
     cutoff_type: str  # CCA | PCA | FNP | FAE
     base_account: str
@@ -192,7 +192,7 @@ class CutoffProrataReq(BaseModel):
     auto_extourne_n1: bool = True
 
 
-class DoubtfulReceivableReq(BaseModel):
+class DoubtfulReceivableReq(ApiModel):
     fiscal_year_id: int
     client_name: str
     amount_ttc: float
@@ -319,7 +319,7 @@ def api_company_anomalies(company_id: int, fiscal_year_id: int = Query(...), db:
 
 
 # === 2. IMPORT FEC, OD PAIE, LETTRAGE AUTO & RÉIMPUTATION ===
-class PayrollOdReq(BaseModel):
+class PayrollOdReq(ApiModel):
     fiscal_year_id: int
     period_label: str
     od_date: date
@@ -329,7 +329,7 @@ class PayrollOdReq(BaseModel):
     pas_impot_source: float = 0.0
 
 
-class ReclassifyReq(BaseModel):
+class ReclassifyReq(ApiModel):
     fiscal_year_id: int
     from_account: str
     to_account: str
@@ -400,7 +400,7 @@ def api_mass_reclassify(company_id: int, payload: ReclassifyReq, db: Session = D
 
 
 # === 3. OCR FACTURES + VISIONNEUSE PDF + GED ===
-class SupplierOcrRuleReq(BaseModel):
+class SupplierOcrRuleReq(ApiModel):
     siren: str
     supplier_name: str = ""
     default_account_num: str
@@ -408,7 +408,7 @@ class SupplierOcrRuleReq(BaseModel):
     default_tva_rate: float = 20.0
 
 
-class GedBatchBookItem(BaseModel):
+class GedBatchBookItem(ApiModel):
     doc_id: int
     account_num: Optional[str] = None
     journal_code: Optional[str] = "AC"
@@ -423,28 +423,28 @@ class GedBatchBookItem(BaseModel):
     memorize_rule: bool = True
 
 
-class GedBatchBookReq(BaseModel):
+class GedBatchBookReq(ApiModel):
     fiscal_year_id: int
     items: List[GedBatchBookItem]
 
 
-class GedUpdateReq(BaseModel):
+class GedUpdateReq(ApiModel):
     category: Optional[str] = None
     folder: Optional[str] = None
     status: Optional[str] = None
     ocr_data: Optional[dict] = None
 
 
-class GedAttachReq(BaseModel):
+class GedAttachReq(ApiModel):
     entry_id: int
 
 
-class GedDuplicateDecisionReq(BaseModel):
+class GedDuplicateDecisionReq(ApiModel):
     decision: str
     detach_if_linked: bool = False
 
 
-class GedFixDirectionsReq(BaseModel):
+class GedFixDirectionsReq(ApiModel):
     doc_ids: Optional[List[int]] = None
 
 
@@ -960,7 +960,7 @@ def api_ged_preview_page(company_id: int, doc_id: int, page_num: int, db: Sessio
 
 
 # === 4. EMPRUNTS / ICNE & ANALYTIQUE / BUDGETS ===
-class LoanCreateReq(BaseModel):
+class LoanCreateReq(ApiModel):
     name: str
     lender: str
     principal: float
@@ -978,7 +978,7 @@ class LoanCreateReq(BaseModel):
     custom_schedule: Optional[List[dict]] = None
 
 
-class LoanUpdateReq(BaseModel):
+class LoanUpdateReq(ApiModel):
     name: Optional[str] = None
     lender: Optional[str] = None
     principal: Optional[float] = None
@@ -997,7 +997,7 @@ class LoanUpdateReq(BaseModel):
     clear_custom_schedule: bool = False
 
 
-class LeasingCreateReq(BaseModel):
+class LeasingCreateReq(ApiModel):
     name: str
     lessor: str = "Crédit-Bailleur"
     contract_type: str = "MOBILIER"
@@ -1018,7 +1018,7 @@ class LeasingCreateReq(BaseModel):
     custom_schedule: Optional[List[dict]] = None
 
 
-class LeasingUpdateReq(BaseModel):
+class LeasingUpdateReq(ApiModel):
     name: Optional[str] = None
     lessor: Optional[str] = None
     contract_type: Optional[str] = None
@@ -1040,13 +1040,13 @@ class LeasingUpdateReq(BaseModel):
     clear_custom_schedule: bool = False
 
 
-class FecSuggestionsApplyReq(BaseModel):
+class FecSuggestionsApplyReq(ApiModel):
     assets: List[dict] = []
     loans: List[dict] = []
     leasings: List[dict] = []
 
 
-class AnalyticAllocReq(BaseModel):
+class AnalyticAllocReq(ApiModel):
     fiscal_year_id: int
     axis_name: str
     tag_code: str
@@ -1054,7 +1054,7 @@ class AnalyticAllocReq(BaseModel):
     amount: float
 
 
-class BudgetCreateReq(BaseModel):
+class BudgetCreateReq(ApiModel):
     fiscal_year_id: int
     account_num: str
     label: str
@@ -1165,7 +1165,7 @@ def api_add_budget(company_id: int, payload: BudgetCreateReq, db: Session = Depe
 
 
 # === 5. CRM TIERS, FICHE CLIENT 360°, DEVIS -> FACTURE -> AVOIR & BALANCE ÂGÉE ===
-class ThirdPartyReq(BaseModel):
+class ThirdPartyReq(ApiModel):
     party_type: str = "CLIENT"
     code_aux: str
     name: str
@@ -1189,7 +1189,7 @@ class ThirdPartyReq(BaseModel):
     kyc_risk_level: str = "FAIBLE"
 
 
-class ThirdPartyUpdateReq(BaseModel):
+class ThirdPartyUpdateReq(ApiModel):
     party_type: Optional[str] = None
     code_aux: Optional[str] = None
     name: Optional[str] = None
@@ -1241,7 +1241,7 @@ def _serialize_party(p: ThirdParty) -> dict:
     }
 
 
-class CommercialDocReq(BaseModel):
+class CommercialDocReq(ApiModel):
     fiscal_year_id: int
     third_party_id: int
     doc_type: str = "DEVIS"
@@ -1491,7 +1491,7 @@ def api_remind_doc(company_id: int, doc_id: int, db: Session = Depends(get_db)):
 
 
 # === 6. NDF / IK, MULTI-DEVISES (476/477), CONSOLIDATION & LAB / KYC ===
-class ExpenseReq(BaseModel):
+class ExpenseReq(ApiModel):
     fiscal_year_id: int
     employee_name: str
     report_date: date
@@ -1503,7 +1503,7 @@ class ExpenseReq(BaseModel):
     tva_recoverable: float = 0.0
 
 
-class FxOpReq(BaseModel):
+class FxOpReq(ApiModel):
     fiscal_year_id: int
     op_type: str = "CREANCE_CLIENT"
     reference: str
@@ -1514,7 +1514,7 @@ class FxOpReq(BaseModel):
     closing_rate: float
 
 
-class LabUpdateReq(BaseModel):
+class LabUpdateReq(ApiModel):
     beneficial_owner: str
     rbe_verified: bool = True
     pep_exposed: bool = False
@@ -1653,7 +1653,7 @@ def api_lab_pdf(company_id: int, db: Session = Depends(get_db)):
 
 
 # === ENDPOINTS INTERACTIFS RÉVISION COMPTE PAR COMPTE, EMPRUNTS & CONSOLIDATION ===
-class AccountRevisionReq(BaseModel):
+class AccountRevisionReq(ApiModel):
     status: Optional[str] = None
     note: Optional[str] = None
     client_question: Optional[str] = None
@@ -1661,11 +1661,11 @@ class AccountRevisionReq(BaseModel):
     reviewed_by: Optional[str] = None
 
 
-class ReclassifyLineReq(BaseModel):
+class ReclassifyLineReq(ApiModel):
     new_account_num: str
 
 
-class RevisionOdReq(BaseModel):
+class RevisionOdReq(ApiModel):
     fiscal_year_id: int
     od_type: str  # CCA, PCA, FNP, FAE, PROVISION, RECLASSEMENT
     account_num: str

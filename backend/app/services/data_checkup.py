@@ -10,9 +10,10 @@ from collections import defaultdict
 from datetime import date
 from typing import List, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ..models import BankConnection, BankTransaction, Company, EdiTransmission, FiscalYear, JournalEntry, LabAssessment, RevisionCycle, TaxFormAdjustment
+from ..models import BankConnection, BankTransaction, Company, EdiTransmission, EntryLine, FiscalYear, JournalEntry, LabAssessment, RevisionCycle, TaxFormAdjustment
 from ..database import create_unique_index, create_validated_num_index, engine
 from .accounting import renumber_duplicate_entries
 from .cabinet import is_demo_company
@@ -198,6 +199,19 @@ def _check_company(db: Session, company: Company, clean: bool) -> List[dict]:
         if doubles:
             what = "Cycles de révision remplis" if model is RevisionCycle else "Retraitements fiscaux remplis"
             add("FICHES_EN_DOUBLE", f"{what} deux fois, avec des contenus différents", len(doubles), "VERIFIER")
+
+    alone = (
+        db.query(EntryLine.account_num, EntryLine.ecriture_let)
+        .join(JournalEntry)
+        .filter(JournalEntry.company_id == company.id, EntryLine.ecriture_let != "")
+        .group_by(EntryLine.account_num, EntryLine.ecriture_let)
+        .having(func.count() == 1, func.abs(func.sum(EntryLine.debit - EntryLine.credit)) > 0.009)
+        .all()
+    )
+    if alone:
+        # Peut aussi venir d'un FEC importé dont l'autre côté est dans un exercice absent : on signale seulement
+        examples = ", ".join(f"{num} ({code})" for num, code in alone[:5])
+        add("LETTRAGE_SEUL", f"Lignes lettrées sans contrepartie, à délettrer si la facture reste due : {examples}", len(alone), "VERIFIER")
 
     duplicates = renumber_duplicate_entries(db, company.id, apply=clean)
     if duplicates["fixable"]:

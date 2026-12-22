@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from ..database import DATA_DIR, take_write_lock
 from ..models import Account, Company, FiscalYear, GedDocument, JournalEntry, SupplierOcrRule, ThirdParty
 from ..schemas import JournalEntryCreate
-from .accounting import create_journal_entry, extourne_entry
+from .accounting import create_journal_entry, extourne_entry, release_lettrage
 from .ocr_engine import (
     _FALSE_INVOICE_WORDS,
     _find_vision_ocr_binary,
@@ -1106,6 +1106,7 @@ def audit_and_fix_ged_directions(
                     extourned_entries.append({"entry_id": old_eid, "ecriture_num": old_entry.ecriture_num, "extourne_num": ext.ecriture_num})
                 else:
                     deleted_open_entries.append({"entry_id": old_eid, "ecriture_num": old_entry.ecriture_num})
+                    release_lettrage(db, company_id, old_entry.lines)
                     db.delete(old_entry)
                     db.flush()
                     db.refresh(doc)  # la suppression vient de libérer la pièce en base

@@ -1,17 +1,29 @@
+import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import StatementError
 from .access import LocalAccessMiddleware, dev_origin_regex
 from .actor import set_current_actor
 from .auth.context import is_server_mode
 from .auth.middleware import ServerAuthMiddleware
 from .auth.service import prepare_first_start
-from .database import Base, SessionLocal, create_validated_num_index, engine, release_missing_entry_links
+from .database import (
+    Base,
+    NotANumber,
+    SessionLocal,
+    clear_unreadable_amounts,
+    create_validated_num_index,
+    engine,
+    release_missing_entry_links,
+)
 from .routers import accounting, ai_agent, assets_tax_pdf, auth, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite
 from .seed import seed_database
 from .services.data_checkup import remove_empty_duplicates
@@ -110,6 +122,7 @@ def _run_lightweight_migrations():
             conn.commit()
         create_validated_num_index(conn)
         release_missing_entry_links(conn)
+        clear_unreadable_amounts(conn)
     with SessionLocal() as db:
         remove_empty_duplicates(db)
 
@@ -138,6 +151,21 @@ app = FastAPI(
     description="PCG 2025 (ANC 2022-06), Millésimes 2024-2026, EDI-TDFC/TVA/PAIEMENT EDIFACT D00B, FEC 18 colonnes, Audit Benford, PAF SHA-256, Continuous Accounting, Dual-Ledger IFRS, Carbone/CARE & Factur-X.",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def refuse_invalid_request(_request: Request, exc: RequestValidationError):
+    # La réponse par défaut reprend la valeur reçue et échoue si c'est NaN, qui n'existe pas en JSON
+    detail = json.loads(json.dumps(jsonable_encoder(exc.errors())), parse_constant=str)
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
+@app.exception_handler(StatementError)
+async def refuse_unreadable_amount(_request: Request, exc: StatementError):
+    if isinstance(exc.orig, NotANumber):
+        return JSONResponse(status_code=400, content={"detail": str(exc.orig)})
+    raise exc
+
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):

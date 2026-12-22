@@ -2,7 +2,6 @@ import json
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..millesimes import (
@@ -13,7 +12,7 @@ from ..millesimes import (
     save_millesime_pack,
 )
 from ..models import EdiTransmission
-from ..schemas import EdiGenerateRequest
+from ..schemas import ApiModel, EdiGenerateRequest
 from ..services.edi import (
     compute_liasse_fiscale,
     compute_tva_declaration,
@@ -31,12 +30,12 @@ plaquette_router = APIRouter(prefix="/api/companies/{company_id}/plaquette", tag
 millesimes_router = APIRouter(prefix="/api/millesimes", tags=["Gestionnaire de Millésimes DGFiP"])
 
 
-class PlaquetteSelectionReq(BaseModel):
+class PlaquetteSelectionReq(ApiModel):
     fiscal_year_id: int
     selected_codes: List[str] = []
 
 
-class MillesimeCloneReq(BaseModel):
+class MillesimeCloneReq(ApiModel):
     from_year: int = 2026
     to_year: int = 2027
     label: Optional[str] = None
@@ -45,7 +44,7 @@ class MillesimeCloneReq(BaseModel):
     campaign_open_paiement: Optional[str] = None
 
 
-class MillesimeUpdateReq(BaseModel):
+class MillesimeUpdateReq(ApiModel):
     label: Optional[str] = None
     campaign_open_tdfc: Optional[str] = None
     campaign_open_tva: Optional[str] = None

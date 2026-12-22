@@ -1,5 +1,5 @@
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 from typing import Dict, List, Optional
 from fastapi import HTTPException
@@ -438,7 +438,32 @@ def _lettrage_group(db: Session, company_id: int, line: EntryLine) -> List[Entry
     return rows
 
 
+def release_lettrage(db: Session, company_id: int, lines: List[EntryLine], *, together: bool = False) -> None:
+    """
+    Délettre les groupes de ces lignes, qui vont disparaître ou changer : sinon l'autre côté paraîtrait encore soldé.
+
+    Avec `together`, un groupe entièrement compris dans ces lignes reste lettré.
+    """
+    ids = {l.id for l in lines}
+    for line in lines:
+        if not line.ecriture_let:
+            continue
+        group = _lettrage_group(db, company_id, line)
+        if together and ids.issuperset(l.id for l in group):
+            continue
+        _refuse_closed_lettrage(db, group)
+        for l in group:
+            l.ecriture_let, l.date_let = "", None
+        db.flush()
+
+
+def _line_key(l) -> tuple:
+    """Ce qui doit rester identique pour qu'une ligne modifiée garde son lettrage et son pointage."""
+    return l.account_num, l.comp_aux_num or "", round(l.debit or 0.0, 2), round(l.credit or 0.0, 2)
+
+
 def apply_lettrage(db: Session, company_id: int, line_ids: List[int], letter_code: Optional[str] = None) -> dict:
+    take_write_lock(db, company_id)  # une des écritures peut être en cours de suppression
     lines = (
         db.query(EntryLine)
         .join(JournalEntry)
@@ -489,6 +514,7 @@ def unlettrage_lines(
     letter_code: Optional[str] = None,
 ) -> dict:
     """Délettre le groupe des lignes sélectionnées, ou celui d'un code de lettrage."""
+    take_write_lock(db, company_id)
     q = db.query(EntryLine).join(JournalEntry).filter(JournalEntry.company_id == company_id, EntryLine.ecriture_let != "")
     if line_ids:
         selected = q.filter(EntryLine.id.in_(line_ids)).all()
@@ -1144,9 +1170,22 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
     entry.piece_date = data.piece_date or data.ecriture_date
     entry.label = data.label
 
-    # Replace lines cleanly
+    # Les lignes sont remplacées ; celles qui gardent compte, tiers et montant gardent lettrage et pointage
+    wanted = Counter(_line_key(l) for l in data.lines)
+    kept, changed = defaultdict(list), []
+    for old in sorted(entry.lines, key=lambda l: not l.ecriture_let):
+        if wanted[_line_key(old)] > len(kept[_line_key(old)]):
+            kept[_line_key(old)].append(old)
+        else:
+            changed.append(old)
+    release_lettrage(db, company_id, changed)
+    marks = {
+        key: [{"ecriture_let": o.ecriture_let, "date_let": o.date_let, "is_pointed": o.is_pointed} for o in olds]
+        for key, olds in kept.items()
+    }
     db.query(EntryLine).filter(EntryLine.entry_id == entry.id).delete()
     for l in data.lines:
+        same = marks.get(_line_key(l))
         acc = accounts_map.get(l.account_num)
         acc_label = l.account_label or (acc.label if acc else f"Compte {l.account_num}")
         db.add(
@@ -1162,6 +1201,7 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
                 montant_devise=l.montant_devise,
                 idevise=l.idevise,
                 tva_rate=l.tva_rate,
+                **(same.pop(0) if same else {}),
             )
         )
     db.commit()
@@ -1195,6 +1235,7 @@ def delete_open_entry(db: Session, company_id: int, entry_id: int) -> dict:
             detail=f"Période de TVA {locked.period_code} verrouillée : suppression interdite.",
         )
     num = entry.ecriture_num
+    release_lettrage(db, company_id, entry.lines)
     db.delete(entry)
     db.commit()
     return {"deleted": True, "ecriture_num": num}

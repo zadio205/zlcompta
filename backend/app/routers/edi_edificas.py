@@ -15,12 +15,13 @@ from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy.orm import Session
 from ..actor import current_actor_name
 from ..auth.context import current_user
 from ..database import get_db
 from ..models import Company, EdiConfiguration, EdiSoftwareProfile, EdiTransmission
+from ..schemas import ApiModel
 from ..services.edi.adapters import EdiAdapterTransportError, resolve_edi_adapter
 from ..services.edi.autack import parse_edi_return_interchange
 from ..services.edi.crypto import encrypt_secret
@@ -38,7 +39,7 @@ _validator = EdiValidatorService()
 _builder = EdificasBuilderService()
 
 
-class EdiConfigUpsertRequest(BaseModel):
+class EdiConfigUpsertRequest(ApiModel):
     company_id: Optional[int] = Field(default=None, description="Null = configuration globale Cabinet")
     partner: str = Field(default="JEDECLARE", description="JEDECLARE | NET_DECLARATION")
     environment: str = Field(default="SANDBOX", description="SANDBOX | PRODUCTION")
@@ -58,7 +59,7 @@ class EdiConfigUpsertRequest(BaseModel):
     test_indicator: Optional[bool] = None
 
 
-class EdiValidateBuildRequest(BaseModel):
+class EdiValidateBuildRequest(ApiModel):
     company_id: int
     fiscal_year_id: int
     flow_type: str = Field(default="TDFC", description="TDFC | TVA")
@@ -74,7 +75,7 @@ class EdiSendRequest(EdiValidateBuildRequest):
     transmission_id: Optional[int] = None
 
 
-class EdiSyncAckRequest(BaseModel):
+class EdiSyncAckRequest(ApiModel):
     simulate_outcome: Optional[str] = Field(
         default=None,
         description="En mode SANDBOX : ACS (Accepté DGFiP) ou ARS (Rejeté DGFiP)",

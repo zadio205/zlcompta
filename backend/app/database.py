@@ -1,8 +1,10 @@
+import math
 import os
 from pathlib import Path
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import Float, create_engine, event, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.types import TypeDecorator
 
 _env_data_dir = os.environ.get("ZLCOMPTA_DATA_DIR", "").strip()
 if _env_data_dir:
@@ -43,6 +45,22 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 class Base(DeclarativeBase):
     pass
+
+
+class NotANumber(ValueError):
+    """Montant illisible (« NaN » ou infini)."""
+
+
+class FiniteFloat(TypeDecorator):
+    """Nombre décimal de toutes les tables. SQLite rangerait NaN comme une valeur vide, qui bloque ensuite les écrans."""
+
+    impl = Float
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is not None and not math.isfinite(value):
+            raise NotANumber("Montant illisible : un nombre est attendu.")
+        return value
 
 
 def take_write_lock(db, company_id: int) -> None:
@@ -106,6 +124,16 @@ def _create_triggers(_metadata, conn, **_kw):
     """À chaque `create_all` : base neuve, existante, restaurée ou remise à zéro."""
     for sql in _TRIGGERS:
         conn.exec_driver_sql(sql)
+
+
+def clear_unreadable_amounts(conn) -> None:
+    """Remet à zéro les montants illisibles des brouillards (ancien défaut) : l'écriture, déséquilibrée, reste à corriger."""
+    for col in ("debit", "credit"):
+        conn.exec_driver_sql(
+            f"UPDATE entry_lines SET {col} = 0 WHERE ({col} IS NULL OR abs({col}) = 9e999) "
+            "AND entry_id IN (SELECT id FROM journal_entries WHERE status != 'VALIDE')"
+        )
+    conn.commit()
 
 
 def release_missing_entry_links(conn) -> None:

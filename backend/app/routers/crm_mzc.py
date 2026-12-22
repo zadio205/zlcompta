@@ -9,7 +9,6 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -28,6 +27,7 @@ from ..models import (
     CrmTask,
     ThirdParty,
 )
+from ..schemas import ApiModel
 from ..services.crm_billing import next_doc_number
 from ..services.crm_mzc import (
     _serialize_opportunity,
@@ -59,7 +59,7 @@ router = APIRouter(prefix="/api/companies/{company_id}/crm", tags=["CRM Cabinet 
 # Schémas Pydantic
 # ---------------------------------------------------------------------------
 
-class ProspectIn(BaseModel):
+class ProspectIn(ApiModel):
     raison_sociale: str
     siren: str = ""
     siret: str = ""
@@ -81,11 +81,11 @@ class ProspectIn(BaseModel):
     notes: str = ""
 
 
-class ConvertProspectIn(BaseModel):
+class ConvertProspectIn(ApiModel):
     existing_third_party_id: Optional[int] = None
 
 
-class StageItemIn(BaseModel):
+class StageItemIn(ApiModel):
     id: Optional[int] = None
     nom: str
     ordre: int = 10
@@ -94,11 +94,11 @@ class StageItemIn(BaseModel):
     active: bool = True
 
 
-class StagesBulkIn(BaseModel):
+class StagesBulkIn(ApiModel):
     stages: List[StageItemIn]
 
 
-class OpportunityIn(BaseModel):
+class OpportunityIn(ApiModel):
     prospect_id: int
     stage_id: int
     titre: str
@@ -108,17 +108,17 @@ class OpportunityIn(BaseModel):
     responsable_id: Optional[int] = None
 
 
-class MoveOpportunityIn(BaseModel):
+class MoveOpportunityIn(ApiModel):
     stage_id: int
 
 
-class PropositionLineIn(BaseModel):
+class PropositionLineIn(ApiModel):
     type: str = "tenue"
     libelle: str = ""
     honoraires: float = 0.0
 
 
-class PropositionIn(BaseModel):
+class PropositionIn(ApiModel):
     prospect_id: Optional[int] = None
     third_party_id: Optional[int] = None
     opportunity_id: Optional[int] = None
@@ -133,17 +133,17 @@ class PropositionIn(BaseModel):
     notes: str = ""
 
 
-class DecidePropositionIn(BaseModel):
+class DecidePropositionIn(ApiModel):
     accepted: bool
     motif_refus: str = ""
 
 
-class PropositionToDocIn(BaseModel):
+class PropositionToDocIn(ApiModel):
     fiscal_year_id: int
     doc_type: str = "FACTURE"
 
 
-class ActivityIn(BaseModel):
+class ActivityIn(ApiModel):
     prospect_id: Optional[int] = None
     third_party_id: Optional[int] = None
     type_activite: str = "appel"
@@ -158,7 +158,7 @@ class ActivityIn(BaseModel):
     created_by_id: Optional[int] = None
 
 
-class TaskIn(BaseModel):
+class TaskIn(ApiModel):
     prospect_id: Optional[int] = None
     third_party_id: Optional[int] = None
     titre: str
@@ -169,7 +169,7 @@ class TaskIn(BaseModel):
     assigne_id: Optional[int] = None
 
 
-class TaskPatchIn(BaseModel):
+class TaskPatchIn(ApiModel):
     titre: Optional[str] = None
     description: Optional[str] = None
     echeance: Optional[date] = None
@@ -180,7 +180,7 @@ class TaskPatchIn(BaseModel):
     assigne_id: Optional[int] = None
 
 
-class ReclamationIn(BaseModel):
+class ReclamationIn(ApiModel):
     third_party_id: int
     objet: str
     description: str = ""
@@ -188,14 +188,14 @@ class ReclamationIn(BaseModel):
     responsable_id: Optional[int] = None
 
 
-class ReclamationPatchIn(BaseModel):
+class ReclamationPatchIn(ApiModel):
     statut: Optional[str] = None
     gravite: Optional[str] = None
     resolution: Optional[str] = None
     responsable_id: Optional[int] = None
 
 
-class AutomationRuleIn(BaseModel):
+class AutomationRuleIn(ApiModel):
     nom: str
     declencheur: str
     conditions: List[Dict[str, Any]] = []
@@ -207,17 +207,17 @@ class AutomationRuleIn(BaseModel):
     actif: bool = True
 
 
-class ToggleRuleIn(BaseModel):
+class ToggleRuleIn(ApiModel):
     actif: bool
 
 
-class DecideExecutionIn(BaseModel):
+class DecideExecutionIn(ApiModel):
     accepted: bool
     objet: str = ""
     texte: str = ""
 
 
-class SendReminderIn(BaseModel):
+class SendReminderIn(ApiModel):
     doc_id: int
     destinataire: str = ""
     objet: str = ""

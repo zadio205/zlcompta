@@ -8,6 +8,7 @@ Module Complet des Immobilisations & Amortissements :
 import calendar
 import csv
 import io
+import math
 import re
 from datetime import date, datetime, timedelta
 from typing import List, Optional
@@ -496,15 +497,14 @@ def _parse_asset_date(raw) -> Optional[date]:
 
 
 def _parse_asset_float(raw, default: float = 0.0) -> float:
-    if isinstance(raw, (int, float)):
-        return round(float(raw), 2)
     s = re.sub(r"[\s\u00a0€]", "", str(raw or "")).replace(",", ".")
     if not s:
         return default
     try:
-        return round(float(s), 2)
+        value = round(float(s), 2)
     except ValueError:
         return default
+    return value if math.isfinite(value) else default
 
 
 def _norm_col(raw: str) -> str:
