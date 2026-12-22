@@ -16,6 +16,7 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
   const [standard, setStandard] = useState<'PCG' | 'IFRS'>('PCG')
   const [dividendes, setDividendes] = useState('0')
   const [closeMsg, setCloseMsg] = useState('')
+  const [closing, setClosing] = useState(false)
 
   const load = () => {
     Promise.all([
@@ -34,6 +35,8 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
   }, [company.id, fy.id])
 
   const handleClose = async () => {
+    if (closing) return
+    setClosing(true)
     setCloseMsg('')
     try {
       const res = await api.closeFiscalYear(company.id, fy.id, {
@@ -47,6 +50,8 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
       onReloadCompanies?.()
     } catch (err: any) {
       setCloseMsg(err.message)
+    } finally {
+      setClosing(false)
     }
   }
 
@@ -315,7 +320,7 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
                 />
                 <button
                   onClick={handleClose}
-                  disabled={!preClose.can_close}
+                  disabled={closing || !preClose.can_close}
                   className="px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
                 >
                   Clôturer {fy.millesime} & Ouvrir {fy.millesime + 1}

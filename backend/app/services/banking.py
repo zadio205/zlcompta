@@ -18,6 +18,7 @@ from datetime import date, datetime
 from typing import List, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from ..database import take_write_lock
 from ..models import BankConnection, BankRule, BankTransaction, Company
 from ..schemas import JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
@@ -336,13 +337,21 @@ def sync_ebics_jedeclare_gateway(db: Session, company_id: int, connection_id: in
 
 
 def book_bank_transaction(db: Session, company_id: int, tx_id: int, fiscal_year_id: int, target_account: str | None = None) -> dict:
-    tx = db.query(BankTransaction).filter(BankTransaction.id == tx_id, BankTransaction.company_id == company_id).first()
+    take_write_lock(db, company_id)  # deux demandes simultanées ne doivent pas comptabiliser deux fois l'opération
+    tx = (
+        db.query(BankTransaction)
+        .filter(BankTransaction.id == tx_id, BankTransaction.company_id == company_id)
+        .populate_existing()
+        .first()
+    )
     if not tx:
         raise HTTPException(status_code=404, detail="Mouvement bancaire introuvable.")
     if tx.is_pending:
         raise HTTPException(status_code=400, detail="Opération bancaire en cours (Powens coming=true) : attendez sa comptabilisation définitive.")
     if tx.reconciled:
-        return {"already_reconciled": True, "linked_entry_id": tx.linked_entry_id}
+        linked_entry_id = tx.linked_entry_id
+        db.rollback()  # rend le verrou
+        return {"already_reconciled": True, "linked_entry_id": linked_entry_id}
 
     acc = target_account or tx.suggested_account or ("411000" if tx.amount_cents > 0 else "401000")
     amt = round(abs(tx.amount_cents) / 100.0, 2)
@@ -365,6 +374,7 @@ def book_bank_transaction(db: Session, company_id: int, tx_id: int, fiscal_year_
             source="BANQUE",
             lines=lines,
         ),
+        commit=False,
     )
     tx.reconciled = True
     tx.suggested_account = acc
@@ -419,6 +429,7 @@ def book_bank_transactions_batch(
                     db.commit()
             booked.append({"tx_id": tx_id, **res})
         except HTTPException as exc:
+            db.rollback()
             errors.append({"tx_id": tx_id, "detail": exc.detail})
     return {"booked_count": len(booked), "booked": booked, "errors": errors}
 

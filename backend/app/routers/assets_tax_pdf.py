@@ -14,7 +14,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..database import get_db
-from ..models import Company, FacturXInvoice, FiscalYear, LocalUser, TaxFormAdjustment
+from ..models import Company, FacturXInvoice, FiscalYear, LocalUser
 from ..schemas import FacturXImportXMLRequest
 from ..services.accounting import compute_financial_statements, compute_general_ledger, compute_trial_balance
 from ..services.assets import (
@@ -27,7 +27,7 @@ from ..services.closing import check_pre_closing, close_fiscal_year_and_open_nex
 from ..services.edi import compute_liasse_fiscale, compute_tva_declaration
 from ..services.facturx import import_facturx_xml
 from ..services.pdf_engine import _eur, build_facturx_hybrid_pdf, build_table_pdf, extract_facturx_from_pdf
-from ..services.tax_forms import compute_all_tax_forms
+from ..services.tax_forms import compute_all_tax_forms, get_or_create_adjustment
 
 router = APIRouter(prefix="/api", tags=["ZLCompta v2 — PDF, Immo, Fiscalité Complète, Clôture & Rôles"])
 
@@ -269,14 +269,7 @@ def get_tax_forms(company_id: int, fiscal_year_id: int = Query(...), db: Session
 
 @router.put("/companies/{company_id}/tax-forms/adjustments")
 def update_tax_adjustments(company_id: int, fiscal_year_id: int = Query(...), payload: TaxAdjustmentUpdate = ..., db: Session = Depends(get_db)):
-    adj = (
-        db.query(TaxFormAdjustment)
-        .filter(TaxFormAdjustment.company_id == company_id, TaxFormAdjustment.fiscal_year_id == fiscal_year_id)
-        .first()
-    )
-    if not adj:
-        adj = TaxFormAdjustment(company_id=company_id, fiscal_year_id=fiscal_year_id)
-        db.add(adj)
+    adj = get_or_create_adjustment(db, company_id, fiscal_year_id)
     for k, v in payload.model_dump().items():
         setattr(adj, k, v)
     db.commit()
