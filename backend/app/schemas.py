@@ -120,7 +120,7 @@ class CompanyOut(BaseModel):
     sie_name: str = ""
     mission_type: str = "PRESENTATION"
     mission_fee_annual: float = 0.0
-    kyc_status: str = "VALIDE"
+    kyc_status: str = "A_COMPLETER"
     internal_notes: str = ""
     fiscal_years: List[FiscalYearOut] = []
 

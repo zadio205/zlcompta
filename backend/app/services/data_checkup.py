@@ -73,7 +73,12 @@ def _check_company(db: Session, company: Company, clean: bool) -> List[dict]:
                 setattr(adj, k, 0)
 
     lab = db.query(LabAssessment).filter(LabAssessment.company_id == company.id).first()
-    if lab and lab.beneficial_owner == _OLD_LAB_OWNER and lab.notes == _OLD_LAB_NOTES:
+    lab_invented = bool(lab and lab.beneficial_owner == _OLD_LAB_OWNER and lab.notes == _OLD_LAB_NOTES)
+    lab_done = bool(lab and not lab_invented and lab.vigilance_level != "A_EVALUER")
+    if company.kyc_status == "VALIDE" and not lab_done:
+        # « VALIDE » était la valeur par défaut, mais l'utilisateur a aussi pu la choisir : on signale seulement
+        add("KYC", "KYC noté « validé » sans fiche de vigilance LAB remplie (fiche client et fiche LAB)", action="VERIFIER")
+    if lab_invented:
         add("LAB", "Fiche de vigilance LAB remplie sans contrôle (bénéficiaire effectif fictif)")
         if clean:
             lab.beneficial_owner, lab.notes = "", ""

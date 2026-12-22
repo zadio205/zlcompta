@@ -141,3 +141,24 @@ def test_checkup_finds_and_clears_old_invented_values_only():
             assert adj[c["id"]].acomptes_is_verses == 0 and adj[typed["id"]].acomptes_is_verses == 4500
             assert db.query(EdiTransmission).filter_by(company_id=c["id"]).one().status == "GENERE_NON_TRANSMIS"
             assert db.get(Company, c["id"]).iban == ""
+
+
+def test_checkup_reports_a_kyc_validated_by_default_without_changing_it():
+    def kyc_items(client, company_id):
+        dossiers = client.get("/api/system/data-checkup").json()["dossiers"]
+        return [i["action"] for d in dossiers if d["company_id"] == company_id for i in d["items"] if i["code"] == "KYC"]
+
+    with TestClient(app) as client:
+        c = new_company(client)
+        assert kyc_items(client, c["id"]) == []
+        with SessionLocal() as db:
+            db.get(Company, c["id"]).kyc_status = "VALIDE"
+            db.commit()
+        assert kyc_items(client, c["id"]) == ["VERIFIER"]
+        client.post("/api/system/data-checkup/clean")
+        with SessionLocal() as db:
+            assert db.get(Company, c["id"]).kyc_status == "VALIDE"
+            # Une vigilance réellement évaluée justifie le statut
+            db.add(LabAssessment(company_id=c["id"], beneficial_owner="Mme Test", vigilance_level="NORMALE", risk_score=20))
+            db.commit()
+        assert kyc_items(client, c["id"]) == []
