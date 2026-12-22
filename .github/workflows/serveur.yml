@@ -46,13 +46,13 @@ jobs:
           url=https://localhost:8443
           wait_up() { for _ in $(seq 60); do curl -ksf $url/api/health && return; sleep 1; done; docker compose logs; exit 1; }
           wait_up
-          curl -ksf $url/ | grep -q '<div id="root">'
+          curl -ksf $url/ | grep '<div id="root">'
           test "$(curl -ks -o /dev/null -w '%{http_code}' $url/api/companies)" = 401
           code=$(docker compose exec -T zlcompta cat /data/code-premier-demarrage.txt)
           curl -ksf -c jar -H 'Content-Type: application/json' $url/api/auth/setup \
             -d "{\"code\":\"$code\",\"username\":\"test.ec\",\"full_name\":\"Test\",\"password\":\"mot de passe de test\"}"
-          curl -ksf -b jar $url/api/ai/ocr-status | grep -q tesseract_fra
-          curl -ksf -b jar $url/api/millesimes | grep -q 2026
+          curl -ksf -b jar $url/api/ai/ocr-status | grep '"active_scan_engine":"tesseract_fra"'
+          curl -ksf -b jar $url/api/millesimes | grep 2026 >/dev/null
           docker compose down && docker compose up -d
           wait_up
           curl -ksf -b jar $url/api/companies
