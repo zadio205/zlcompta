@@ -31,7 +31,7 @@ export const DataCheckupBanner: React.FC<Props> = ({ user, companies, onNameUser
     try {
       const res = await api.cleanDataCheckup()
       setReport(await api.getDataCheckup())
-      setMsg(`${res.to_fix_count} donnée(s) remise(s) à zéro. Sauvegarde préalable : ${res.safety_backup}.`)
+      setMsg(`${res.to_fix_count} donnée(s) corrigée(s). Sauvegarde préalable : ${res.safety_backup}.`)
       onCleaned()
     } catch (err: any) {
       setMsg(err.message)
@@ -72,7 +72,7 @@ export const DataCheckupBanner: React.FC<Props> = ({ user, companies, onNameUser
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-              Une ancienne version de ZLCompta a rempli seule {total} donnée(s) dans {report.dossiers.length} dossier(s).
+              Une ancienne version de ZLCompta a laissé {total} donnée(s) à corriger ou à vérifier dans {report.dossiers.length} dossier(s).
             </span>
             <div className="flex gap-2">
               <button
@@ -90,7 +90,7 @@ export const DataCheckupBanner: React.FC<Props> = ({ user, companies, onNameUser
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-semibold cursor-pointer disabled:opacity-50"
                 >
                   {cleaning && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  Sauvegarder puis remettre à zéro
+                  Sauvegarder puis corriger
                 </button>
               )}
             </div>

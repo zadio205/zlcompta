@@ -13,7 +13,7 @@ import os
 import secrets
 from ...database import DATA_DIR
 
-_KEY_FILE = DATA_DIR / ".edi_master.key"
+KEY_FILE = DATA_DIR / ".edi_master.key"
 
 
 def _get_master_key() -> bytes:
@@ -21,15 +21,15 @@ def _get_master_key() -> bytes:
     if env_key:
         return hashlib.sha256(env_key.encode("utf-8")).digest()
 
-    if _KEY_FILE.exists():
-        raw = _KEY_FILE.read_text(encoding="utf-8").strip()
+    if KEY_FILE.exists():
+        raw = KEY_FILE.read_text(encoding="utf-8").strip()
         if raw:
             return hashlib.sha256(raw.encode("utf-8")).digest()
 
     generated = secrets.token_urlsafe(48)
-    _KEY_FILE.write_text(generated, encoding="utf-8")
+    KEY_FILE.write_text(generated, encoding="utf-8")
     try:
-        os.chmod(_KEY_FILE, 0o600)
+        os.chmod(KEY_FILE, 0o600)
     except OSError:
         pass
     return hashlib.sha256(generated.encode("utf-8")).digest()

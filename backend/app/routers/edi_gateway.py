@@ -157,6 +157,10 @@ def _resolve_pivot_and_report(
     )
 
 
+# Ancien secret par défaut, publié avec le code : il ne prouve rien
+_PUBLIC_DEFAULT_SECRET = "zlcompta-local-edi-webhook-secret"
+
+
 def compute_edi_webhook_signature(raw_body: bytes, secret: str) -> str:
     return "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
 
@@ -168,9 +172,9 @@ def _verify_webhook_auth(
     authorization: Optional[str],
 ) -> None:
     load_backend_env()
-    secret = os.getenv("EDI_WEBHOOK_SECRET", "zlcompta-local-edi-webhook-secret")
-    if not secret:
-        raise HTTPException(status_code=500, detail="EDI_WEBHOOK_SECRET non configuré.")
+    secret = os.getenv("EDI_WEBHOOK_SECRET", "").strip()
+    if not secret or secret == _PUBLIC_DEFAULT_SECRET:
+        raise HTTPException(status_code=503, detail="Webhook EDI désactivé : EDI_WEBHOOK_SECRET n'est pas configuré.")
 
     # 1. Vérification HMAC-SHA256 prioritaire
     if x_edi_signature:

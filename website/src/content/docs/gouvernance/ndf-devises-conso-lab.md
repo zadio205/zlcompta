@@ -21,4 +21,4 @@ Le bilan consolidé additionne les dossiers du groupe (CA HT, résultat net, tot
 
 ## LAB / KYC
 
-Le **questionnaire interactif LAB / KYC** (norme OEC, TRACFIN) calcule un niveau de vigilance. Renseignez les bénéficiaires effectifs (RBE) et les diligences du cabinet, puis éditez la **fiche LAB en PDF**.
+Le **questionnaire interactif LAB / KYC** (norme OEC, TRACFIN) calcule un niveau de vigilance. Renseignez les bénéficiaires effectifs (RBE) et les diligences du cabinet, puis éditez la **fiche LAB en PDF**. Tant que le questionnaire n'est pas enregistré, le dossier reste **À évaluer**.

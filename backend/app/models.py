@@ -1,3 +1,4 @@
+import secrets
 from datetime import datetime
 from sqlalchemy import (
     Boolean,
@@ -219,7 +220,7 @@ class BankConnection(Base):
     account_num = Column(String(20), default="512000")
     config_domain = Column(String(150), default="")  # Powens domain or jedeclare login@jedeclare.com
     config_client_id = Column(String(150), default="")
-    webhook_secret = Column(String(150), default="zlcompta-local-hmac-secret")
+    webhook_secret = Column(String(150), default=lambda: secrets.token_urlsafe(32))
     status = Column(String(30), default="DISCONNECTED")  # CONNECTED, SCA_REQUIRED, DISCONNECTED
     last_sync_at = Column(DateTime, nullable=True)
     bank_balance = Column(Float, default=0.0)

@@ -190,8 +190,7 @@ async def powens_webhook(
         .filter(BankConnection.company_id == company_id, BankConnection.provider == "POWENS")
         .first()
     )
-    secret = conn.webhook_secret if conn else "zlcompta-local-hmac-secret"
-    ok = verify_powens_hmac("POST", request.url.path, bi_signature_date, raw_body, secret, bi_signature)
+    ok = bool(conn and conn.webhook_secret) and verify_powens_hmac("POST", request.url.path, bi_signature_date, raw_body, conn.webhook_secret, bi_signature)
     if not ok:
         raise HTTPException(status_code=401, detail="Signature HMAC-SHA256 Powens (BI-Signature) invalide.")
     return {"accepted": True, "hmac_verified": True}

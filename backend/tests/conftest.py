@@ -7,6 +7,8 @@ import tempfile
 # Imposé même si la variable existe déjà : la base est effacée entre les fichiers de tests
 _tmp_data_dir = tempfile.mkdtemp(prefix="zlcompta_tests_")
 os.environ["ZLCOMPTA_DATA_DIR"] = _tmp_data_dir
+os.environ["ZLCOMPTA_ALLOWED_HOSTS"] = "testserver"
+os.environ["ZLCOMPTA_AUTO_BACKUP"] = "0"
 atexit.register(shutil.rmtree, _tmp_data_dir, ignore_errors=True)
 
 import pytest  # noqa: E402  (après le choix du dossier de données)

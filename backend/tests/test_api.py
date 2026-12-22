@@ -1,7 +1,9 @@
 import json
 from datetime import datetime
 from fastapi.testclient import TestClient
+from app.database import SessionLocal
 from app.main import app
+from app.models import BankConnection
 from app.services.banking import compute_powens_hmac
 
 
@@ -109,10 +111,12 @@ def test_full_zlcompta_v2_end_to_end():
         assert sync_e["statement_report"]["balance_check_ok"] is True
 
         # Powens HMAC-SHA256 webhook verification
+        with SessionLocal() as db:
+            webhook_secret = db.get(BankConnection, powens_conn["id"]).webhook_secret
         wh_path = f"/api/companies/{c1['id']}/banking/webhooks/powens"
         wh_body = json.dumps({"event": "ACCOUNT_SYNCED", "account_id": 1}).encode("utf-8")
         wh_date = datetime.utcnow().isoformat() + "Z"
-        sig = compute_powens_hmac("POST", wh_path, wh_date, wh_body, "zlcompta-local-hmac-secret")
+        sig = compute_powens_hmac("POST", wh_path, wh_date, wh_body, webhook_secret)
         r_wh = client.post(wh_path, content=wh_body, headers={"BI-Signature": sig, "BI-Signature-Date": wh_date})
         assert r_wh.status_code == 200 and r_wh.json()["hmac_verified"] is True
 

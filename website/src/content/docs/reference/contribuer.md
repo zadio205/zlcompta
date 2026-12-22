@@ -28,6 +28,16 @@ sidebar:
 cd backend && .venv/bin/python -m pytest -q
 ```
 
+Les tests utilisent une base temporaire, effacée à la fin : vos données ne sont pas touchées. Le workflow **Tests** les relance sur chaque pull request.
+
+## Variables d'environnement utiles
+
+| Variable | Rôle |
+|---|---|
+| `ZLCOMPTA_ALLOWED_HOSTS` | Autres noms ou adresses sous lesquels l'API peut répondre, séparés par des virgules. Par défaut, seulement `127.0.0.1` et `localhost`. |
+| `ZLCOMPTA_AUTO_BACKUP` | `0` désactive la sauvegarde quotidienne. |
+| `EDI_WEBHOOK_SECRET` | Secret partagé avec le partenaire EDI. Sans lui, le webhook est désactivé. |
+
 ## Construire l'application macOS
 
 ```bash
