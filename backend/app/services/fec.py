@@ -42,6 +42,38 @@ def _fmt_amount(val: float) -> str:
     return f"{val:.2f}".replace(".", ",")
 
 
+def _clean_field(value: object, separator: str) -> str:
+    """Un champ ne peut contenir ni séparateur ni saut de ligne : ils décaleraient les 18 colonnes."""
+    text = re.sub(r"[\x00-\x1f\x7f\x85\u2028\u2029]+", " ", str(value or ""))
+    return text.replace(separator, " ").replace("|", " ").strip()
+
+
+def _numbering_issues(entries: List[JournalEntry]) -> Tuple[List[str], List[str]]:
+    """Doublons (bloquants) et ruptures (à justifier) dans la suite des numéros validés de chaque journal."""
+    errors: List[str] = []
+    warnings: List[str] = []
+    numbers: Dict[str, Dict[int, str]] = {}
+    seen: Dict[Tuple[str, str], int] = {}
+    for e in entries:
+        if e.status != "VALIDE":
+            continue
+        key = (e.journal_code, e.ecriture_num)
+        seen[key] = seen.get(key, 0) + 1
+        match = re.fullmatch(r"(.+-)(\d+)", e.ecriture_num or "")
+        if match:
+            numbers.setdefault(match.group(1), {})[int(match.group(2))] = e.ecriture_num
+    for (_, num), count in seen.items():
+        if count > 1:
+            errors.append(f"Numéro {num} utilisé par {count} écritures validées.")
+    for prefix, used in numbers.items():
+        missing = [n for n in range(1, max(used) + 1) if n not in used]
+        if missing:
+            sample = ", ".join(f"{prefix}{n:05d}" for n in missing[:5])
+            more = f" et {len(missing) - 5} autre(s)" if len(missing) > 5 else ""
+            warnings.append(f"Rupture de numérotation : {sample}{more} absent(s) de la suite.")
+    return errors, warnings
+
+
 def _sanitize_archive_stem(raw: str) -> str:
     cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", (raw or "").strip())
     cleaned = cleaned.replace("..", "_")
@@ -113,6 +145,11 @@ def _generate_fec_core(
     errors = []
     warnings = []
     line_count = 0
+    draft_count = 0
+
+    num_errors, num_warnings = _numbering_issues(entries)
+    errors.extend(num_errors)
+    warnings.extend(num_warnings)
 
     for entry in entries:
         e_debit = round(sum(l.debit for l in entry.lines), 2)
@@ -120,6 +157,7 @@ def _generate_fec_core(
         if abs(e_debit - e_credit) > 0.009:
             errors.append(f"Écriture {entry.ecriture_num} déséquilibrée ({e_debit} vs {e_credit}).")
         if entry.status != "VALIDE" or not entry.valid_date:
+            draft_count += 1
             warnings.append(f"Écriture {entry.ecriture_num} en brouillard (ValidDate absente — à valider avant contrôle fiscal).")
         if entry.ecriture_date < fy.start_date or entry.ecriture_date > fy.end_date:
             errors.append(f"Écriture {entry.ecriture_num} hors dates d'exercice ({entry.ecriture_date}).")
@@ -139,7 +177,7 @@ def _generate_fec_core(
                 l.comp_aux_lib or "",
                 entry.piece_ref,
                 _fmt_date(entry.piece_date),
-                l.line_label.replace("\t", " ").replace("|", " "),
+                l.line_label or entry.label,
                 _fmt_amount(l.debit),
                 _fmt_amount(l.credit),
                 l.ecriture_let or "",
@@ -148,7 +186,7 @@ def _generate_fec_core(
                 _fmt_amount(l.montant_devise) if l.montant_devise is not None else "",
                 l.idevise or "",
             ]
-            lines_out.append(separator.join(row))
+            lines_out.append(separator.join(_clean_field(v, separator) for v in row))
 
     filename = f"{company.siren}FEC{fy.end_date.strftime('%Y%m%d')}.txt"
     content = "\r\n".join(lines_out)
@@ -180,7 +218,9 @@ def _generate_fec_core(
         "total_debit": round(total_debit, 2),
         "total_credit": round(total_credit, 2),
         "is_balanced": abs(total_debit - total_credit) < 0.01,
-        "dgfip_compliant": len(errors) == 0,
+        # Conforme = remettable tel quel : ni erreur, ni rupture de numéros, ni brouillard
+        "dgfip_compliant": not errors and not num_warnings and draft_count == 0,
+        "draft_entries_count": draft_count,
         "errors": errors,
         "warnings": warnings[:15],
         "warnings_count": len(warnings),

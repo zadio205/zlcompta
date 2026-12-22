@@ -23,7 +23,7 @@ Bilan, compte de résultat, balance générale, grand livre, liasse fiscale et d
 
 ## Exporter le FEC
 
-**Exporter FEC (.txt)** produit le Fichier des Écritures Comptables à 18 colonnes de l'exercice, conforme à l'article A.47 A-1 du LPF.
+**Exporter FEC (.txt)** produit le Fichier des Écritures Comptables à 18 colonnes de l'exercice, au format de l'article A.47 A-1 du LPF. Le contrôle signale les écritures déséquilibrées, les numéros en double, les ruptures de numérotation et les écritures restées ouvertes. Le fichier est annoncé conforme seulement s'il n'y a rien à corriger.
 
 ## Clôturer l'exercice
 

@@ -72,12 +72,29 @@ export const AuditPafPage: React.FC<Props> = ({ company, fy }) => {
           <div className="text-xs font-semibold text-[#5c7361] flex items-center gap-1.5">
             <Lock className="w-4 h-4 text-pistache-600" /> Intégrité Chaîne PAF SHA-256
           </div>
-          <div className="text-2xl font-bold text-pistache-700 dark:text-pistache-400 mt-2">
-            {paf.is_intact ? 'Intacte & Vérifiée ✓' : 'Rupture détectée !'}
+          <div
+            className={`text-2xl font-bold mt-2 ${
+              paf.is_intact ? 'text-pistache-700 dark:text-pistache-400' : 'text-red-700 dark:text-red-300'
+            }`}
+          >
+            {paf.is_intact ? 'Intacte et vérifiée' : `${paf.anomalies_count} anomalie(s)`}
           </div>
           <div className="text-xs text-[#5c7361] mt-1">
-            {paf.total_blocks} blocs scellés cryptographiquement
+            {paf.total_blocks} blocs, {paf.entries_checked} écriture(s) validée(s) comparée(s) à leur scellement
           </div>
+          {paf.entries_without_line_seal > 0 && (
+            <div className="text-xs text-amber-700 dark:text-amber-300 mt-1">
+              {paf.entries_without_line_seal} écriture(s) validée(s) par une ancienne version : date, pièce, libellé et
+              total sont contrôlés, pas le détail des lignes.
+            </div>
+          )}
+          {!paf.is_intact && (
+            <ul className="text-xs text-red-700 dark:text-red-300 mt-2 list-disc pl-4 max-h-32 overflow-y-auto">
+              {paf.anomalies.map((a: string, i: number) => (
+                <li key={i}>{a}</li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
 
@@ -145,6 +162,7 @@ export const AuditPafPage: React.FC<Props> = ({ company, fy }) => {
               <tr>
                 <th className="px-3 py-2 text-left">Bloc</th>
                 <th className="px-3 py-2 text-left">Horodatage UTC</th>
+                <th className="px-3 py-2 text-left">Auteur</th>
                 <th className="px-3 py-2 text-left">Événement</th>
                 <th className="px-3 py-2 text-left">Référence</th>
                 <th className="px-3 py-2 text-left">Empreinte SHA-256</th>
@@ -155,6 +173,7 @@ export const AuditPafPage: React.FC<Props> = ({ company, fy }) => {
                 <tr key={b.id}>
                   <td className="px-3 py-2 num font-bold">#{b.block_index}</td>
                   <td className="px-3 py-2 num text-[#5c7361]">{b.timestamp.slice(0, 19).replace('T', ' ')}</td>
+                  <td className="px-3 py-2">{b.actor_name}</td>
                   <td className="px-3 py-2 font-semibold">{b.event_type}</td>
                   <td className="px-3 py-2 num">{b.reference}</td>
                   <td className="px-3 py-2 num text-[10px] text-pistache-800 dark:text-pistache-300">{b.block_hash}</td>

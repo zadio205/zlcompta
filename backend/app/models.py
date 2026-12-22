@@ -1,3 +1,4 @@
+import secrets
 from datetime import datetime
 from sqlalchemy import (
     Boolean,
@@ -6,9 +7,11 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
+    text,
 )
 from sqlalchemy.orm import relationship
 from .database import Base
@@ -40,25 +43,25 @@ class Company(Base):
     tax_system = Column(String(15), default="IS")  # IS, IR_BIC
     tva_regime = Column(String(20), default="CA3_MENSUEL")  # CA3_MENSUEL, CA3_TRIMESTRIEL, CA12
     address = Column(String(300), default="")
-    city = Column(String(100), default="Paris")
-    postal_code = Column(String(10), default="75008")
-    capital_social = Column(Float, default=50000.0)
-    iban = Column(String(34), default="FR7630006000011234567890189")
-    bic = Column(String(11), default="AGRIFRPPXXX")
+    city = Column(String(100), default="")
+    postal_code = Column(String(10), default="")
+    capital_social = Column(Float, default=0.0)
+    iban = Column(String(34), default="")
+    bic = Column(String(11), default="")
     rof_is = Column(String(15), default="IS1")
     rof_tva = Column(String(15), default="TVA1")
     rof_cvae = Column(String(15), default="CVAE1")
-    rcs_city = Column(String(120), default="Paris")
+    rcs_city = Column(String(120), default="")
     creation_date = Column(Date, nullable=True)
     activity_description = Column(String(250), default="")
     director_name = Column(String(150), default="")
     director_email = Column(String(150), default="")
     director_phone = Column(String(40), default="")
     associates_json = Column(Text, default="[]")
-    sie_name = Column(String(160), default="SIE Paris 8e Europe-Haussmann")
+    sie_name = Column(String(160), default="")
     mission_type = Column(String(60), default="PRESENTATION")  # PRESENTATION, EXAMEN_LIMITE, AUDIT, SOCIAL_JURIDIQUE
-    mission_fee_annual = Column(Float, default=3600.0)
-    kyc_status = Column(String(30), default="VALIDE")  # A_COMPLETER, EN_COURS, VALIDE
+    mission_fee_annual = Column(Float, default=0.0)
+    kyc_status = Column(String(30), default="A_COMPLETER")  # A_COMPLETER, EN_COURS, VALIDE
     internal_notes = Column(Text, default="")
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -125,6 +128,17 @@ class Journal(Base):
 
 class JournalEntry(Base):
     __tablename__ = "journal_entries"
+    __table_args__ = (
+        # Dernier rempart : deux écritures validées ne peuvent pas porter le même numéro
+        Index(
+            "uq_journal_entries_num_valide",
+            "fiscal_year_id",
+            "journal_code",
+            "ecriture_num",
+            unique=True,
+            sqlite_where=text("status = 'VALIDE'"),
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
@@ -206,8 +220,8 @@ class BankConnection(Base):
     account_num = Column(String(20), default="512000")
     config_domain = Column(String(150), default="")  # Powens domain or jedeclare login@jedeclare.com
     config_client_id = Column(String(150), default="")
-    webhook_secret = Column(String(150), default="zlcompta-local-hmac-secret")
-    status = Column(String(30), default="CONNECTED")  # CONNECTED, SCA_REQUIRED, DISCONNECTED
+    webhook_secret = Column(String(150), default=lambda: secrets.token_urlsafe(32))
+    status = Column(String(30), default="DISCONNECTED")  # CONNECTED, SCA_REQUIRED, DISCONNECTED
     last_sync_at = Column(DateTime, nullable=True)
     bank_balance = Column(Float, default=0.0)
 
@@ -265,9 +279,9 @@ class TaxFormAdjustment(Base):
     depenses_cii_pme = Column(Float, default=0.0)
     dons_mecenat = Column(Float, default=0.0)
     carry_back_rad = Column(Float, default=0.0)
-    effectif_moyen = Column(Integer, default=8)
-    frais_reception = Column(Float, default=4200.0)
-    cadeaux_clients = Column(Float, default=1800.0)
+    effectif_moyen = Column(Integer, default=0)
+    frais_reception = Column(Float, default=0.0)
+    cadeaux_clients = Column(Float, default=0.0)
 
 
 class FacturXInvoice(Base):
@@ -565,14 +579,14 @@ class LabAssessment(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, unique=True)
-    beneficial_owner = Column(String(200), default="M. Jean-Luc Moreau (100% détention directe)")
-    rbe_verified = Column(Boolean, default=True)
+    beneficial_owner = Column(String(200), default="")
+    rbe_verified = Column(Boolean, default=False)
     pep_exposed = Column(Boolean, default=False)
     high_risk_country = Column(Boolean, default=False)
     cash_intensive = Column(Boolean, default=False)
-    vigilance_level = Column(String(20), default="NORMALE")  # SIMPLIFIEE, NORMALE, RENFORCEE
-    risk_score = Column(Integer, default=18)
-    notes = Column(Text, default="Vérification Kbis, CNI dirigeant et RBE effectuée conformément aux normes OEC.")
+    vigilance_level = Column(String(20), default="A_EVALUER")  # A_EVALUER, SIMPLIFIEE, NORMALE, RENFORCEE
+    risk_score = Column(Integer, default=0)
+    notes = Column(Text, default="")
     updated_at = Column(DateTime, default=datetime.utcnow)
 
 

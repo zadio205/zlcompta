@@ -7,6 +7,7 @@ Moteur de Clôture d'Exercice Réelle, Affectation du Résultat & Génération d
 - Affectation du résultat (Réserve légale 5% plafonnée à 10% capital, Autres réserves, RAN, Dividendes 457000)
 """
 from datetime import date, datetime
+from typing import Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ..millesimes import get_millesime
@@ -35,7 +36,7 @@ def check_pre_closing(db: Session, company_id: int, fiscal_year_id: int) -> dict
     )
     checks = [
         {"code": "BALANCE", "label": "Équilibre Bilan Actif = Passif", "ok": abs(stmts["bilan"]["ecart_equilibre"]) < 0.05},
-        {"code": "FEC", "label": "Conformité FEC 18 colonnes DGFiP", "ok": fec_report["dgfip_compliant"]},
+        {"code": "FEC", "label": "FEC sans erreur bloquante (18 colonnes)", "ok": not fec_report["errors"]},
         {"code": "PAF", "label": "Intégrité Chaîne PAF SHA-256", "ok": paf["is_intact"]},
     ]
     can_close = all(c["ok"] for c in checks) and not fy.is_closed
@@ -55,7 +56,7 @@ def close_fiscal_year_and_open_next(
     fiscal_year_id: int,
     reserve_legale_pct: float = 5.0,
     dividendes_amount: float = 0.0,
-    actor_name: str = "Claire Moreau (EC)",
+    actor_name: Optional[str] = None,
     actor_role: str = "EXPERT_COMPTABLE",
 ) -> dict:
     if actor_role != "EXPERT_COMPTABLE":
@@ -78,6 +79,7 @@ def close_fiscal_year_and_open_next(
             JournalEntry.fiscal_year_id == fiscal_year_id,
             JournalEntry.status != "VALIDE",
         )
+        .order_by(JournalEntry.ecriture_date.asc(), JournalEntry.id.asc())
         .all()
     )
     for e in open_entries:

@@ -27,22 +27,8 @@ def _get_or_create_adjustment(db: Session, company_id: int, fiscal_year_id: int)
         .first()
     )
     if not adj:
-        adj = TaxFormAdjustment(
-            company_id=company_id,
-            fiscal_year_id=fiscal_year_id,
-            reintegrations_fiscales=1200.0,
-            deductions_fiscales=0.0,
-            deficits_anterieurs=0.0,
-            acomptes_is_verses=4500.0,
-            depenses_cir_personnel=15000.0,
-            depenses_cir_amort=2400.0,
-            depenses_cii_pme=5000.0,
-            dons_mecenat=2000.0,
-            carry_back_rad=0.0,
-            effectif_moyen=8,
-            frais_reception=4200.0,
-            cadeaux_clients=1800.0,
-        )
+        # Aucun retraitement supposé : tout part de zéro, le cabinet saisit ses propres montants.
+        adj = TaxFormAdjustment(company_id=company_id, fiscal_year_id=fiscal_year_id)
         db.add(adj)
         db.commit()
         db.refresh(adj)

@@ -20,7 +20,8 @@ from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, Paragraph, Spacer, Table, TableStyle
 from sqlalchemy.orm import Session
 
-from ..models import Company, EdiConfiguration, FiscalYear, FixedAsset, Loan, LocalUser
+from ..models import Company, EdiConfiguration, FiscalYear, FixedAsset, Loan
+from .cabinet import accountant_user
 from .loans_analytics import get_leasings_overview
 
 FOREST = colors.HexColor("#14291a")
@@ -90,22 +91,18 @@ def _sum_bal_credit(bal: Optional[List[dict]], prefixes: tuple[str, ...]) -> flo
 
 
 def _resolve_cabinet_and_ec(db: Session, company: Company) -> dict:
-    ec_user = (
-        db.query(LocalUser)
-        .filter(LocalUser.role == "EXPERT_COMPTABLE", LocalUser.is_active == True)  # noqa: E712
-        .first()
-    )
+    ec_user = accountant_user(db, company)
     edi_cfg = (
         db.query(EdiConfiguration)
         .filter(EdiConfiguration.company_id == company.id)
         .first()
         or db.query(EdiConfiguration).filter(EdiConfiguration.company_id.is_(None)).first()
     )
-    ec_name = ec_user.full_name if ec_user else "Claire Moreau"
-    ec_email = ec_user.email if ec_user else "direction@cabinet-zlcompta.fr"
+    ec_name = (ec_user.full_name if ec_user else "") or "Expert-comptable à renseigner"
+    ec_email = (ec_user.email if ec_user else "") or ""
     cabinet_name = "Cabinet d'Expertise Comptable ZLCompta"
-    cabinet_siret = (edi_cfg.sender_siret if edi_cfg and edi_cfg.sender_siret else "") or "912 458 763 00014"
-    cabinet_city = company.rcs_city or company.city or "Paris"
+    cabinet_siret = (edi_cfg.sender_siret if edi_cfg and edi_cfg.sender_siret else "") or "à renseigner"
+    cabinet_city = company.rcs_city or company.city or "(ville à renseigner)"
     return {
         "cabinet_name": cabinet_name,
         "cabinet_siret": cabinet_siret,
@@ -125,14 +122,7 @@ def _parse_associates(company: Company) -> List[dict]:
             return parsed
     except Exception:
         pass
-    director = getattr(company, "director_name", "") or f"Associé(s) fondateur(s) — {company.name}"
-    return [
-        {
-            "name": director,
-            "role": "Dirigeant / Associé principal",
-            "share_pct": 100.0,
-        }
-    ]
+    return []
 
 
 def compute_plaquette_legal_bundle(
@@ -1243,15 +1233,15 @@ def render_annexe_legale_pdf(
     )
     assoc_rows = [
         [
-            str(a.get("name", "Associé")),
-            str(a.get("role", "Associé")),
-            f"{float(a.get('share_pct', a.get('pct', 100.0))):.1f} %",
+            str(a.get("name") or ""),
+            str(a.get("role") or ""),
+            f"{float(a.get('shares_pct') or 0.0):.1f} %",
         ]
         for a in (meta.get("associates") or [])
     ]
     assoc_tbl = _styled_table(
         ["Associé / Actionnaire", "Qualité", "Quote-part détenue"],
-        assoc_rows or [["Associé principal", "Dirigeant", "100,0 %"]],
+        assoc_rows or [["Associés à renseigner dans la fiche client", "", ""]],
         [96 * mm, 54 * mm, 36 * mm],
         bold_last=False,
         cell_style=p_cell,

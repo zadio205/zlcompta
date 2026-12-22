@@ -15,7 +15,9 @@ from ...millesimes import compute_corporate_tax_is, get_millesime
 from ...models import Company, EdiTransmission, FiscalYear, TaxFormAdjustment
 from ..accounting import compute_trial_balance
 from ..liasse_engine import evaluate_liasse_from_millesime, validate_selected_forms_or_raise
+from ..cabinet import company_legal_context
 from ..paf import append_audit_block
+from .transmission_status import STATUS_GENERATED
 
 
 def _load_adjustments_dict(db: Session, company_id: int, fiscal_year_id: int) -> dict:
@@ -29,7 +31,7 @@ def _load_adjustments_dict(db: Session, company_id: int, fiscal_year_id: int) ->
             "reintegrations_fiscales": 0.0,
             "deductions_fiscales": 0.0,
             "deficits_anterieurs": 0.0,
-            "effectif_moyen": 4.0,
+            "effectif_moyen": 0.0,
         }
     return {
         "reintegrations_fiscales": float(adj.reintegrations_fiscales or 0.0),
@@ -59,10 +61,7 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
     balance_n1 = compute_trial_balance(db, company_id, prev_fy.id) if prev_fy else None
     adjustments = _load_adjustments_dict(db, company_id, fiscal_year_id)
     company_ctx = {
-        "owner_summary": f"Associé / Dirigeant principal — {company.name}",
-        "owner_pct": 100.0,
-        "capital_social": float(company.capital_social or 0.0),
-        "subsidiaries_note": "Néant — aucune filiale détenue à ≥ 10 %",
+        **company_legal_context(db, company),
     }
 
     engine_res = evaluate_liasse_from_millesime(
@@ -351,34 +350,6 @@ def _build_edifact_paiement(
     return "\n".join(segments)
 
 
-def _build_contrl_and_autack(company: Company, ref: str, payload: str) -> tuple[str, str]:
-    now = datetime.utcnow()
-    dt = now.strftime("%y%m%d:%H%M")
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest().upper()[:32]
-    contrl = "\n".join([
-        "UNA:+.? '",
-        f"UNB+UNOC:3+DGFIP-PARTENAIRE:14+{company.siren}:14+{dt}+ACK{ref}'",
-        f"UNH+1+CONTRL:D:00B:UN'",
-        f"UCI+{ref}+{company.siren}:14+DGFIP:14+7'",  # 7 = Accepted without syntax error
-        f"UCM+1+INFENT:D:00B:UN+7'",
-        f"UNT+4+1'",
-        f"UNZ+1+ACK{ref}'",
-    ])
-    autack = "\n".join([
-        "UNA:+.? '",
-        f"UNB+UNOC:3+{company.siren}:14+DGFIP-SEC:14+{dt}+SIG{ref}'",
-        f"UNH+1+AUTACK:D:00B:UN'",
-        f"USH+1+SIG1+1+1+SHA256'",
-        f"USA+1:6:16'",
-        f"USC+CERT-EDIFICAS-{company.siren}+3'",
-        f"UST+1+SIG1'",
-        f"USR+{digest}'",
-        f"UNT+7+1'",
-        f"UNZ+1+SIG{ref}'",
-    ])
-    return contrl, autack
-
-
 def generate_edi_transmission(
     db: Session,
     company_id: int,
@@ -416,8 +387,6 @@ def generate_edi_transmission(
         payload = _build_edifact_paiement(company, fy, tax_type or "IS", amount_due, period_label, ref)
         form_code = f"TLRG-{tax_type or 'IS'}"
 
-    contrl, autack = _build_contrl_and_autack(company, ref, payload)
-
     tx = EdiTransmission(
         company_id=company_id,
         fiscal_year_id=fiscal_year_id,
@@ -425,25 +394,23 @@ def generate_edi_transmission(
         procedure=procedure,
         form_code=form_code,
         period_label=period_label,
-        status="ACCEPTE_CONTRL",
+        status=STATUS_GENERATED,  # aucun envoi : le fichier reste sur ce poste
         interchange_ref=ref,
         edifact_payload=payload,
-        contrl_ack=contrl,
-        autack_signature=autack,
         amount_due=round(amount_due, 2),
     )
     db.add(tx)
     append_audit_block(
         db,
         company_id=company_id,
-        event_type="EDI_ENVOI",
+        event_type="EDI_GENERATION",
         reference=ref,
         payload={
             "procedure": procedure,
             "form_code": form_code,
             "millesime": fy.millesime,
             "amount_due": round(amount_due, 2),
-            "status": "ACCEPTE_CONTRL",
+            "status": STATUS_GENERATED,
         },
     )
     db.commit()

@@ -37,3 +37,5 @@ Une pièce est rattachée à une écriture seulement si **le nom du fichier, san
 :::
 
 Si le SIREN existe déjà, l'option **Reprendre dans le dossier existant** ajoute l'exercice au dossier au lieu d'en créer un nouveau.
+
+Un FEC dont les dates sortent de l'exercice choisi est refusé en entier, pour ne jamais laisser un import partiel.

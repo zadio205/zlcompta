@@ -125,7 +125,7 @@ def test_insee_siren_auto_fill_and_fec_reprise_with_piece_ref_documents():
 
         # 4. Vérifier aussi l'import FEC avec attachement de documents sur un dossier existant (/v3/import-fec)
         c0 = client.get("/api/companies").json()[0]
-        fy0 = c0["fiscal_years"][0]
+        fy0 = next(f for f in c0["fiscal_years"] if f["millesime"] == 2025)
         imp2_res = client.post(
             f"/api/companies/{c0['id']}/v3/import-fec?fiscal_year_id={fy0['id']}",
             data={"attach_documents": "true"},

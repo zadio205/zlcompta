@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from ...millesimes import get_millesime, load_modular_schemas
 from ...models import Company, EntryLine, FiscalYear, JournalEntry, LiasseZoneOverride, TaxFormAdjustment
 from ..accounting import compute_trial_balance
+from ..cabinet import company_legal_context
 from ..edi.schemas import EdiDeclarant, EdiDeclarationPivot, EdiFormPayload, ZoneValue
 from ..liasse_engine import evaluate_liasse_from_millesime, get_zone_breakdown, validate_selected_forms_or_raise
 
@@ -124,11 +125,11 @@ class LiasseBuilderService:
             "name": dec.name,
             "siren": dec.siren,
             "rof_is": dec.rof,
-            "owner_summary": f"Associé / Dirigeant principal — {dec.name}",
-            "owner_pct": 100.0,
+            "owner_summary": "À renseigner",
+            "owner_pct": 0.0,
             "capital_social": 0.0,
-            "subsidiaries_note": "Néant — aucune filiale détenue à ≥ 10 %",
-            "accountant_name": "Cabinet ZLCompta — Claire Moreau (EC)",
+            "subsidiaries_note": "Aucune filiale renseignée dans le dossier",
+            "accountant_name": "À renseigner",
         }
         if company_ctx:
             c_ctx.update(company_ctx)
@@ -412,11 +413,7 @@ class LiasseBuilderService:
             "name": company.name,
             "siren": company.siren,
             "rof_is": declarant.rof,
-            "capital_social": float(company.capital_social or 0.0),
-            "owner_summary": f"Associé / Dirigeant principal — {company.name}",
-            "owner_pct": 100.0,
-            "subsidiaries_note": "Néant — aucune filiale détenue à ≥ 10 %",
-            "accountant_name": "Cabinet ZLCompta — Claire Moreau (EC)",
+            **company_legal_context(db, company),
         }
 
         persisted_ov, persisted_meta = load_persisted_zone_overrides(
@@ -513,11 +510,7 @@ class LiasseBuilderService:
             "name": company.name,
             "siren": company.siren,
             "rof_is": getattr(company, "rof_is", None) or self._default_rof(target_regime, target_tax_system),
-            "capital_social": float(company.capital_social or 0.0),
-            "owner_summary": f"Associé / Dirigeant principal — {company.name}",
-            "owner_pct": 100.0,
-            "subsidiaries_note": "Néant — aucune filiale détenue à ≥ 10 %",
-            "accountant_name": "Cabinet ZLCompta — Claire Moreau (EC)",
+            **company_legal_context(db, company),
         }
 
         persisted_ov, persisted_meta = load_persisted_zone_overrides(

@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from ..actor import current_actor_name
 from ..database import get_db
 from ..models import Company, EdiTransmission, FiscalYear, LiasseZoneOverride
 from ..services.edi import (
@@ -25,6 +26,7 @@ from ..services.edi import (
     get_edi_provider,
     load_backend_env,
 )
+from ..services.edi.transmission_status import transmission_flags, transmission_kind
 from ..services.liasse import LiasseBuilderService
 from ..services.paf import append_audit_block
 
@@ -105,6 +107,7 @@ def _serialize_transmission(tx: EdiTransmission) -> Dict[str, Any]:
         "form_type": tx.form_type,
         "form_code": tx.form_code,
         "status": tx.status,
+        **transmission_flags(tx),
         "provider_name": tx.provider_name,
         "external_tracking_id": tx.external_tracking_id,
         "dgfip_ack_ref": tx.contrl_ack,
@@ -154,6 +157,10 @@ def _resolve_pivot_and_report(
     )
 
 
+# Ancien secret par défaut, publié avec le code : il ne prouve rien
+_PUBLIC_DEFAULT_SECRET = "zlcompta-local-edi-webhook-secret"
+
+
 def compute_edi_webhook_signature(raw_body: bytes, secret: str) -> str:
     return "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
 
@@ -165,9 +172,9 @@ def _verify_webhook_auth(
     authorization: Optional[str],
 ) -> None:
     load_backend_env()
-    secret = os.getenv("EDI_WEBHOOK_SECRET", "zlcompta-local-edi-webhook-secret")
-    if not secret:
-        raise HTTPException(status_code=500, detail="EDI_WEBHOOK_SECRET non configuré.")
+    secret = os.getenv("EDI_WEBHOOK_SECRET", "").strip()
+    if not secret or secret == _PUBLIC_DEFAULT_SECRET:
+        raise HTTPException(status_code=503, detail="Webhook EDI désactivé : EDI_WEBHOOK_SECRET n'est pas configuré.")
 
     # 1. Vérification HMAC-SHA256 prioritaire
     if x_edi_signature:
@@ -365,6 +372,7 @@ def api_edi_submit(req: EdiSubmitRequest, db: Session = Depends(get_db)):
             "form_type": pivot.form_type,
             "millesime": pivot.millesime,
             "status": tx.status,
+            "nature": transmission_kind(tx),
             "forms": list(pivot.forms.keys()),
         },
     )
@@ -564,7 +572,7 @@ def api_edi_upsert_override(
         raise HTTPException(status_code=404, detail="Dossier ou exercice introuvable.")
 
     target_millesime = int(req.millesime) if req.millesime else fy.millesime
-    actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    actor = current_actor_name(x_zl_actor)
     val_str = str(req.override_value).strip()
     if val_str == "":
         raise HTTPException(status_code=400, detail="La valeur de surcharge ne peut pas être vide.")
@@ -677,7 +685,7 @@ def api_edi_delete_override(
         raise HTTPException(status_code=404, detail="Dossier ou exercice introuvable.")
 
     target_millesime = int(millesime) if millesime else fy.millesime
-    actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    actor = current_actor_name(x_zl_actor)
     existing = (
         db.query(LiasseZoneOverride)
         .filter(

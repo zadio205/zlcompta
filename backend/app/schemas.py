@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 class CompanyCreate(BaseModel):
     name: str
     siren: str = Field(..., min_length=9, max_length=9)
-    siret: str = Field(..., min_length=14, max_length=14)
+    siret: str = Field(default="", pattern=r"^(\d{14})?$")  # vide si inconnu, jamais reconstitué
     tva_intracom: Optional[str] = None
     ape_code: str = "6201Z"
     legal_form: str = "SAS"
@@ -14,24 +14,24 @@ class CompanyCreate(BaseModel):
     tax_system: str = "IS"
     tva_regime: str = "CA3_MENSUEL"
     address: str = ""
-    city: str = "Paris"
-    postal_code: str = "75008"
-    capital_social: float = 50000.0
-    iban: str = "FR7630006000011234567890189"
-    bic: str = "AGRIFRPPXXX"
+    city: str = ""
+    postal_code: str = ""
+    capital_social: float = 0.0
+    iban: str = ""
+    bic: str = ""
     rof_is: str = "IS1"
     rof_tva: str = "TVA1"
     rof_cvae: str = "CVAE1"
-    rcs_city: str = "Paris"
+    rcs_city: str = ""
     creation_date: Optional[date] = None
     activity_description: str = ""
     director_name: str = ""
     director_email: str = ""
     director_phone: str = ""
-    sie_name: str = "SIE Paris 8e Europe-Haussmann"
+    sie_name: str = ""
     mission_type: str = "PRESENTATION"
-    mission_fee_annual: float = 3600.0
-    kyc_status: str = "VALIDE"
+    mission_fee_annual: float = 0.0
+    kyc_status: str = "A_COMPLETER"
     internal_notes: str = ""
     initial_millesime: int = 2025
     template_company_id: Optional[int] = None
@@ -110,7 +110,7 @@ class CompanyOut(BaseModel):
     rof_is: str = "IS1"
     rof_tva: str = "TVA1"
     rof_cvae: str = "CVAE1"
-    rcs_city: str = "Paris"
+    rcs_city: str = ""
     creation_date: Optional[date] = None
     activity_description: str = ""
     director_name: str = ""
@@ -120,7 +120,7 @@ class CompanyOut(BaseModel):
     sie_name: str = ""
     mission_type: str = "PRESENTATION"
     mission_fee_annual: float = 0.0
-    kyc_status: str = "VALIDE"
+    kyc_status: str = "A_COMPLETER"
     internal_notes: str = ""
     fiscal_years: List[FiscalYearOut] = []
 

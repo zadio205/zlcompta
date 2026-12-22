@@ -214,7 +214,8 @@ def test_edi_provider_factory_and_partner_adapter_httpx_mock():
     assert partner.download_receipt("TLDC-2026-999").startswith(b"%PDF")
 
 
-def test_edi_gateway_endpoints_lifecycle_and_signed_webhook():
+def test_edi_gateway_endpoints_lifecycle_and_signed_webhook(monkeypatch):
+    monkeypatch.setenv("EDI_WEBHOOK_SECRET", "secret-de-test")
     MockEdiAdapter.reset()
     with TestClient(app) as client:
         companies = client.get("/api/companies").json()
@@ -288,7 +289,7 @@ def test_edi_gateway_endpoints_lifecycle_and_signed_webhook():
             == 401
         )
         # Signature HMAC-SHA256 valide -> 200 et statut mis à jour en base
-        good_sig = compute_edi_webhook_signature(raw_body, "zlcompta-local-edi-webhook-secret")
+        good_sig = compute_edi_webhook_signature(raw_body, "secret-de-test")
         r_wh = client.post(
             "/api/edi/webhook",
             content=raw_body,

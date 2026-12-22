@@ -243,7 +243,7 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
     try {
       const tx = await api.sendPlaquetteEdiTdfc(company.id, fy.id, selectedCodes)
       setEdiReceipt(tx)
-      setMsg(`Envoi EDI-TDFC accepté DGFiP — Réf. ${tx.interchange_ref} (${tx.form_code}) ✓`)
+      setMsg(`Fichier EDI-TDFC généré, non transmis à la DGFiP. Réf. ${tx.interchange_ref} (${tx.form_code}).`)
     } catch (err: any) {
       setMsg(err.message)
     } finally {
@@ -354,11 +354,11 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
           <button
             onClick={handleSendEdiTdfc}
             disabled={sendingEdi || selectedEdiCount === 0}
-            title="Envoi direct EDIFACT local (rapide)"
+            title="Génère le fichier EDIFACT sur ce poste, sans l'envoyer"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-forest-900 border border-[#14291a] dark:border-pistache-400 text-[#14291a] dark:text-pistache-300 text-xs font-semibold hover:bg-[#f5f8f1] cursor-pointer disabled:opacity-40"
           >
             <Send className="w-3.5 h-3.5" />
-            {sendingEdi ? 'Envoi...' : `EDI Rapide (${selectedEdiCount})`}
+            {sendingEdi ? 'Génération...' : `Générer le fichier EDI (${selectedEdiCount})`}
           </button>
         </div>
       </div>
@@ -408,10 +408,10 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
             <ShieldCheck className="w-5 h-5 text-pistache-700 shrink-0" />
             <div>
               <div className="font-bold text-[#14291a] dark:text-white">
-                Télétransmission EDI-TDFC acceptée DGFiP — Réf. <span className="num">{ediReceipt.interchange_ref}</span>
+                Fichier EDI-TDFC généré, non transmis. Réf. <span className="num">{ediReceipt.interchange_ref}</span>
               </div>
               <div className="text-[11px] text-[#5c7361] dark:text-slate-300">
-                {ediReceipt.form_code} • Signature AUTACK : <span className="num">{ediReceipt.autack_signature}</span>
+                {ediReceipt.form_code}. Le dépôt se fait par votre partenaire EDI.
               </div>
             </div>
           </div>

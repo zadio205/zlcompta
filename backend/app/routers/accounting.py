@@ -128,35 +128,35 @@ def post_extourne_entry(company_id: int, entry_id: int, payload: ExtourneReq, db
     return extourne_entry(db, company_id, entry_id, payload.extourne_date, payload.validate_immediately)
 
 
+def _validate_in_order(db: Session, company_id: int, *criteria) -> dict:
+    """Valide par ordre de date : la suite des numéros définitifs suit alors la chronologie."""
+    ids = [
+        entry_id
+        for (entry_id,) in db.query(JournalEntry.id)
+        .filter(JournalEntry.company_id == company_id, *criteria)
+        .order_by(JournalEntry.ecriture_date.asc(), JournalEntry.id.asc())
+    ]
+    validated, errors = 0, []
+    for entry_id in ids:
+        try:
+            validate_entry(db, company_id, entry_id)
+            validated += 1
+        except HTTPException as exc:
+            db.rollback()
+            errors.append({"entry_id": entry_id, "detail": exc.detail})
+    return {"validated_count": validated, "errors": errors}
+
+
 @router.post("/entries/validate-batch")
 def post_validate_batch(company_id: int, payload: ValidateBatchReq, db: Session = Depends(get_db)):
-    validated = 0
-    for eid in payload.entry_ids:
-        entry = (
-            db.query(JournalEntry)
-            .filter(JournalEntry.id == eid, JournalEntry.company_id == company_id, JournalEntry.status != "VALIDE")
-            .first()
-        )
-        if entry:
-            validate_entry(db, company_id, entry.id)
-            validated += 1
-    return {"validated_count": validated}
+    return _validate_in_order(
+        db, company_id, JournalEntry.id.in_(payload.entry_ids), JournalEntry.status != "VALIDE"
+    )
 
 
 @router.post("/entries/validate-all")
 def validate_all_drafts(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
-    drafts = (
-        db.query(JournalEntry)
-        .filter(
-            JournalEntry.company_id == company_id,
-            JournalEntry.fiscal_year_id == fiscal_year_id,
-            JournalEntry.status != "VALIDE",
-        )
-        .all()
-    )
-    for d in drafts:
-        validate_entry(db, company_id, d.id)
-    return {"validated_count": len(drafts)}
+    return _validate_in_order(db, company_id, JournalEntry.fiscal_year_id == fiscal_year_id, JournalEntry.status != "VALIDE")
 
 
 @router.post("/lettrage")

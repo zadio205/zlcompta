@@ -843,11 +843,24 @@ def import_fec_file(
         target_supplier_prefix=target_supplier_prefix,
         target_client_prefix=target_client_prefix,
     )
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not fy:
+        raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
+    if parsed["start_date"] < fy.start_date or parsed["end_date"] > fy.end_date:
+        # Tout ou rien : un import partiel fausserait la balance
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Ce FEC va du {parsed['start_date']:%d/%m/%Y} au {parsed['end_date']:%d/%m/%Y}, "
+                f"alors que l'exercice {fy.label} va du {fy.start_date:%d/%m/%Y} au {fy.end_date:%d/%m/%Y}. "
+                "Aucune écriture n'a été importée : choisissez l'exercice correspondant."
+            ),
+        )
     master_stats = _ensure_fec_master_data(db, company_id, parsed)
 
     imported_entries = 0
     imported_lines = 0
-    skipped = 0
+    skipped_details: List[dict] = []
     piece_ref_to_entries: Dict[str, List[JournalEntry]] = defaultdict(list)
 
     for (jcode, enum), rows in parsed["grouped_entries"].items():
@@ -900,8 +913,8 @@ def import_fec_file(
             imported_lines += len(entry_lines)
             if piece_ref:
                 piece_ref_to_entries[_normalize_piece_key(piece_ref)].append(entry)
-        except Exception:
-            skipped += 1
+        except HTTPException as exc:
+            skipped_details.append({"journal_code": jcode, "ecriture_num": enum, "reason": exc.detail})
 
     db.commit()
 
@@ -941,7 +954,8 @@ def import_fec_file(
     return {
         "imported_entries": imported_entries,
         "imported_lines": imported_lines,
-        "skipped_entries": skipped,
+        "skipped_entries": len(skipped_details),
+        "skipped_details": skipped_details[:50],
         "millesime": parsed["millesime"],
         "start_date": str(parsed["start_date"]),
         "end_date": str(parsed["end_date"]),
@@ -1029,11 +1043,11 @@ def reprise_dossier_from_fec(
         final_system = (tax_system or insee.get("tax_system") or "IS").strip()
         final_tva_reg = (tva_regime or insee.get("tva_regime") or "CA3_MENSUEL").strip()
         final_addr = (address or insee.get("address") or "").strip()
-        final_cp = (postal_code or insee.get("postal_code") or "75008").strip()
-        final_city = (city or insee.get("city") or "Paris").strip()
+        final_cp = (postal_code or insee.get("postal_code") or "").strip()
+        final_city = (city or insee.get("city") or "").strip()
         final_ape = (ape_code or insee.get("ape_code") or "6201Z").strip()
         final_dir = (director_name or insee.get("director_name") or "").strip()
-        final_siret = str(insee.get("siret") or f"{clean_siren}00018")[:14]
+        final_siret = str(insee.get("siret") or "")[:14]
         rof_is = (
             "BNC1"
             if final_regime == "BNC"

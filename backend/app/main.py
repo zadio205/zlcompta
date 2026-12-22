@@ -5,9 +5,13 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from .database import Base, SessionLocal, engine
+from .access import LocalAccessMiddleware, dev_origin_regex
+from .actor import set_current_actor
+from .database import Base, SessionLocal, create_validated_num_index, engine
 from .routers import accounting, ai_agent, assets_tax_pdf, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite
 from .seed import seed_database
+from .services.auto_backup import start_auto_backup
+from .services.ged_ocr import relink_moved_documents
 
 
 def _should_seed_demo() -> bool:
@@ -76,6 +80,18 @@ def _run_lightweight_migrations():
             conn.commit()
 
 
+        if [row[1] for row in conn.execute(text("PRAGMA table_info(bank_connections)")).fetchall()]:
+            # L'ancien secret par défaut est public (dépôt ouvert) : chaque connexion reçoit le sien
+            conn.execute(
+                text(
+                    "UPDATE bank_connections SET webhook_secret = lower(hex(randomblob(32))) "
+                    "WHERE webhook_secret IS NULL OR webhook_secret IN ('', 'zlcompta-local-hmac-secret')"
+                )
+            )
+            conn.commit()
+        create_validated_num_index(conn)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
@@ -83,8 +99,10 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         seed_database(db, seed_demo=_should_seed_demo())
+        relink_moved_documents(db)
     finally:
         db.close()
+    start_auto_backup()
     yield
 
 
@@ -97,6 +115,7 @@ app = FastAPI(
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    set_current_actor(request.headers.get("X-ZL-Actor"), request.headers.get("X-ZL-Role"))
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
@@ -105,11 +124,13 @@ async def add_security_headers(request: Request, call_next):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=[],
+    allow_origin_regex=dev_origin_regex(),
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Ajouté en dernier, donc exécuté en premier
+app.add_middleware(LocalAccessMiddleware)
 
 
 app.include_router(companies.router)
