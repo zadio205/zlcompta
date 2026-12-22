@@ -10,6 +10,7 @@ from datetime import date, datetime
 from typing import Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from ..database import take_write_lock
 from ..millesimes import get_millesime
 from ..models import Company, FiscalYear, JournalEntry
 from ..schemas import JournalEntryCreate
@@ -62,6 +63,9 @@ def close_fiscal_year_and_open_next(
     if actor_role != "EXPERT_COMPTABLE":
         raise HTTPException(status_code=403, detail="Seul le rôle Expert-Comptable est autorisé à clôturer un exercice.")
 
+    # Une seule clôture à la fois, enregistrée d'un bloc : tout passe, ou rien ne change
+    take_write_lock(db, company_id)
+    db.expire_all()
     pre = check_pre_closing(db, company_id, fiscal_year_id)
     if pre["is_closed"]:
         raise HTTPException(status_code=400, detail="Cet exercice est déjà clôturé.")
@@ -83,7 +87,7 @@ def close_fiscal_year_and_open_next(
         .all()
     )
     for e in open_entries:
-        validate_entry(db, company_id, e.id)
+        validate_entry(db, company_id, e.id, commit=False)
 
     # 2. Calcul de la balance de clôture classes 1..5 + résultat net
     balance = compute_trial_balance(db, company_id, fiscal_year_id)
@@ -158,6 +162,7 @@ def close_fiscal_year_and_open_next(
                 source="CLOTURE",
                 lines=an_lines,
             ),
+            commit=False,
         )
 
     # 6. Affectation du résultat sur N+1 (si bénéfice > 0)
@@ -189,6 +194,7 @@ def close_fiscal_year_and_open_next(
                 source="CLOTURE",
                 lines=aff_lines,
             ),
+            commit=False,
         )
 
     db.commit()

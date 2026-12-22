@@ -7,9 +7,10 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from .access import LocalAccessMiddleware, dev_origin_regex
 from .actor import set_current_actor
-from .database import Base, SessionLocal, create_validated_num_index, engine
+from .database import Base, SessionLocal, create_validated_num_index, engine, release_missing_entry_links
 from .routers import accounting, ai_agent, assets_tax_pdf, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite
 from .seed import seed_database
+from .services.data_checkup import remove_empty_duplicates
 from .services.auto_backup import start_auto_backup
 from .services.ged_ocr import relink_moved_documents
 
@@ -90,6 +91,9 @@ def _run_lightweight_migrations():
             )
             conn.commit()
         create_validated_num_index(conn)
+        release_missing_entry_links(conn)
+    with SessionLocal() as db:
+        remove_empty_duplicates(db)
 
 
 @asynccontextmanager

@@ -1,6 +1,8 @@
 """Raccourcis communs aux tests d'API."""
 import random
 
+from sqlalchemy import text
+
 
 def new_company(client, **fields) -> dict:
     """Dossier vierge créé par l'API, comme depuis l'interface."""
@@ -23,3 +25,10 @@ def entry_payload(fy_id: int, day: str = "2025-03-10", amount: float = 100.0, jo
         ],
         **fields,
     }
+
+
+def lift_database_guards(db) -> None:
+    """Retire les protections de la base, pour simuler une falsification du fichier."""
+    names = [n for (n,) in db.execute(text("SELECT name FROM sqlite_master WHERE type = 'trigger'"))]
+    for name in names:
+        db.execute(text(f"DROP TRIGGER {name}"))
