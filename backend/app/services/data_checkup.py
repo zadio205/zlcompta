@@ -5,17 +5,20 @@ Ces versions remplissaient seules certains champs (retraitements fiscaux, vigila
 bancaires de test, statuts EDI « acceptés »). On les reconnaît à leurs valeurs exactes. Rien n'est modifié
 sans demande de l'utilisateur, et ce qui a déjà servi à une écriture est seulement signalé.
 """
+import json
+from collections import defaultdict
 from datetime import date
 from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
-from ..models import BankConnection, BankTransaction, Company, EdiTransmission, FiscalYear, JournalEntry, LabAssessment, TaxFormAdjustment
-from ..database import create_validated_num_index
+from ..models import BankConnection, BankTransaction, Company, EdiTransmission, FiscalYear, JournalEntry, LabAssessment, RevisionCycle, TaxFormAdjustment
+from ..database import create_unique_index, create_validated_num_index, engine
 from .accounting import renumber_duplicate_entries
 from .cabinet import is_demo_company
 from .edi.transmission_status import LEGACY_FAKE_STATUSES, STATUS_GENERATED
 from .paf import append_audit_block
+from .revision import _default_guide_items
 
 _OLD_TAX_VALUES = {
     "reintegrations_fiscales": 1200.0,
@@ -44,6 +47,62 @@ _OLD_BANK_MOVES = (
     (date(2025, 11, 12), -284000, "PRLV SEPA OVHCLOUD"),
     (date(2025, 11, 18), -185000, "PRLV SEPA AXA PRO"),
 )
+
+
+def _cycle_content(cycle: RevisionCycle) -> tuple:
+    """Ce que l'utilisateur a saisi dans un cycle de révision ; vide si rien."""
+    try:
+        guide = json.loads(cycle.guide_json or "[]")
+    except ValueError:
+        guide = [cycle.guide_json]
+    touched = guide and guide != _default_guide_items(cycle.cycle_code)
+    values = (
+        cycle.status if cycle.status != "A_REVISER" else "",
+        cycle.reviewer_comment or "",
+        cycle.client_question or "",
+        cycle.client_answer or "",
+        json.dumps(guide, sort_keys=True) if touched else "",
+    )
+    return values if any(values) else ()
+
+
+def _adjustment_content(adj: TaxFormAdjustment) -> tuple:
+    values = tuple(getattr(adj, name) or 0 for name in _OLD_TAX_VALUES)
+    return values if any(values) else ()
+
+
+def _duplicate_groups(db: Session, model, key_names: tuple, company_id: Optional[int] = None) -> List[list]:
+    query = db.query(model).order_by(model.id.asc())
+    if company_id is not None:
+        query = query.filter(model.company_id == company_id)
+    groups = defaultdict(list)
+    for row in query:
+        groups[tuple(getattr(row, k) for k in key_names)].append(row)
+    return [rows for rows in groups.values() if len(rows) > 1]
+
+
+_ONE_ROW_PER_KEY = (
+    (RevisionCycle, ("company_id", "fiscal_year_id", "cycle_code"), _cycle_content, "uq_revision_cycles_code"),
+    (TaxFormAdjustment, ("company_id", "fiscal_year_id"), _adjustment_content, "uq_tax_form_adjustments_exercice"),
+)
+
+
+def remove_empty_duplicates(db: Session) -> None:
+    """
+    Efface les fiches en double restées vides ou identiques (ancien défaut), puis interdit les doublons.
+
+    Deux fiches remplies différemment sont conservées : le contrôle des données les signale.
+    """
+    for model, keys, content, index_name in _ONE_ROW_PER_KEY:
+        for rows in _duplicate_groups(db, model, keys):
+            seen = {()} if any(content(r) for r in rows) else set()
+            for row in rows:
+                if content(row) in seen:
+                    db.delete(row)
+                seen.add(content(row))
+        db.commit()
+        with engine.connect() as conn:
+            create_unique_index(conn, index_name, model.__tablename__, ", ".join(keys))
 
 
 def _is_simulated_move(tx: BankTransaction) -> bool:
@@ -133,6 +192,12 @@ def _check_company(db: Session, company: Company, clean: bool) -> List[dict]:
         if clean:
             for tx in fake_edi:
                 tx.status, tx.contrl_ack, tx.autack_signature = STATUS_GENERATED, None, None
+
+    for model, keys, _content, _index in _ONE_ROW_PER_KEY:
+        doubles = _duplicate_groups(db, model, keys, company.id)
+        if doubles:
+            what = "Cycles de révision remplis" if model is RevisionCycle else "Retraitements fiscaux remplis"
+            add("FICHES_EN_DOUBLE", f"{what} deux fois, avec des contenus différents", len(doubles), "VERIFIER")
 
     duplicates = renumber_duplicate_entries(db, company.id, apply=clean)
     if duplicates["fixable"]:

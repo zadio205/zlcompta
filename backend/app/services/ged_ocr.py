@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
-from ..database import DATA_DIR
+from ..database import DATA_DIR, take_write_lock
 from ..models import Account, Company, FiscalYear, GedDocument, JournalEntry, SupplierOcrRule, ThirdParty
 from ..schemas import JournalEntryCreate
 from .accounting import create_journal_entry, extourne_entry
@@ -588,7 +588,13 @@ def book_ged_documents_batch(
 
     for item in items:
         doc_id = int(item["doc_id"])
-        doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
+        take_write_lock(db, company_id)  # deux demandes simultanées ne doivent pas comptabiliser deux fois la pièce
+        doc = (
+            db.query(GedDocument)
+            .filter(GedDocument.id == doc_id, GedDocument.company_id == company_id)
+            .populate_existing()
+            .first()
+        )
         if not doc:
             skipped_count += 1
             results.append({"doc_id": doc_id, "status": "ERROR", "detail": "Document introuvable."})
@@ -715,6 +721,7 @@ def book_ged_documents_batch(
                 source="OCR_BATCH",
                 lines=lines,
             ),
+            commit=False,
         )
 
         doc.linked_entry_id = entry.id
@@ -960,7 +967,9 @@ def audit_and_fix_ged_directions(
         q = q.filter(GedDocument.id.in_(doc_ids))
     docs = q.order_by(GedDocument.id.asc()).all()
 
-    linked_ids = [d.linked_entry_id for d in docs if d.linked_entry_id]
+    # Relevé avant toute correction : supprimer une écriture libère toutes les pièces qui y sont rattachées
+    entry_id_by_doc = {d.id: d.linked_entry_id for d in docs}
+    linked_ids = [entry_id for entry_id in entry_id_by_doc.values() if entry_id]
     entries_by_id: Dict[int, JournalEntry] = {}
     if linked_ids:
         for e in db.query(JournalEntry).filter(JournalEntry.id.in_(linked_ids)).all():
@@ -1030,7 +1039,7 @@ def audit_and_fix_ged_directions(
         if cat_upper != expected_cat:
             reasons.append(f"Catégorie GED « {doc.category} » au lieu de « {expected_cat} »")
 
-        old_entry = entries_by_id.get(doc.linked_entry_id) if doc.linked_entry_id else None
+        old_entry = entries_by_id.get(entry_id_by_doc[doc.id]) if entry_id_by_doc[doc.id] else None
         old_entry_ttc = 0.0
         old_party_is_self = False
         if old_entry:
@@ -1065,7 +1074,7 @@ def audit_and_fix_ged_directions(
             "counterparty_siren": fresh_ocr.get("siren"),
             "invoice_number": fresh_ocr.get("invoice_number"),
             "amount_ttc": ocr_ttc,
-            "linked_entry_id": doc.linked_entry_id,
+            "linked_entry_id": entry_id_by_doc[doc.id],
             "linked_entry_num": old_entry.ecriture_num if old_entry else None,
             "reasons": reasons,
         }
@@ -1099,6 +1108,7 @@ def audit_and_fix_ged_directions(
                     deleted_open_entries.append({"entry_id": old_eid, "ecriture_num": old_entry.ecriture_num})
                     db.delete(old_entry)
                     db.flush()
+                    db.refresh(doc)  # la suppression vient de libérer la pièce en base
                 handled_old_entry_ids.add(old_eid)
 
             # Vérifier si cette pièce est le doublon d'une pièce déjà ré-imputée dans cette passe

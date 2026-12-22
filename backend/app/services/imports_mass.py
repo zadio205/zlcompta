@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session, lazyload, selectinload
 
 from ..auth.dossiers import refuse_hidden_siren
-from ..database import DATA_DIR
+from ..database import DATA_DIR, take_write_lock
 from ..millesimes import get_millesime
 from ..models import (
     Account,
@@ -1331,6 +1331,7 @@ def mass_reclassify_account(
     to_account: str,
 ) -> dict:
     """Réimputation en masse sur Écritures Ouvertes uniquement (intangibilité PAF respectée)."""
+    take_write_lock(db, company_id)
     lines = (
         db.query(EntryLine)
         .join(JournalEntry)

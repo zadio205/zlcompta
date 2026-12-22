@@ -160,6 +160,9 @@ def close_fiscal_year_and_open_next(
     if actor_role != "EXPERT_COMPTABLE":
         raise HTTPException(status_code=403, detail="Seul le rôle Expert-Comptable est autorisé à clôturer un exercice.")
 
+    # Une seule clôture à la fois, enregistrée d'un bloc : tout passe, ou rien ne change
+    take_write_lock(db, company_id)
+    db.expire_all()
     pre = check_pre_closing(db, company_id, fiscal_year_id)
     if pre["is_closed"]:
         raise HTTPException(status_code=400, detail="Cet exercice est déjà clôturé.")
@@ -181,7 +184,7 @@ def close_fiscal_year_and_open_next(
         .all()
     )
     for e in open_entries:
-        validate_entry(db, company_id, e.id)
+        validate_entry(db, company_id, e.id, commit=False)
 
     # 2. Résultat net de l'exercice
     stmts = compute_financial_statements(db, company_id, fiscal_year_id)
@@ -234,6 +237,7 @@ def close_fiscal_year_and_open_next(
                 source="CLOTURE",
                 lines=an_lines,
             ),
+            commit=False,
         )
 
     db.commit()

@@ -1,6 +1,8 @@
 """Raccourcis communs aux tests d'API."""
 import random
 
+from sqlalchemy import text
+
 
 def new_company(client, **fields) -> dict:
     """Dossier vierge créé par l'API, comme depuis l'interface."""
@@ -44,3 +46,10 @@ def balances(client, cid: int, fy_id: int) -> dict:
     """Solde (débit moins crédit) de chaque compte."""
     rows = client.get(f"/api/companies/{cid}/trial-balance?fiscal_year_id={fy_id}").json()["rows"]
     return {r["account_num"]: r["solde_net"] for r in rows}
+
+
+def lift_database_guards(db) -> None:
+    """Retire les protections de la base, pour simuler une falsification du fichier."""
+    names = [n for (n,) in db.execute(text("SELECT name FROM sqlite_master WHERE type = 'trigger'"))]
+    for name in names:
+        db.execute(text(f"DROP TRIGGER {name}"))

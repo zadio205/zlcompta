@@ -6,6 +6,7 @@ Pack Différenciateurs Internationaux & Gouvernance Cabinet :
 - Conformité LAB / KYC (Lutte Anti-Blanchiment / Registre des Bénéficiaires Effectifs OEC)
 """
 from sqlalchemy.orm import Session
+from ..database import get_or_create, take_write_lock
 from ..models import Company, ExpenseReport, FiscalYear, FxOperation, LabAssessment
 from ..schemas import JournalEntryCreate
 from .accounting import compute_financial_statements, create_journal_entry
@@ -20,7 +21,13 @@ def compute_ik_amount(km: float, cv: int) -> float:
 
 
 def book_expense_report(db: Session, company_id: int, report_id: int) -> dict:
-    rep = db.query(ExpenseReport).filter(ExpenseReport.id == report_id, ExpenseReport.company_id == company_id).first()
+    take_write_lock(db, company_id)
+    rep = (
+        db.query(ExpenseReport)
+        .filter(ExpenseReport.id == report_id, ExpenseReport.company_id == company_id)
+        .populate_existing()
+        .first()
+    )
     if rep.status == "COMPTABILISE":
         return {"already_booked": True, "linked_entry_id": rep.linked_entry_id}
 
@@ -45,6 +52,7 @@ def book_expense_report(db: Session, company_id: int, report_id: int) -> dict:
             source="NDF",
             lines=lines,
         ),
+        commit=False,
     )
     rep.status = "COMPTABILISE"
     rep.linked_entry_id = entry.id
@@ -204,10 +212,5 @@ def compute_group_consolidation(db: Session, millesime: int = 2025, intercompany
 
 
 def get_or_create_lab(db: Session, company_id: int) -> LabAssessment:
-    lab = db.query(LabAssessment).filter(LabAssessment.company_id == company_id).first()
-    if not lab:
-        lab = LabAssessment(company_id=company_id)
-        db.add(lab)
-        db.commit()
-        db.refresh(lab)
-    return lab
+    query = db.query(LabAssessment).filter(LabAssessment.company_id == company_id)
+    return get_or_create(db, company_id, query, lambda: LabAssessment(company_id=company_id))

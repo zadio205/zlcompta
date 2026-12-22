@@ -113,7 +113,23 @@ def _seal_entry(db: Session, entry: JournalEntry) -> None:
     entry.paf_hash = block.block_hash
 
 
-def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate) -> JournalEntry:
+def _lock_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
+    """Prend le verrou d'écriture, puis lit l'écriture : son statut ne peut plus changer jusqu'au commit."""
+    take_write_lock(db, company_id)
+    entry = (
+        db.query(JournalEntry)
+        .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
+        .populate_existing()
+        .first()
+    )
+    if not entry:
+        raise HTTPException(status_code=404, detail="Écriture introuvable.")
+    return entry
+
+
+def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate, *, commit: bool = True) -> JournalEntry:
+    """Avec `commit=False`, l'appelant enregistre lui-même l'écriture et ce qui en dépend, en une seule fois."""
+    take_write_lock(db, company_id)  # avant de lire l'exercice : une clôture peut être en cours
     fy = (
         db.query(FiscalYear)
         .filter(FiscalYear.id == data.fiscal_year_id, FiscalYear.company_id == company_id)
@@ -174,9 +190,6 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
                     detail="Conformité PCG 2025 (ANC 2022-06) : les comptes 79x (transferts de charges) sont supprimés dès le millésime 2025. Utilisez 649000 ou 708000.",
                 )
 
-    if data.validate_immediately:
-        take_write_lock(db, company_id)
-
     entry = JournalEntry(
         company_id=company_id,
         fiscal_year_id=fy.id,
@@ -223,21 +236,13 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
         db.flush()
         _seal_entry(db, entry)
 
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(entry)
     return entry
 
 
-def validate_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
-    entry = (
-        db.query(JournalEntry)
-        .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
-        .first()
-    )
-    if not entry:
-        raise HTTPException(status_code=404, detail="Écriture introuvable.")
-    take_write_lock(db, company_id)
-    db.refresh(entry)
+def validate_entry(db: Session, company_id: int, entry_id: int, *, commit: bool = True) -> JournalEntry:
+    entry = _lock_entry(db, company_id, entry_id)
     if entry.status == "VALIDE":
         return entry
     fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
@@ -253,7 +258,7 @@ def validate_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
     entry.valid_date = date.today()
     db.flush()
     _seal_entry(db, entry)
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(entry)
     return entry
 
@@ -1092,13 +1097,7 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
 
 
 def update_open_entry(db: Session, company_id: int, entry_id: int, data: JournalEntryCreate) -> JournalEntry:
-    entry = (
-        db.query(JournalEntry)
-        .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
-        .first()
-    )
-    if not entry:
-        raise HTTPException(status_code=404, detail="Écriture introuvable.")
+    entry = _lock_entry(db, company_id, entry_id)
     if entry.status == "VALIDE":
         raise HTTPException(
             status_code=400,
@@ -1171,13 +1170,7 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
 
 
 def delete_open_entry(db: Session, company_id: int, entry_id: int) -> dict:
-    entry = (
-        db.query(JournalEntry)
-        .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
-        .first()
-    )
-    if not entry:
-        raise HTTPException(status_code=404, detail="Écriture introuvable.")
+    entry = _lock_entry(db, company_id, entry_id)
     if entry.status == "VALIDE":
         raise HTTPException(
             status_code=400,
