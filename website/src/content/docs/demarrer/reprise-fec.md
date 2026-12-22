@@ -28,7 +28,13 @@ Chaque logiciel numérote les tiers à sa façon. ZLCompta reconnaît les cas co
 
 Le choix recommandé est **Collectif 401/411 + Auxiliaire**. Vous pouvez aussi normaliser les comptes (retirer les préfixes) ou conserver les comptes bruts du FEC. Si des comptes hors PCG restent non reconnus, ajoutez leur préfixe dans **Racines Fournisseurs** ou **Racines Clients** puis cliquez sur **Actualiser l'aperçu**.
 
-## 3. Joindre les pièces justificatives (facultatif)
+## 3. Brouillard ou validé
+
+Par défaut, toutes les écritures arrivent en brouillard. Cochez **Garder validées les écritures déjà validées** pour figer celles qui portent une date de validation (`ValidDate`) dans le FEC. Le numéro d'origine est conservé dans les deux cas.
+
+Les comptes 79 (transferts de charges) sont gardés pour les exercices ouverts avant 2025, et reclassés à partir de 2025 car le PCG les a supprimés.
+
+## 4. Joindre les pièces justificatives (facultatif)
 
 Cochez **Attacher automatiquement les pièces justificatives (GED)** et sélectionnez des PDF, des images ou une archive `.zip`.
 
@@ -38,4 +44,4 @@ Une pièce est rattachée à une écriture seulement si **le nom du fichier, san
 
 Si le SIREN existe déjà, l'option **Reprendre dans le dossier existant** ajoute l'exercice au dossier au lieu d'en créer un nouveau.
 
-Un FEC dont les dates sortent de l'exercice choisi est refusé en entier, pour ne jamais laisser un import partiel.
+Une écriture déjà importée n'est pas reprise une seconde fois. Un FEC dont les dates sortent de l'exercice choisi est refusé en entier, pour ne jamais laisser un import partiel.

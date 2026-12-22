@@ -45,6 +45,11 @@ _CA3_LINES_21 = {
 _CA3_LINE_OTHER = ("13", "FC", "GC", "Anciens taux")
 
 
+def format_eur(amount: float) -> str:
+    """1 234,50 € : montant écrit à la française dans un message."""
+    return f"{amount:,.2f} €".replace(",", "\u202f").replace(".", ",")
+
+
 def vat_territory(company: Optional[Company]) -> str:
     """DOM (Guadeloupe, Martinique, La Réunion), SANS_TVA (Guyane, Mayotte), CORSE ou METROPOLE, selon le code postal."""
     cp = (getattr(company, "postal_code", "") or "").strip()
@@ -393,11 +398,11 @@ def compute_vat(
     warnings = []
     if cash_info["unlettered_receipts"] >= 0.01:
         warnings.append(
-            f"{cash_info['unlettered_receipts']:.2f} € d'encaissements clients ne sont pas lettrés : leur TVA n'est pas comptée. Lettrez-les avec leur facture."
+            f"{format_eur(cash_info['unlettered_receipts'])} d'encaissements clients ne sont pas lettrés : leur TVA n'est pas comptée. Lettrez-les avec leur facture."
         )
     if cash_info["receipts_on_opening"] >= 0.01:
         warnings.append(
-            f"{cash_info['receipts_on_opening']:.2f} € d'encaissements soldent des à-nouveaux : ajoutez à la main la TVA de ces factures de l'exercice précédent."
+            f"{format_eur(cash_info['receipts_on_opening'])} d'encaissements soldent des à-nouveaux : ajoutez à la main la TVA de ces factures de l'exercice précédent."
         )
     return {
         "company": company,

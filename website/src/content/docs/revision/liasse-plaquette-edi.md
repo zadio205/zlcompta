@@ -34,6 +34,10 @@ Les **retraitements extracomptables** (2058-A, 2572-SD, 2069-A/M, 2067-SD) se sa
 
 La plaquette annuelle comprend la page de garde, l'attestation (NP 2300) et l'annexe légale. Les associés, le capital et l'effectif viennent de la fiche client et des retraitements : ce qui manque est indiqué « À renseigner ». Elle s'imprime ou se télécharge en PDF avec les formulaires CERFA.
 
+## Préparer la déclaration de TVA
+
+Onglet **EDI-TVA** : choisissez la période et l'exigibilité. Par défaut, ZLCompta propose la dernière période terminée. Chaque taux a sa ligne, avec sa base HT. Le crédit de TVA est repris du compte 44567, donc de la dernière déclaration comptabilisée.
+
 ## Télétransmettre (EDI-TDFC, EDI-TVA, EDI-PAIEMENT)
 
 **Contrôler & télétransmettre** :

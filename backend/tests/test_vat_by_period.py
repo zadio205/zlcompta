@@ -120,7 +120,7 @@ def test_cash_basis_follows_payment_dates(client):
     pay2 = post_entry(client, cid, fy_id, "2025-03-15", [("512000", 600.0), ("411000", -600.0, "DUPONT")], journal_code="BQ")
 
     before, _ = _declaration(client, cid, fy_id, "M02", "ENCAISSEMENTS")
-    assert before["tva_collectee"] == 0 and "600.00" in before["warnings"][0]  # signalé tant que ce n'est pas lettré
+    assert before["tva_collectee"] == 0 and "600,00" in before["warnings"][0]  # signalé tant que ce n'est pas lettré
 
     ids = [l["id"] for e in (invoice, pay1, pay2) for l in e["lines"] if l["account_num"] == "411000"]
     assert client.post(f"/api/companies/{cid}/lettrage", json={"line_ids": ids}).status_code == 200

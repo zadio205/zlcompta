@@ -126,7 +126,9 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
         tva_rate: parseFloat(disposeTva) || 0,
       })
       setMsg(
-        `Sortie PCG 2025 (657/757) comptabilisée pour « ${disposeTarget.name} » : ${res.ecriture_num} — PV/MV : ${fmtEur(res.plus_moins_value)} ✓`
+        `Sortie de « ${disposeTarget.name} » enregistrée en brouillard (${res.ecriture_num})` +
+          (res.dotation_ecriture_num ? `, avec la dotation jusqu'à la date de sortie (${res.dotation_ecriture_num})` : '') +
+          `. ${res.plus_moins_value < 0 ? 'Moins-value' : 'Plus-value'} : ${fmtEur(Math.abs(res.plus_moins_value))}.`
       )
       setDisposeTarget(null)
       load()
@@ -532,7 +534,7 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
                 </div>
                 <div>
                   <label className="block font-semibold text-[#445949] dark:text-slate-300 mb-1">
-                    Prix de cession HT (€)
+                    Prix HT (€)
                   </label>
                   <input
                     required
@@ -589,7 +591,7 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
                 disabled={disposing}
                 className="px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-semibold cursor-pointer hover:opacity-90 disabled:opacity-50"
               >
-                {disposing ? 'Comptabilisation...' : 'Valider & Comptabiliser la sortie'}
+                {disposing ? 'Comptabilisation...' : 'Enregistrer la sortie'}
               </button>
             </div>
           </form>

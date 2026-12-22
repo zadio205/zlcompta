@@ -74,7 +74,8 @@ export function App() {
         if (list.length > 0) {
           const target = selectId ? list.find((c) => c.id === selectId) || list[0] : list[0]
           setSelectedCompany(target)
-          setSelectedFy(defaultFiscalYear(target.fiscal_years))
+          // Un simple rafraîchissement ne change pas l'exercice affiché.
+          setSelectedFy((prev) => target.fiscal_years.find((f) => f.id === prev?.id) || defaultFiscalYear(target.fiscal_years))
         } else {
           setSelectedCompany(null)
           setSelectedFy(null)

@@ -1210,7 +1210,7 @@ export const api = {
 }
 
 export function fmtEur(val: number | undefined | null): string {
-  const n = val ?? 0
+  const n = val || 0 // -0 s'affiche 0
   return new Intl.NumberFormat('fr-FR', {
     style: 'currency',
     currency: 'EUR',

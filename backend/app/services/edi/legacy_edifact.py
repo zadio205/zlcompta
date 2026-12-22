@@ -17,7 +17,7 @@ from ..accounting import compute_trial_balance
 from ..liasse_engine import evaluate_liasse_from_millesime, validate_selected_forms_or_raise
 from ..cabinet import company_legal_context
 from ..paf import append_audit_block
-from ..tva import compute_vat, default_period_code
+from ..tva import compute_vat, default_period_code, format_eur
 from .transmission_status import STATUS_GENERATED
 
 
@@ -265,7 +265,7 @@ def compute_tva_declaration(
     warnings = list(vat["warnings"])
     if abs(vat["ecart_collectee"]) >= 5.0:
         warnings.append(
-            f"La TVA comptabilisée s'écarte de {vat['ecart_collectee']:.2f} € de la TVA calculée sur le chiffre d'affaires : voir le cadrage en Révision."
+            f"La TVA comptabilisée s'écarte de {format_eur(vat['ecart_collectee'])} de la TVA calculée sur le chiffre d'affaires : voir le cadrage en Révision."
         )
     return {
         "form": "CA12 (Régime Simplifié Annuel)" if company.tva_regime == "CA12" else "CA3 (3310-CA3)",
