@@ -37,6 +37,8 @@ from ..models import (
 )
 from ..services.crm_billing import (
     compute_aged_balance,
+    ensure_doc_number_free,
+    next_doc_number,
     convert_quote_to_invoice,
     create_credit_note_from_invoice,
     lookup_siren_insee,
@@ -345,6 +347,7 @@ async def api_import_fec(
     client_roots: str = Form("01,C,CLI,CLT"),
     target_supplier_prefix: str = Form(""),
     target_client_prefix: str = Form(""),
+    keep_validated: bool = Form(False),
     db: Session = Depends(get_db),
 ):
     raw_bytes = await file.read()
@@ -367,6 +370,7 @@ async def api_import_fec(
         client_roots=client_roots,
         target_supplier_prefix=target_supplier_prefix,
         target_client_prefix=target_client_prefix,
+        keep_validated=keep_validated,
     )
 
 
@@ -1241,7 +1245,7 @@ class CommercialDocReq(BaseModel):
     fiscal_year_id: int
     third_party_id: int
     doc_type: str = "DEVIS"
-    doc_number: str
+    doc_number: str = ""  # vide : numéro suivant de la suite
     issue_date: date
     due_date: date
     description: str
@@ -1450,7 +1454,12 @@ def api_delete_party(company_id: int, party_id: int, db: Session = Depends(get_d
 def api_create_doc(company_id: int, payload: CommercialDocReq, db: Session = Depends(get_db)):
     tva = round(payload.amount_ht * (payload.tva_rate / 100.0), 2)
     ttc = round(payload.amount_ht + tva, 2)
-    d = CommercialDoc(company_id=company_id, amount_tva=tva, amount_ttc=ttc, **payload.model_dump())
+    if payload.doc_type not in ("DEVIS", "FACTURE"):
+        raise HTTPException(status_code=400, detail="Type de document inconnu : DEVIS ou FACTURE.")
+    data = payload.model_dump()
+    data["doc_number"] = payload.doc_number.strip() or next_doc_number(db, company_id, payload.doc_type, payload.issue_date)
+    ensure_doc_number_free(db, company_id, payload.doc_type, data["doc_number"])
+    d = CommercialDoc(company_id=company_id, amount_tva=tva, amount_ttc=ttc, **data)
     db.add(d)
     db.commit()
     db.refresh(d)

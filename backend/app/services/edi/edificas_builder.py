@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from ...millesimes import get_millesime
 from ...models import Company, EdiConfiguration, EdiSoftwareProfile, FiscalYear
 from ..liasse import LiasseBuilderService
-from ..revision import compute_detailed_tva_cadrage
+from ..tva import compute_vat, default_period_code
 from .validator import EdiValidatorService
 
 
@@ -504,6 +504,8 @@ class EdificasBuilderService:
         config: Optional[EdiConfiguration] = None,
         period_label: Optional[str] = None,
         validate: bool = True,
+        period_code: Optional[str] = None,
+        exigibilite: str = "DEBITS",
     ) -> dict:
         validation_report = self._validator.validate_tva(
             db=db,
@@ -511,6 +513,8 @@ class EdificasBuilderService:
             fiscal_year_id=fiscal_year_id,
             config=config,
             period_label=period_label,
+            period_code=period_code,
+            exigibilite=exigibilite,
         )
         if validate and not validation_report["is_valid"]:
             msgs = "; ".join(f"[{e['code']}] {e['label']}" for e in validation_report["blocking_errors"])
@@ -528,31 +532,12 @@ class EdificasBuilderService:
             .filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id)
             .first()
         )
-        cadrage = compute_detailed_tva_cadrage(db, company_id, fiscal_year_id)
-        by_rate = {float(r["rate"]): r for r in cadrage.get("by_rate", [])}
-
-        base_20 = round(float(by_rate.get(20.0, {}).get("base_ht", 0.0)), 2)
-        tva_20 = round(base_20 * 0.20, 2)
-        base_10 = round(float(by_rate.get(10.0, {}).get("base_ht", 0.0)), 2)
-        tva_10 = round(base_10 * 0.10, 2)
-        base_55 = round(float(by_rate.get(5.5, {}).get("base_ht", 0.0)), 2)
-        tva_55 = round(base_55 * 0.055, 2)
-        base_21 = round(float(by_rate.get(2.1, {}).get("base_ht", 0.0)), 2)
-        tva_21 = round(base_21 * 0.021, 2)
-        base_00 = round(float(by_rate.get(0.0, {}).get("base_ht", 0.0)), 2)
-        ca_imposable = round(
-            sum(float(r.get("base_ht", 0.0)) for r in cadrage.get("by_rate", []) if float(r.get("rate", 0.0)) > 0),
-            2,
-        )
-
-        tva_brute = round(float(cadrage.get("tva_collectee_total", 0.0)), 2)
-        tva_immo = round(float(cadrage.get("tva_deductible_immo_44562", 0.0)), 2)
-        tva_abs = round(float(cadrage.get("tva_deductible_abs_44566", 0.0)), 2)
-        tva_credit_ant = round(max(0.0, float(cadrage.get("tva_credit_reporte_44567", 0.0))), 2)
-        tva_ded_totale = round(tva_immo + tva_abs + tva_credit_ant, 2)
-        net = round(tva_brute - tva_ded_totale, 2)
-        tva_nette_due = round(max(0.0, net), 2)
-        credit_tva = round(max(0.0, -net), 2)
+        vat = compute_vat(db, company_id, fiscal_year_id, period_code or default_period_code(company, fy), exigibilite)
+        taxable = [r for r in vat["by_rate"] if r["rate"] > 0]
+        base_00 = round(sum(r["base_ht"] for r in vat["by_rate"] if r["rate"] == 0), 2)
+        ca_imposable = round(sum(r["base_ht"] for r in taxable) - vat["intra_base"], 2)
+        tva_nette_due = vat["tva_a_payer"]
+        credit_tva = vat["credit_tva"]
 
         is_ca12 = str(company.tva_regime or "").upper().startswith("CA12")
         form_code = "3517-S-CA12" if is_ca12 else "3310-CA3"
@@ -562,19 +547,18 @@ class EdificasBuilderService:
         pedi_moa_pairs: List[Tuple[str, float]] = [
             ("CA", ca_imposable),     # A1 : Ventes, prestations de services (HT)
             ("DB", base_00),          # E2 : Autres opérations non imposables (HT)
-            ("FP", base_20),          # 08 : Taux normal 20 % — Base HT
-            ("GP", tva_20),           # 08 : Taux normal 20 % — Taxe due
-            ("FR", base_10),          # 9B : Taux réduit 10 % — Base HT
-            ("GR", tva_10),           # 9B : Taux réduit 10 % — Taxe due
-            ("FB", base_55),          # 09 : Taux réduit 5,5 % — Base HT
-            ("GB", tva_55),           # 09 : Taux réduit 5,5 % — Taxe due
-            ("MF", base_21),          # T6 : Taux particulier 2,1 % — Base HT
-            ("ME", tva_21),           # T6 : Taux particulier 2,1 % — Taxe due
-            ("GH", tva_brute),        # 16 : Total général de la TVA brute due
-            ("HA", tva_immo),         # 19 : TVA déductible sur immobilisations
-            ("HB", tva_abs),          # 20 : TVA déductible sur autres biens et services
-            ("HD", tva_credit_ant),   # 22 : Report du crédit précédent
-            ("HG", tva_ded_totale),   # 23 : Total TVA déductible
+            ("CC", vat["intra_base"]),  # B2 : Acquisitions intracommunautaires (HT)
+        ]
+        # Une base et une taxe par taux, sur la ligne du territoire (08, 09, 9B, 10 et 11 pour l'outre-mer...)
+        for r in taxable:
+            pedi_moa_pairs += [(r["pedi_base"], r["base_ht"]), (r["pedi_tax"], r["tva_comptabilisee"])]
+        pedi_moa_pairs += [
+            ("GH", vat["tva_collectee"]),        # 16 : Total général de la TVA brute due
+            ("GJ", vat["intra_tva"]),  # 17 : dont TVA sur acquisitions intracommunautaires
+            ("HA", vat["tva_deductible_immo"]),         # 19 : TVA déductible sur immobilisations
+            ("HB", vat["tva_deductible_abs"]),          # 20 : TVA déductible sur autres biens et services
+            ("HD", vat["credit_reporte"]),   # 22 : Report du crédit précédent
+            ("HG", vat["tva_deductible_totale"]),   # 23 : Total TVA déductible
             ("JA", credit_tva),       # 25 : Crédit de TVA
             ("JC", credit_tva),       # 27 : Crédit à reporter
             ("KA", tva_nette_due),    # TD : TVA due
@@ -612,10 +596,10 @@ class EdificasBuilderService:
             seq=seq,
             identif_form="T-IDENTIF",
             company=company,
-            period_start_ymd=fy.start_date.strftime("%Y%m%d"),
-            period_end_ymd=fy.end_date.strftime("%Y%m%d"),
+            period_start_ymd=vat["start_date"].strftime("%Y%m%d"),
+            period_end_ymd=vat["end_date"].strftime("%Y%m%d"),
             rof=rof_tva,
-            decl_ym=fy.end_date.strftime("%Y%m"),
+            decl_ym=vat["end_date"].strftime("%Y%m"),
             amount_due=tva_nette_due,
         )
         msg_segments.extend(id_segs)
@@ -672,7 +656,8 @@ class EdificasBuilderService:
             "form_type": form_code,
             "forms_included": ["T-IDENTIF", form_code],
             "form_code_summary": form_code,
-            "period_label": period_label or f"{form_code} {fy.millesime}",
+            "period_label": period_label or f"{form_code} {vat['period_label']}",
+            "period_code": vat["period_code"],
             "amount_due": tva_nette_due,
             "credit_tva": credit_tva,
             "zones_ca3": {p: v for p, v in pedi_moa_pairs},

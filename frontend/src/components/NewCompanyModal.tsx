@@ -55,7 +55,7 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', compa
   const [taxRegime, setTaxRegime] = useState('REEL_NORMAL')
   const [taxSystem, setTaxSystem] = useState('IS')
   const [tvaRegime, setTvaRegime] = useState('CA3_MENSUEL')
-  const [millesime, setMillesime] = useState(2026)
+  const [millesime, setMillesime] = useState(new Date().getFullYear())
   const [directorName, setDirectorName] = useState('')
 
   const [error, setError] = useState('')
@@ -143,6 +143,7 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', compa
   const [fecLoading, setFecLoading] = useState(false)
   const [reuseExisting, setReuseExisting] = useState(false)
   const [attachDocs, setAttachDocs] = useState(true)
+  const [keepValidated, setKeepValidated] = useState(false)
   const [attachedFiles, setAttachedFiles] = useState<File[]>([])
   const [tpOptions, setTpOptions] = useState<FecThirdPartyOptions>(DEFAULT_FEC_THIRD_PARTY_OPTIONS)
 
@@ -370,6 +371,7 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', compa
         documents: attachDocs ? attachedFiles : [],
         attachDocuments: attachDocs && attachedFiles.length > 0,
         reuseExistingCompany: reuseExisting,
+        keepValidated,
         thirdPartyMode: tpOptions.thirdPartyMode,
         supplierRoots: tpOptions.supplierRoots,
         clientRoots: tpOptions.clientRoots,
@@ -535,6 +537,21 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', compa
                   />
                 </div>
               )}
+
+              <label className="flex items-start gap-2 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={keepValidated}
+                  onChange={(e) => setKeepValidated(e.target.checked)}
+                  className="mt-0.5 accent-pistache-600"
+                />
+                <span>
+                  <strong className="text-[#14291a] dark:text-white">Garder validées les écritures déjà validées</strong>
+                  <span className="block text-[11px] text-[#5c7361]">
+                    Celles qui portent une date de validation dans le FEC ne seront plus modifiables. Sinon, tout arrive en brouillard.
+                  </span>
+                </span>
+              </label>
 
               {/* Option Attachement Documents GED par correspondance PieceRef == nom du fichier */}
               <div className="pt-2 border-t border-[#e3ecd9] dark:border-forest-700 space-y-2">

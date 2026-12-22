@@ -13,11 +13,14 @@ import hmac
 import io
 import json
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import date, datetime
-from typing import List, Tuple
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from ..database import take_write_lock
 from ..models import BankConnection, BankRule, BankTransaction, Company
 from ..schemas import JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
@@ -63,8 +66,8 @@ def parse_cfonb120(content: str) -> Tuple[List[dict], dict]:
             dt_str = line[34:40]  # DDMMYY
             try:
                 bk_date = date(2000 + int(dt_str[4:6]), int(dt_str[2:4]), int(dt_str[0:2]))
-            except Exception:
-                bk_date = date.today()
+            except ValueError:
+                raise HTTPException(status_code=400, detail=f"Relevé CFONB : date illisible ({dt_str.strip() or 'vide'}). Aucun mouvement importé.")
             label = line[48:79].strip()
             amt = decode_cfonb_amount_cents(line[90:104])
             ref = line[81:88].strip() or f"CFONB-{len(txs)+1}"
@@ -102,14 +105,19 @@ def parse_camt053(xml_content: str) -> Tuple[List[dict], dict]:
         if elem.tag.endswith("Ntry"):
             amt_el = next((c for c in elem.iter() if c.tag.endswith("Amt")), None)
             ind_el = next((c for c in elem.iter() if c.tag.endswith("CdtDbtInd")), None)
-            dt_el = next((c for c in elem.iter() if c.tag.endswith("Dt")), None)
+            # Date de comptabilisation, sinon date de valeur
+            dates = {parent: next((c.text for c in el.iter() if c.tag.endswith(("}Dt", "}DtTm")) or c.tag in ("Dt", "DtTm")), None)
+                     for el in elem.iter() for parent in ("BookgDt", "ValDt") if el.tag.endswith(parent)}
+            dt_text = dates.get("BookgDt") or dates.get("ValDt") or ""
             ref_el = next((c for c in elem.iter() if c.tag.endswith("AcctSvcrRef")), None)
             lbl_el = next((c for c in elem.iter() if c.tag.endswith("Ustrd")), None)
             if amt_el is not None and amt_el.text:
-                cents = int(round(float(amt_el.text.strip()) * 100))
+                cents = parse_statement_cents(amt_el.text) or 0
                 if ind_el is not None and ind_el.text and ind_el.text.strip().upper() == "DBIT":
                     cents = -abs(cents)
-                bk_dt = date.fromisoformat(dt_el.text.strip()) if (dt_el is not None and dt_el.text) else date.today()
+                bk_dt = parse_statement_date(dt_text)
+                if bk_dt is None:
+                    raise HTTPException(status_code=400, detail="Relevé CAMT.053 : un mouvement n'a pas de date lisible. Aucun mouvement importé.")
                 ext_id = (ref_el.text.strip() if ref_el is not None and ref_el.text else f"CAMT-{bk_dt}-{cents}-{len(txs)}")
                 txs.append({
                     "external_id": ext_id,
@@ -149,27 +157,112 @@ def parse_mt940(content: str) -> Tuple[List[dict], dict]:
     return txs, {"format": "MT940 (SWIFT)", "count": len(txs), "balance_check_ok": True}
 
 
-def parse_csv_statement(content: str) -> Tuple[List[dict], dict]:
-    txs = []
-    dialect = ";" if ";" in content.splitlines()[0] else ","
-    reader = csv.DictReader(io.StringIO(content), delimiter=dialect)
-    for idx, row in enumerate(reader):
-        dt_raw = (row.get("date") or row.get("Date") or str(date.today())).strip()
+def _norm_header(raw: str) -> str:
+    text = unicodedata.normalize("NFKD", str(raw or "").strip().lower())
+    return re.sub(r"[^a-z]+", " ", "".join(ch for ch in text if not unicodedata.combining(ch))).strip()
+
+
+def parse_statement_date(raw: str) -> Optional[date]:
+    """Date d'un relevé, au format français ou ISO. None si elle est illisible, jamais la date du jour."""
+    text = str(raw or "").strip()[:10].strip()
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d.%m.%Y", "%Y/%m/%d", "%Y%m%d", "%d/%m/%y", "%d-%m-%y"):
         try:
-            bk_dt = date.fromisoformat(dt_raw)
-        except Exception:
-            bk_dt = date.today()
-        lbl = (row.get("label") or row.get("Libellé") or row.get("libelle") or "Opération CSV").strip()
-        amt_raw = (row.get("amount") or row.get("Montant") or "0").replace(" ", "").replace(",", ".")
-        cents = int(round(float(amt_raw) * 100))
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def parse_statement_cents(raw: str) -> Optional[int]:
+    """Montant en centimes : 1 234,56 / 1.234,56 / 1,234.56 / (12,50) / −12,50 €. None s'il est illisible."""
+    text = re.sub(r"[\s€]|EUR", "", str(raw or "").replace("\u2212", "-"), flags=re.IGNORECASE)
+    if not text:
+        return None
+    negative = text.startswith("(") and text.endswith(")")
+    text = text.strip("()")
+    if text.endswith(("-", "+")):
+        text = text[-1] + text[:-1]
+    decimal = max(text.rfind(","), text.rfind("."))
+    if decimal >= 0:
+        # Le dernier séparateur est celui des décimales, sauf un groupe de milliers comme 1,234
+        integer, fraction = re.sub(r"[.,']", "", text[:decimal]), text[decimal + 1:]
+        same_sep = text.count(text[decimal]) > 1
+        text = f"{integer}{fraction}" if same_sep else f"{integer}.{fraction}"
+    try:
+        cents = int((Decimal(text) * 100).to_integral_value(ROUND_HALF_UP))
+    except InvalidOperation:
+        return None
+    return -abs(cents) if negative else cents
+
+
+_CSV_DATE = ("date operation", "date comptable", "date de comptabilisation", "date d operation", "date", "booking date", "date valeur", "date de valeur")
+_CSV_LABEL = ("libelle", "label", "libelle operation", "libelle de l operation", "libelle simplifie", "description", "operation", "nature de l operation", "details")
+_CSV_AMOUNT = ("montant", "amount", "montant eur", "montant euros", "montant en euros", "montant en eur", "montant de l operation")
+_CSV_DEBIT = ("debit", "debit eur", "debit euros", "montant debit", "debit en euros")
+_CSV_CREDIT = ("credit", "credit eur", "credit euros", "montant credit", "credit en euros")
+
+
+def parse_csv_statement(content: str) -> Tuple[List[dict], dict]:
+    """
+    Parse un relevé CSV français : séparateur, lignes d'en-tête de la banque et colonnes Débit / Crédit reconnus.
+    Une date ou un montant illisible arrête l'import, plutôt que d'inventer une valeur.
+    """
+    def pick(headers: List[str], names: tuple) -> Optional[int]:
+        return next((headers.index(n) for n in names if n in headers), None)
+
+    lines = content.splitlines()
+    layout = None
+    for idx, line in enumerate(lines[:40]):
+        for sep in (";", "\t", ","):
+            headers = [_norm_header(h) for h in next(csv.reader([line], delimiter=sep), [])]
+            cols = {k: pick(headers, names) for k, names in (
+                ("date", _CSV_DATE), ("label", _CSV_LABEL), ("amount", _CSV_AMOUNT), ("debit", _CSV_DEBIT), ("credit", _CSV_CREDIT)
+            )}
+            if cols["date"] is not None and (cols["amount"] is not None or cols["debit"] is not None or cols["credit"] is not None):
+                layout = (idx, sep, cols)
+                break
+        if layout:
+            break
+    if not layout:
+        raise HTTPException(
+            status_code=400,
+            detail="Relevé CSV non reconnu : il faut une colonne Date, une colonne Libellé et une colonne Montant (ou Débit et Crédit).",
+        )
+    header_idx, sep, cols = layout
+
+    txs = []
+    errors = []
+    reader = csv.reader(lines[header_idx + 1:], delimiter=sep)
+    for row in reader:
+        def cell(name: str) -> str:
+            pos = cols[name]
+            return row[pos].strip() if pos is not None and pos < len(row) else ""
+
+        line_no = header_idx + 1 + reader.line_num
+        if not any(c.strip() for c in row) or _norm_header(row[0]).startswith(("solde", "total")):
+            continue
+        booking = parse_statement_date(cell("date"))
+        if cell("amount"):
+            cents = parse_statement_cents(cell("amount"))
+        else:
+            debit = parse_statement_cents(cell("debit")) if cell("debit") else 0
+            credit = parse_statement_cents(cell("credit")) if cell("credit") else 0
+            has_value = bool(cell("debit") or cell("credit"))
+            cents = abs(credit) - abs(debit) if has_value and debit is not None and credit is not None else None
+        if booking is None or cents is None:
+            errors.append(f"ligne {line_no} ({'date' if booking is None else 'montant'} illisible)")
+            continue
         txs.append({
-            "external_id": f"CSV-{bk_dt.isoformat()}-{cents}-{idx}",
-            "booking_date": bk_dt,
-            "label": lbl,
+            "external_id": f"CSV-{booking.isoformat()}-{cents}-{len(txs)}",
+            "booking_date": booking,
+            "label": (cell("label") or "Opération CSV")[:290],
             "amount_cents": cents,
             "currency": "EUR",
             "source_channel": "CSV",
         })
+    if errors:
+        more = f" et {len(errors) - 5} autres" if len(errors) > 5 else ""
+        raise HTTPException(status_code=400, detail=f"Aucun mouvement importé : {', '.join(errors[:5])}{more}. Corrigez le fichier puis recommencez.")
     return txs, {"format": "CSV", "count": len(txs), "balance_check_ok": True}
 
 
@@ -228,12 +321,20 @@ def ingest_bank_transactions(
     connection_id: int | None,
     iban: str,
     txs: List[dict],
+    bank_account: str = "512000",
 ) -> dict:
     rules = db.query(BankRule).filter(BankRule.company_id == company_id).all()
     inserted = 0
     skipped = 0
+    seen: Dict[str, int] = {}
     for t in txs:
         raw_key = f"{iban}|{t['booking_date'].isoformat()}|{t['amount_cents']}|{t.get('currency', 'EUR')}|{t['label'][:30].upper()}"
+        if bank_account != "512000":
+            raw_key += f"|{bank_account}"
+        # Deux mouvements identiques le même jour (deux péages, deux retraits) sont tous deux gardés
+        seen[raw_key] = seen.get(raw_key, 0) + 1
+        if seen[raw_key] > 1:
+            raw_key += f"|#{seen[raw_key]}"
         dedup = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
         exists = (
             db.query(BankTransaction)
@@ -255,6 +356,7 @@ def ingest_bank_transactions(
                 label=t["label"],
                 amount_cents=t["amount_cents"],
                 currency=t.get("currency", "EUR"),
+                bank_account=bank_account,
                 is_pending=t.get("is_pending", False),
                 reconciled=False,
                 suggested_account=_suggest_account(t["label"], t["amount_cents"], rules),
@@ -314,7 +416,7 @@ def sync_powens_gateway(db: Session, company_id: int, connection_id: int) -> dic
             "source_channel": "POWENS",
         },
     ]
-    res = ingest_bank_transactions(db, company_id, conn.id, conn.iban, sim_txs)
+    res = ingest_bank_transactions(db, company_id, conn.id, conn.iban, sim_txs, conn.account_num or "512000")
     conn.last_sync_at = datetime.utcnow()
     conn.bank_balance = 109450.00
     db.commit()
@@ -328,7 +430,7 @@ def sync_ebics_jedeclare_gateway(db: Session, company_id: int, connection_id: in
     ensure_simulation_allowed(db, company_id, conn)
     cfonb_raw = build_sample_cfonb120_jedeclare(conn.iban)
     txs, report = parse_cfonb120(cfonb_raw)
-    res = ingest_bank_transactions(db, company_id, conn.id, conn.iban, txs)
+    res = ingest_bank_transactions(db, company_id, conn.id, conn.iban, txs, conn.account_num or "512000")
     conn.last_sync_at = datetime.utcnow()
     conn.bank_balance = report["new_balance_eur"]
     db.commit()
@@ -336,19 +438,27 @@ def sync_ebics_jedeclare_gateway(db: Session, company_id: int, connection_id: in
 
 
 def book_bank_transaction(db: Session, company_id: int, tx_id: int, fiscal_year_id: int, target_account: str | None = None) -> dict:
-    tx = db.query(BankTransaction).filter(BankTransaction.id == tx_id, BankTransaction.company_id == company_id).first()
+    take_write_lock(db, company_id)  # deux demandes simultanées ne doivent pas comptabiliser deux fois l'opération
+    tx = (
+        db.query(BankTransaction)
+        .filter(BankTransaction.id == tx_id, BankTransaction.company_id == company_id)
+        .populate_existing()
+        .first()
+    )
     if not tx:
         raise HTTPException(status_code=404, detail="Mouvement bancaire introuvable.")
     if tx.is_pending:
         raise HTTPException(status_code=400, detail="Opération bancaire en cours (Powens coming=true) : attendez sa comptabilisation définitive.")
     if tx.reconciled:
-        return {"already_reconciled": True, "linked_entry_id": tx.linked_entry_id}
+        linked_entry_id = tx.linked_entry_id
+        db.rollback()  # rend le verrou
+        return {"already_reconciled": True, "linked_entry_id": linked_entry_id}
 
     acc = target_account or tx.suggested_account or ("411000" if tx.amount_cents > 0 else "401000")
     amt = round(abs(tx.amount_cents) / 100.0, 2)
     is_inflow = tx.amount_cents > 0
     lines = [
-        {"account_num": "512000", "line_label": tx.label, "debit": amt if is_inflow else 0.0, "credit": 0.0 if is_inflow else amt},
+        {"account_num": tx.bank_account or "512000", "line_label": tx.label, "debit": amt if is_inflow else 0.0, "credit": 0.0 if is_inflow else amt},
         {"account_num": acc, "line_label": tx.label, "debit": 0.0 if is_inflow else amt, "credit": amt if is_inflow else 0.0},
     ]
     entry = create_journal_entry(
@@ -365,6 +475,7 @@ def book_bank_transaction(db: Session, company_id: int, tx_id: int, fiscal_year_
             source="BANQUE",
             lines=lines,
         ),
+        commit=False,
     )
     tx.reconciled = True
     tx.suggested_account = acc
@@ -419,6 +530,7 @@ def book_bank_transactions_batch(
                     db.commit()
             booked.append({"tx_id": tx_id, **res})
         except HTTPException as exc:
+            db.rollback()
             errors.append({"tx_id": tx_id, "detail": exc.detail})
     return {"booked_count": len(booked), "booked": booked, "errors": errors}
 
@@ -427,8 +539,8 @@ def get_bank_reconciliation_state(db: Session, company_id: int, fiscal_year_id: 
     from ..models import CommercialDoc, GedDocument, ThirdParty
 
     balance = compute_trial_balance(db, company_id, fiscal_year_id)
-    bal_512 = next((r for r in balance if r["account_num"] == "512000"), None)
-    solde_compta_512 = round((bal_512["debit"] - bal_512["credit"]), 2) if bal_512 else 0.0
+    banks = {r["account_num"]: r for r in balance if r["account_num"].startswith("512")}
+    solde_compta_512 = round(sum(r["debit"] - r["credit"] for r in banks.values()), 2)
 
     conns = db.query(BankConnection).filter(BankConnection.company_id == company_id).all()
     txs = db.query(BankTransaction).filter(BankTransaction.company_id == company_id).order_by(BankTransaction.booking_date.desc()).all()
@@ -478,6 +590,16 @@ def get_bank_reconciliation_state(db: Session, company_id: int, fiscal_year_id: 
     solde_releve = round(sum(c.bank_balance for c in conns), 2) if conns else solde_compta_512
     suspens = [t for t in txs if not t.reconciled and not t.is_pending]
     montant_suspens = round(sum(t.amount_cents for t in suspens) / 100.0, 2)
+    bank_accounts = []
+    for num in sorted(set(banks) | {t.bank_account or "512000" for t in txs} | {"512000"}):
+        waiting = [t for t in suspens if (t.bank_account or "512000") == num]
+        bank_accounts.append({
+            "account_num": num,
+            "account_label": banks[num]["account_label"] if num in banks else f"Banque {num}",
+            "solde_comptable": round(banks[num]["debit"] - banks[num]["credit"], 2) if num in banks else 0.0,
+            "mouvements_en_suspens_count": len(waiting),
+            "montant_suspens": round(sum(t.amount_cents for t in waiting) / 100.0, 2),
+        })
     ecart = round(solde_releve - (solde_compta_512 + montant_suspens), 2)
 
     return {
@@ -486,6 +608,7 @@ def get_bank_reconciliation_state(db: Session, company_id: int, fiscal_year_id: 
         "mouvements_en_suspens_count": len(suspens),
         "montant_suspens": montant_suspens,
         "ecart_rapprochement": ecart,
+        "bank_accounts": bank_accounts,
         "rules": [
             {
                 "id": r.id,
@@ -519,6 +642,7 @@ def get_bank_reconciliation_state(db: Session, company_id: int, fiscal_year_id: 
                 "booking_date": str(t.booking_date),
                 "label": t.label,
                 "amount_eur": round(t.amount_cents / 100.0, 2),
+                "bank_account": t.bank_account or "512000",
                 "is_pending": t.is_pending,
                 "reconciled": t.reconciled,
                 "suggested_account": t.suggested_account,

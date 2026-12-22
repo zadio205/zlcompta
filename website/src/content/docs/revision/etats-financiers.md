@@ -27,4 +27,12 @@ Bilan, compte de résultat, balance générale, grand livre, liasse fiscale et d
 
 ## Clôturer l'exercice
 
-**Clôture d'exercice, affectation du résultat & à-nouveaux N+1** : ZLCompta passe l'affectation du résultat, génère les à-nouveaux de l'exercice suivant et verrouille l'exercice. Le [Centre d'anomalies](../anomalies/) signale ce qui bloque la clôture.
+La clôture vérifie que le bilan est équilibré, que le FEC ne comporte pas d'erreur bloquante et que la chaîne d'intégrité est intacte. Elle verrouille ensuite l'exercice et ouvre le suivant, avec ses à-nouveaux. Le [Centre d'anomalies](../anomalies/) signale ce qui bloque la clôture.
+
+- L'exercice suivant commence le lendemain de la clôture, même si votre exercice est décalé. S'il existe déjà, ZLCompta l'utilise.
+- Les comptes 401 et 411 sont repris **tiers par tiers**, pour continuer le lettrage.
+- Le résultat arrive au compte 120 (bénéfice) ou 129 (perte).
+
+## Affecter le résultat
+
+Après l'assemblée, revenez sur l'exercice clôturé, saisissez la **date de l'assemblée** et les **dividendes** éventuels, puis cliquez sur **Affecter le résultat**. ZLCompta impute d'abord les pertes antérieures, dote la réserve légale (5 % du bénéfice, dans la limite de 10 % du capital) et porte le reste en report à nouveau. L'écriture arrive en brouillard dans l'exercice où tombe l'assemblée : relisez-la, puis validez-la.

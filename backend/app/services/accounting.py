@@ -10,6 +10,9 @@ from ..models import Account, EntryLine, FiscalYear, GedDocument, Journal, Journ
 from ..schemas import GuidedInvoiceCreate, JournalEntryCreate
 from .paf import EVENT_RENUMBERING, append_audit_block, entry_seal_payload
 
+# Le règlement ANC 2022-06 (comptes 79 supprimés) vise les exercices ouverts à partir de cette date
+PCG_2025_START = date(2025, 1, 1)
+
 # Repère des numéros provisoires de brouillard (ex. AC-BR-00042)
 DRAFT_NUM_MARK = "BR"
 
@@ -110,7 +113,23 @@ def _seal_entry(db: Session, entry: JournalEntry) -> None:
     entry.paf_hash = block.block_hash
 
 
-def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate) -> JournalEntry:
+def _lock_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
+    """Prend le verrou d'écriture, puis lit l'écriture : son statut ne peut plus changer jusqu'au commit."""
+    take_write_lock(db, company_id)
+    entry = (
+        db.query(JournalEntry)
+        .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
+        .populate_existing()
+        .first()
+    )
+    if not entry:
+        raise HTTPException(status_code=404, detail="Écriture introuvable.")
+    return entry
+
+
+def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate, *, commit: bool = True) -> JournalEntry:
+    """Avec `commit=False`, l'appelant enregistre lui-même l'écriture et ce qui en dépend, en une seule fois."""
+    take_write_lock(db, company_id)  # avant de lire l'exercice : une clôture peut être en cours
     fy = (
         db.query(FiscalYear)
         .filter(FiscalYear.id == data.fiscal_year_id, FiscalYear.company_id == company_id)
@@ -163,16 +182,13 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
         a.number: a
         for a in db.query(Account).filter(Account.company_id == company_id).all()
     }
-    if fy.millesime >= 2025:
+    if fy.start_date >= PCG_2025_START:
         for l in data.lines:
             if l.account_num.startswith("79"):
                 raise HTTPException(
                     status_code=400,
                     detail="Conformité PCG 2025 (ANC 2022-06) : les comptes 79x (transferts de charges) sont supprimés dès le millésime 2025. Utilisez 649000 ou 708000.",
                 )
-
-    if data.validate_immediately:
-        take_write_lock(db, company_id)
 
     entry = JournalEntry(
         company_id=company_id,
@@ -220,21 +236,13 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
         db.flush()
         _seal_entry(db, entry)
 
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(entry)
     return entry
 
 
-def validate_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
-    entry = (
-        db.query(JournalEntry)
-        .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
-        .first()
-    )
-    if not entry:
-        raise HTTPException(status_code=404, detail="Écriture introuvable.")
-    take_write_lock(db, company_id)
-    db.refresh(entry)
+def validate_entry(db: Session, company_id: int, entry_id: int, *, commit: bool = True) -> JournalEntry:
+    entry = _lock_entry(db, company_id, entry_id)
     if entry.status == "VALIDE":
         return entry
     fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
@@ -250,7 +258,7 @@ def validate_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
     entry.valid_date = date.today()
     db.flush()
     _seal_entry(db, entry)
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(entry)
     return entry
 
@@ -398,6 +406,38 @@ def create_guided_invoice_entry(db: Session, company_id: int, data: GuidedInvoic
     return create_journal_entry(db, company_id, payload)
 
 
+def _refuse_closed_lettrage(db: Session, lines: List[EntryLine]) -> None:
+    """Le lettrage figure dans le FEC : celui d'un exercice clôturé ne change plus."""
+    closed = (
+        db.query(FiscalYear.label)
+        .join(JournalEntry, JournalEntry.fiscal_year_id == FiscalYear.id)
+        .filter(JournalEntry.id.in_({l.entry_id for l in lines}), FiscalYear.is_closed.is_(True))
+        .first()
+    )
+    if closed:
+        raise HTTPException(status_code=400, detail=f"{closed[0]} est clôturé : son lettrage ne peut plus être modifié.")
+
+
+def _lettrage_group(db: Session, company_id: int, line: EntryLine) -> List[EntryLine]:
+    """
+    Lignes lettrées avec celle-ci. D'anciens lettrages et des FEC importés réutilisent un même code pour des tiers ou
+    des années différents : seules celles du même compte, du même tiers et du même exercice sont liées.
+    """
+    code = line.ecriture_let
+    q = (
+        db.query(EntryLine)
+        .join(JournalEntry)
+        .filter(JournalEntry.company_id == company_id, EntryLine.account_num == line.account_num, EntryLine.ecriture_let == code)
+    )
+    if not (code[:1] == "L" and code[1:].isdigit()):
+        q = q.filter(JournalEntry.fiscal_year_id == line.entry.fiscal_year_id)
+    rows = q.all()
+    same_party = [l for l in rows if (l.comp_aux_num or "") == (line.comp_aux_num or "")]
+    if abs(sum((l.debit or 0.0) - (l.credit or 0.0) for l in same_party)) < 0.01:
+        return same_party
+    return rows
+
+
 def apply_lettrage(db: Session, company_id: int, line_ids: List[int], letter_code: Optional[str] = None) -> dict:
     lines = (
         db.query(EntryLine)
@@ -410,6 +450,11 @@ def apply_lettrage(db: Session, company_id: int, line_ids: List[int], letter_cod
     accounts = {l.account_num for l in lines}
     if len(accounts) > 1:
         raise HTTPException(status_code=400, detail="Toutes les lignes lettrées doivent appartenir au même compte.")
+    if len({l.comp_aux_num for l in lines if l.comp_aux_num}) > 1:
+        raise HTTPException(status_code=400, detail="Les lignes à lettrer doivent appartenir au même tiers.")
+    _refuse_closed_lettrage(db, lines)
+    if any(l.ecriture_let for l in lines):
+        raise HTTPException(status_code=400, detail="Une des lignes est déjà lettrée : délettrez-la d'abord.")
     total_d = round(sum(l.debit for l in lines), 2)
     total_c = round(sum(l.credit for l in lines), 2)
     if abs(total_d - total_c) > 0.009:
@@ -417,7 +462,18 @@ def apply_lettrage(db: Session, company_id: int, line_ids: List[int], letter_cod
             status_code=400,
             detail=f"Lettrage déséquilibré : Débit {total_d:.2f} € ≠ Crédit {total_c:.2f} €.",
         )
-    code = letter_code or f"L{lines[0].id:03d}"
+    code = letter_code or f"L{min(l.id for l in lines):03d}"
+    if letter_code and (
+        db.query(EntryLine.id)
+        .join(JournalEntry)
+        .filter(
+            JournalEntry.company_id == company_id,
+            EntryLine.account_num == lines[0].account_num,
+            EntryLine.ecriture_let == letter_code,
+        )
+        .first()
+    ):
+        raise HTTPException(status_code=400, detail=f"Le code de lettrage {letter_code} est déjà utilisé sur ce compte.")
     today = date.today()
     for l in lines:
         l.ecriture_let = code
@@ -432,27 +488,32 @@ def unlettrage_lines(
     line_ids: Optional[List[int]] = None,
     letter_code: Optional[str] = None,
 ) -> dict:
-    """Délettre les lignes sélectionnées ou tout un code de lettrage."""
-    q = db.query(EntryLine).join(JournalEntry).filter(JournalEntry.company_id == company_id)
-    if letter_code:
-        q = q.filter(EntryLine.ecriture_let == letter_code)
-    elif line_ids:
-        # Si on passe des line_ids, on délettre aussi tous les codes de lettrage portés par ces lignes pour ne pas laisser de lettrage orphelin
+    """Délettre le groupe des lignes sélectionnées, ou celui d'un code de lettrage."""
+    q = db.query(EntryLine).join(JournalEntry).filter(JournalEntry.company_id == company_id, EntryLine.ecriture_let != "")
+    if line_ids:
         selected = q.filter(EntryLine.id.in_(line_ids)).all()
-        codes = {l.ecriture_let for l in selected if l.ecriture_let}
-        if not codes:
+        if not selected:
             raise HTTPException(status_code=400, detail="Aucune ligne lettrée dans la sélection.")
-        q = db.query(EntryLine).join(JournalEntry).filter(
-            JournalEntry.company_id == company_id,
-            EntryLine.ecriture_let.in_(list(codes)),
-        )
+    elif letter_code:
+        selected = q.filter(EntryLine.ecriture_let == letter_code).all()
+        if not selected:
+            raise HTTPException(status_code=404, detail="Aucune ligne lettrée trouvée.")
     else:
         raise HTTPException(status_code=400, detail="Précisez un code de lettrage ou des lignes à délettrer.")
 
-    rows = q.all()
-    if not rows:
-        raise HTTPException(status_code=404, detail="Aucune ligne lettrée trouvée.")
-    for l in rows:
+    rows: Dict[int, EntryLine] = {}
+    groups = 0
+    for line in selected:
+        if line.id not in rows:
+            groups += 1
+            rows.update({l.id: l for l in _lettrage_group(db, company_id, line)})
+    if letter_code and not line_ids and groups > 1:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Le code {letter_code} sert à {groups} lettrages différents : sélectionnez une ligne de celui à défaire.",
+        )
+    _refuse_closed_lettrage(db, list(rows.values()))
+    for l in rows.values():
         l.ecriture_let = ""
         l.date_let = None
     db.commit()
@@ -706,6 +767,33 @@ def compute_general_ledger(db: Session, company_id: int, fiscal_year_id: int, ac
     return result
 
 
+# Rubrique du bilan pour chaque compte des classes 1 à 5 : le préfixe le plus long l'emporte.
+# Un préfixe d'un seul chiffre sert de filet : aucun compte ne peut disparaître du bilan.
+_BALANCE_SHEET_GROUPS: Dict[str, str] = {
+    "1": "capital", "106": "reserves", "109": "capital_non_appele", "11": "report_nouveau", "12": "report_nouveau",
+    "13": "subventions_invest", "14": "provisions_reglementees", "15": "provisions",
+    "16": "dettes_financieres", "17": "dettes_financieres", "18": "autres_tiers",
+    "2": "immo_corp", "20": "immo_incorp", "26": "immo_fin", "27": "immo_fin", "269": "fournisseurs", "279": "fournisseurs",
+    "28": "amort_corp", "280": "amort_incorp", "29": "amort_corp", "290": "amort_incorp", "296": "amort_fin", "297": "amort_fin",
+    "3": "stocks",
+    "4": "autres_tiers", "40": "fournisseurs", "409": "avances_fournisseurs", "41": "clients", "419": "avances_clients",
+    "42": "social", "43": "social", "44": "fiscal", "4456": "tva_deductible", "44583": "tva_deductible", "44586": "tva_deductible",
+    "455": "comptes_associes", "476": "regul_actif", "477": "regul_passif",
+    "481": "regul_actif", "486": "regul_actif", "487": "regul_passif",
+    "49": "depreciation_autres_tiers", "491": "depreciation_clients",
+    "5": "tresorerie", "519": "concours_bancaires", "58": "autres_tiers", "59": "depreciation_tresorerie",
+}
+
+
+def balance_sheet_group(account_num: str) -> Optional[str]:
+    """Rubrique du bilan d'un compte, ou None pour un compte de gestion ou hors plan comptable."""
+    for size in range(len(account_num), 0, -1):
+        group = _BALANCE_SHEET_GROUPS.get(account_num[:size])
+        if group:
+            return group
+    return None
+
+
 def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: int) -> dict:
     fy = (
         db.query(FiscalYear)
@@ -727,15 +815,20 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
     # Compte de Résultat (PCG 2025 ANC 2022-06 — en liste)
     ca_ventes = sum_prefix(["70"], credit_minus_debit=True)
     subventions = sum_prefix(["74"], credit_minus_debit=True)
-    autres_prod_exploit = sum_prefix(["75", "781", "79"], credit_minus_debit=True)
-    produits_exploitation = round(ca_ventes + subventions + autres_prod_exploit, 2)
+    production_stockee = sum_prefix(["71"], credit_minus_debit=True)
+    production_immobilisee = sum_prefix(["72"], credit_minus_debit=True)
+    # 78 hors reprises financières (786) et exceptionnelles (787)
+    autres_prod_exploit = round(
+        sum_prefix(["73", "75", "78", "79"], credit_minus_debit=True) - sum_prefix(["786", "787"], credit_minus_debit=True), 2
+    )
+    produits_exploitation = round(ca_ventes + production_stockee + production_immobilisee + subventions + autres_prod_exploit, 2)
 
     achats_conso = sum_prefix(["60"], credit_minus_debit=False)
     autres_charges_ext = sum_prefix(["61", "62"], credit_minus_debit=False)
     impots_taxes = sum_prefix(["63"], credit_minus_debit=False)
     charges_personnel = sum_prefix(["64"], credit_minus_debit=False)
     autres_charges_exploit = sum_prefix(["65"], credit_minus_debit=False)
-    dotations_amort = sum_prefix(["681"], credit_minus_debit=False)
+    dotations_amort = round(sum_prefix(["68"], credit_minus_debit=False) - sum_prefix(["686", "687"], credit_minus_debit=False), 2)
     charges_exploitation = round(
         achats_conso + autres_charges_ext + impots_taxes + charges_personnel + autres_charges_exploit + dotations_amort,
         2,
@@ -755,71 +848,86 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
     resultat_net = round(resultat_courant + resultat_exceptionnel - impot_benefices, 2)
 
     # SIG (Soldes Intermédiaires de Gestion)
-    valeur_ajoutee = round(ca_ventes - achats_conso - autres_charges_ext, 2)
+    valeur_ajoutee = round(ca_ventes + production_stockee + production_immobilisee - achats_conso - autres_charges_ext, 2)
     ebe = round(valeur_ajoutee + subventions - impots_taxes - charges_personnel, 2)
     caf = round(resultat_net + dotations_amort, 2)
 
-    # Bilan (PCG 2025 — Avant répartition, couverture intégrale classes 1 à 5)
-    immo_incorp_brut = sum_prefix(["20"], credit_minus_debit=False)
-    immo_corp_brut = sum_prefix(["21", "22", "23"], credit_minus_debit=False)
-    immo_fin_brut = sum_prefix(["26", "27"], credit_minus_debit=False)
-    amort_incorp = sum_prefix(["280", "290"], credit_minus_debit=True)
-    amort_corp = sum_prefix(["281", "291"], credit_minus_debit=True)
+    # Bilan avant répartition : chaque compte des classes 1 à 5 va dans une rubrique, et une seule
+    groups: Dict[str, float] = defaultdict(float)  # solde débiteur net par rubrique
+    disponibilites = 0.0
+    decouvert_banque = 0.0
+    comptes_non_classes = []
+    for r in balance:
+        net = round(r["debit"] - r["credit"], 2)
+        if r["account_class"] in (6, 7) or abs(net) < 0.005:
+            continue
+        group = balance_sheet_group(r["account_num"])
+        if group is None:
+            comptes_non_classes.append({"account_num": r["account_num"], "account_label": r["account_label"], "solde_net": net})
+        elif group == "tresorerie":
+            # Une banque à découvert ne se compense pas avec une autre banque créditrice
+            if net > 0:
+                disponibilites += net
+            else:
+                decouvert_banque -= net
+        else:
+            groups[group] += net
 
+    def actif(group: str) -> float:
+        return round(max(0.0, groups[group]), 2)
+
+    def passif(group: str) -> float:
+        return round(max(0.0, -groups[group]), 2)
+
+    immo_incorp_brut = round(groups["immo_incorp"], 2)
+    immo_corp_brut = round(groups["immo_corp"], 2)
+    immo_fin_brut = round(groups["immo_fin"], 2)
+    amort_incorp = round(-groups["amort_incorp"], 2)
+    amort_corp = round(-groups["amort_corp"], 2)
+    amort_fin = round(-groups["amort_fin"], 2)
     immo_incorp_net = round(immo_incorp_brut - amort_incorp, 2)
     immo_corp_net = round(immo_corp_brut - amort_corp, 2)
-    actif_immobilise_net = round(immo_incorp_net + immo_corp_net + immo_fin_brut, 2)
+    immo_fin_net = round(immo_fin_brut - amort_fin, 2)
+    actif_immobilise_net = round(immo_incorp_net + immo_corp_net + immo_fin_net, 2)
 
-    stocks = max(0.0, sum_prefix(["3"], credit_minus_debit=False))
-    net_clients = sum_prefix(["41"], credit_minus_debit=False)
-    creances_clients = max(0.0, net_clients)
-    clients_crediteurs = max(0.0, -net_clients)
-
-    net_fournisseurs = sum_prefix(["40"], credit_minus_debit=True)
-    dettes_fournisseurs = max(0.0, net_fournisseurs)
-    fournisseurs_debiteurs = max(0.0, -net_fournisseurs)
-
-    net_social = sum_prefix(["42", "43"], credit_minus_debit=True)
-    dettes_sociales = max(0.0, net_social)
-    creances_sociales = max(0.0, -net_social)
-
-    # Créances fiscales (TVA déductible, crédit TVA, acomptes IS) vs Dettes fiscales (PAS 442, IS 444, TVA coll/à décaisser, autres impôts 447/448)
-    creances_tva_brut = sum_prefix(["4456", "44586"], credit_minus_debit=False)
-    dettes_fisc_brut = sum_prefix(["442", "444", "4455", "4457", "44587", "447", "448"], credit_minus_debit=True)
-    autres_tiers_net = sum_prefix(["45", "46", "471", "472", "58"], credit_minus_debit=False) - sum_prefix(["455"], credit_minus_debit=False)
+    capital_non_appele = round(groups["capital_non_appele"], 2)
+    stocks = round(groups["stocks"], 2)
+    creances_clients = round(actif("clients") + groups["depreciation_clients"], 2)
     creances_fiscales = round(
-        max(0.0, creances_tva_brut)
-        + max(0.0, -dettes_fisc_brut)
-        + creances_sociales
-        + fournisseurs_debiteurs
-        + max(0.0, autres_tiers_net),
+        actif("tva_deductible")
+        + actif("fiscal")
+        + actif("social")
+        + actif("fournisseurs")
+        + actif("avances_fournisseurs")
+        + actif("avances_clients")
+        + actif("comptes_associes")
+        + actif("autres_tiers")
+        + groups["depreciation_autres_tiers"],
         2,
     )
-    ecart_conv_actif = max(0.0, sum_prefix(["476"], credit_minus_debit=False))
-    cca = round(max(0.0, sum_prefix(["486"], credit_minus_debit=False)) + ecart_conv_actif, 2)
-    net_treso = sum_prefix(["50", "51", "53"], credit_minus_debit=False)
-    tresorerie_actif = max(0.0, net_treso)
+    cca = round(actif("regul_actif") + actif("regul_passif"), 2)
+    tresorerie_actif = round(disponibilites + groups["depreciation_tresorerie"] + actif("concours_bancaires"), 2)
+    decouvert_banque = round(decouvert_banque + passif("concours_bancaires"), 2)
     actif_circulant = round(stocks + creances_clients + creances_fiscales + cca + tresorerie_actif, 2)
-    total_actif = round(actif_immobilise_net + actif_circulant, 2)
+    total_actif = round(capital_non_appele + actif_immobilise_net + actif_circulant, 2)
 
     # Passif
-    capital = sum_prefix(["101", "104", "105", "108"], credit_minus_debit=True)
-    reserves = sum_prefix(["106"], credit_minus_debit=True)
-    report_nouveau = sum_prefix(["11", "12"], credit_minus_debit=True)
-    capitaux_propres = round(capital + reserves + report_nouveau + resultat_net, 2)
-
-    provisions = sum_prefix(["15"], credit_minus_debit=True)
-    dettes_financieres = sum_prefix(["16", "17", "455"], credit_minus_debit=True)
-    dettes_fiscales = round(
-        max(0.0, dettes_fisc_brut)
-        + max(0.0, -creances_tva_brut)
-        + clients_crediteurs
-        + max(0.0, -autres_tiers_net),
-        2,
+    capital = round(-groups["capital"], 2)
+    reserves = round(-groups["reserves"], 2)
+    report_nouveau = round(-groups["report_nouveau"], 2)
+    subventions_invest = round(-groups["subventions_invest"], 2)
+    provisions_reglementees = round(-groups["provisions_reglementees"], 2)
+    capitaux_propres = round(
+        capital + reserves + report_nouveau + resultat_net + subventions_invest + provisions_reglementees, 2
     )
-    ecart_conv_passif = max(0.0, sum_prefix(["477"], credit_minus_debit=True))
-    pca = round(max(0.0, sum_prefix(["487"], credit_minus_debit=True)) + ecart_conv_passif, 2)
-    decouvert_banque = max(0.0, -net_treso)
+    provisions = round(-groups["provisions"], 2)
+    dettes_financieres = round(-groups["dettes_financieres"] + passif("comptes_associes"), 2)
+    dettes_fournisseurs = round(passif("fournisseurs") + passif("avances_fournisseurs"), 2)
+    dettes_sociales = passif("social")
+    dettes_fiscales = round(
+        passif("fiscal") + passif("tva_deductible") + passif("clients") + passif("avances_clients") + passif("autres_tiers"), 2
+    )
+    pca = round(passif("regul_passif") + passif("regul_actif"), 2)
     total_dettes = round(dettes_financieres + dettes_fournisseurs + dettes_sociales + dettes_fiscales + pca + decouvert_banque, 2)
     total_passif = round(capitaux_propres + provisions + total_dettes, 2)
 
@@ -841,9 +949,10 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
         },
         "bilan": {
             "actif": {
+                "capital_souscrit_non_appele": capital_non_appele,
                 "immobilisations_incorporelles": {"brut": immo_incorp_brut, "amort": amort_incorp, "net": immo_incorp_net},
                 "immobilisations_corporelles": {"brut": immo_corp_brut, "amort": amort_corp, "net": immo_corp_net},
-                "immobilisations_financieres": {"brut": immo_fin_brut, "amort": 0.0, "net": immo_fin_brut},
+                "immobilisations_financieres": {"brut": immo_fin_brut, "amort": amort_fin, "net": immo_fin_net},
                 "total_actif_immobilise": actif_immobilise_net,
                 "stocks": stocks,
                 "creances_clients": creances_clients,
@@ -858,6 +967,8 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
                 "reserves": reserves,
                 "report_a_nouveau": report_nouveau,
                 "resultat_exercice": resultat_net,
+                "subventions_investissement": subventions_invest,
+                "provisions_reglementees": provisions_reglementees,
                 "total_capitaux_propres": capitaux_propres,
                 "provisions_risques_charges": provisions,
                 "dettes_financieres": dettes_financieres,
@@ -870,9 +981,12 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
                 "total_passif": total_passif,
             },
             "ecart_equilibre": round(total_actif - total_passif, 2),
+            "comptes_non_classes": comptes_non_classes,
         },
         "compte_de_resultat": {
             "chiffre_affaires": ca_ventes,
+            "production_stockee": production_stockee,
+            "production_immobilisee": production_immobilisee,
             "subventions_exploitation": subventions,
             "autres_produits_exploitation": autres_prod_exploit,
             "total_produits_exploitation": produits_exploitation,
@@ -931,13 +1045,7 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
 
 
 def update_open_entry(db: Session, company_id: int, entry_id: int, data: JournalEntryCreate) -> JournalEntry:
-    entry = (
-        db.query(JournalEntry)
-        .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
-        .first()
-    )
-    if not entry:
-        raise HTTPException(status_code=404, detail="Écriture introuvable.")
+    entry = _lock_entry(db, company_id, entry_id)
     if entry.status == "VALIDE":
         raise HTTPException(
             status_code=400,
@@ -970,7 +1078,7 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
     if abs(total_debit - total_credit) > 0.009 or total_debit <= 0:
         raise HTTPException(status_code=400, detail="Écriture déséquilibrée ou montant nul.")
 
-    if fy and fy.millesime >= 2025:
+    if fy and fy.start_date >= PCG_2025_START:
         for l in data.lines:
             if l.account_num.startswith("79"):
                 raise HTTPException(
@@ -1010,13 +1118,7 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
 
 
 def delete_open_entry(db: Session, company_id: int, entry_id: int) -> dict:
-    entry = (
-        db.query(JournalEntry)
-        .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
-        .first()
-    )
-    if not entry:
-        raise HTTPException(status_code=404, detail="Écriture introuvable.")
+    entry = _lock_entry(db, company_id, entry_id)
     if entry.status == "VALIDE":
         raise HTTPException(
             status_code=400,

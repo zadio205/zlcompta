@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Building2, Database, Plus, ShieldCheck, Sparkles, Upload } from 'lucide-react'
+import { defaultFiscalYear } from './utils/fiscalYear'
 import { api, setApiActor } from './api/client'
 import { AnomaliesReport, AnomalyItem, Company, FiscalYear, LocalUser, PageId, RevisionDeepLink } from './types'
 import { Sidebar } from './components/Sidebar'
@@ -79,8 +80,8 @@ export function App({ session }: { session: ServerSession | null }) {
         if (list.length > 0) {
           const target = selectId ? list.find((c) => c.id === selectId) || list[0] : list[0]
           setSelectedCompany(target)
-          const fy2025 = target.fiscal_years.find((f) => f.millesime === 2025) || target.fiscal_years[0]
-          setSelectedFy(fy2025 || null)
+          // Un simple rafraîchissement ne change pas l'exercice affiché.
+          setSelectedFy((prev) => target.fiscal_years.find((f) => f.id === prev?.id) || defaultFiscalYear(target.fiscal_years))
         } else {
           setSelectedCompany(null)
           setSelectedFy(null)
@@ -142,8 +143,7 @@ export function App({ session }: { session: ServerSession | null }) {
 
   const handleSelectCompany = (c: Company) => {
     setSelectedCompany(c)
-    const fy = c.fiscal_years.find((f) => f.millesime === 2025) || c.fiscal_years[0]
-    setSelectedFy(fy || null)
+    setSelectedFy(defaultFiscalYear(c.fiscal_years))
   }
 
   const handleSelectUser = (u: LocalUser) => {

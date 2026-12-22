@@ -9,13 +9,17 @@ interface Props {
   onReloadCompanies?: () => void
 }
 
+const frDate = (iso: string) => iso.split('-').reverse().join('/')
+
 export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadCompanies }) => {
   const [stmts, setStmts] = useState<any>(null)
   const [preClose, setPreClose] = useState<any>(null)
   const [fecInfo, setFecInfo] = useState<any>(null)
   const [standard, setStandard] = useState<'PCG' | 'IFRS'>('PCG')
   const [dividendes, setDividendes] = useState('0')
+  const [assemblyDate, setAssemblyDate] = useState('')
   const [closeMsg, setCloseMsg] = useState('')
+  const [closing, setClosing] = useState(false)
 
   const load = () => {
     Promise.all([
@@ -34,17 +38,34 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
   }, [company.id, fy.id])
 
   const handleClose = async () => {
+    if (closing) return
+    setClosing(true)
     setCloseMsg('')
     try {
-      const res = await api.closeFiscalYear(company.id, fy.id, {
-        reserve_legale_pct: 5.0,
-        dividendes_amount: parseFloat(dividendes) || 0,
-      })
+      const res = await api.closeFiscalYear(company.id, fy.id)
       setCloseMsg(
-        `Exercice clôturé & scellé PAF ✓ — À-Nouveaux N+1 générés (${res.an_ecriture_num}) et affectation du résultat (${res.affectation_ecriture_num || 'N/A'}) créés sur ${res.next_fiscal_year_label}.`
+        `Exercice clôturé. ${res.next_fiscal_year_label} est ouvert${res.an_ecriture_num ? ` avec ses à-nouveaux, tiers par tiers (${res.an_ecriture_num})` : ''}. Affectez le résultat après l'assemblée.`
       )
       load()
       onReloadCompanies?.()
+    } catch (err: any) {
+      setCloseMsg(err.message)
+    } finally {
+      setClosing(false)
+    }
+  }
+
+  const handleAllocate = async () => {
+    setCloseMsg('')
+    try {
+      const res = await api.allocateResult(company.id, fy.id, {
+        assembly_date: assemblyDate,
+        dividendes_amount: parseFloat(dividendes) || 0,
+      })
+      setCloseMsg(
+        `Résultat affecté en brouillard (${res.ecriture_num}) : réserve légale ${fmtEur(res.reserve_legale)}, dividendes ${fmtEur(res.dividendes)}, report à nouveau ${fmtEur(res.report_a_nouveau)}.`
+      )
+      load()
     } catch (err: any) {
       setCloseMsg(err.message)
     }
@@ -157,6 +178,9 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
             <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 shadow-xs">
               <h2 className="text-base font-bold text-[#14291a] dark:text-white mb-4">Bilan — Actif (Net)</h2>
               <div className="space-y-2 text-xs">
+                {actif.capital_souscrit_non_appele !== 0 && (
+                  <Row label="Capital souscrit non appelé" value={actif.capital_souscrit_non_appele} />
+                )}
                 <Row label="Immobilisations incorporelles" value={actif.immobilisations_incorporelles.net} />
                 <Row label="Immobilisations corporelles" value={actif.immobilisations_corporelles.net} />
                 <Row label="Immobilisations financières" value={actif.immobilisations_financieres.net} />
@@ -178,12 +202,19 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
                 <Row label="Réserves" value={passif.reserves} />
                 <Row label="Report à nouveau" value={passif.report_a_nouveau} />
                 <Row label="Résultat de l'exercice" value={passif.resultat_exercice} />
+                {passif.subventions_investissement !== 0 && (
+                  <Row label="Subventions d'investissement" value={passif.subventions_investissement} />
+                )}
+                {passif.provisions_reglementees !== 0 && (
+                  <Row label="Provisions réglementées" value={passif.provisions_reglementees} />
+                )}
                 <Row label="Total Capitaux Propres" value={passif.total_capitaux_propres} bold sub />
                 <Row label="Provisions pour risques et charges" value={passif.provisions_risques_charges} />
                 <Row label="Emprunts et dettes financières" value={passif.dettes_financieres} />
                 <Row label="Dettes fournisseurs & FNP" value={passif.dettes_fournisseurs} />
                 <Row label="Dettes sociales" value={passif.dettes_sociales} />
                 <Row label="Dettes fiscales (TVA, IS)" value={passif.dettes_fiscales} />
+                {passif.concours_bancaires !== 0 && <Row label="Découverts bancaires" value={passif.concours_bancaires} />}
                 <Row label="Produits constatés d'avance (PCA)" value={passif.produits_constates_avance} />
                 <Row label="TOTAL GÉNÉRAL PASSIF" value={passif.total_passif} total />
               </div>
@@ -198,6 +229,9 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
               </h2>
               <div className="space-y-2 text-xs">
                 <Row label="Chiffre d'affaires net (Ventes & Prestations)" value={cr.chiffre_affaires} bold />
+                {(cr.production_stockee !== 0 || cr.production_immobilisee !== 0) && (
+                  <Row label="Production stockée et immobilisée" value={cr.production_stockee + cr.production_immobilisee} />
+                )}
                 <Row label="Subventions & autres produits d'exploitation" value={cr.subventions_exploitation + cr.autres_produits_exploitation} />
                 <Row label="Achats consommés" value={-cr.achats_consommes} />
                 <Row label="Autres achats et charges externes" value={-cr.autres_achats_charges_externes} />
@@ -295,34 +329,58 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
                 Clôture d'Exercice, Affectation du Résultat & À-Nouveaux N+1
               </h2>
               <p className="text-xs text-[#5c7361]">
-                Verrouillage définitif PAF (réservé au rôle Expert-Comptable) + génération automatique de l'exercice {fy.millesime + 1} et du journal AN
+                Verrouillage définitif PAF (réservé au rôle Expert-Comptable) + ouverture de l'exercice suivant ({frDate(preClose.next_start_date)} au {frDate(preClose.next_end_date)}) avec ses à-nouveaux
               </p>
             </div>
             {preClose.is_closed ? (
-              <span className="px-3 py-1 rounded-full text-xs font-bold bg-[#14291a] text-pistache-300">
-                Exercice Clôturé & Verrouillé 🔒
-              </span>
+              <span className="px-3 py-1 rounded-full text-xs font-bold bg-[#14291a] text-pistache-300">Exercice clôturé 🔒</span>
             ) : (
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min="0"
-                  step="100"
-                  value={dividendes}
-                  onChange={(e) => setDividendes(e.target.value)}
-                  placeholder="Dividendes (€)"
-                  className="w-32 num px-2.5 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
-                />
-                <button
-                  onClick={handleClose}
-                  disabled={!preClose.can_close}
-                  className="px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
-                >
-                  Clôturer {fy.millesime} & Ouvrir {fy.millesime + 1}
-                </button>
-              </div>
+              <button
+                onClick={handleClose}
+                disabled={closing || !preClose.can_close}
+                className="px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
+              >
+                Clôturer et ouvrir l'exercice suivant
+              </button>
             )}
           </div>
+          {preClose.is_closed && !preClose.result_allocated && Math.abs(preClose.resultat_net) >= 0.01 && (
+            <div className="flex flex-wrap items-end gap-3 p-3 rounded-xl border border-[#dce6d2] dark:border-forest-700 text-xs">
+              <div className="basis-full">
+                Résultat à affecter : <strong className="num">{fmtEur(preClose.resultat_net)}</strong>
+              </div>
+              <label className="font-semibold">
+                <span className="block mb-1">Date de l'assemblée</span>
+                <input
+                  type="date"
+                  min={preClose.next_start_date}
+                  value={assemblyDate}
+                  onChange={(e) => setAssemblyDate(e.target.value)}
+                  className="num px-2.5 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                />
+              </label>
+              {preClose.resultat_net > 0 && (
+                <label className="font-semibold">
+                  <span className="block mb-1">Dividendes (€)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={dividendes}
+                    onChange={(e) => setDividendes(e.target.value)}
+                    className="w-32 num px-2.5 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                  />
+                </label>
+              )}
+              <button
+                onClick={handleAllocate}
+                disabled={!assemblyDate}
+                className="px-4 py-2 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white font-semibold cursor-pointer disabled:opacity-40"
+              >
+                Affecter le résultat
+              </button>
+            </div>
+          )}
           {closeMsg && (
             <div className="p-3 rounded-xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-300 text-xs font-semibold text-pistache-900 dark:text-pistache-200">
               {closeMsg}

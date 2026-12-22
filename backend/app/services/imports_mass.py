@@ -16,16 +16,16 @@ import mimetypes
 import re
 import uuid
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..auth.dossiers import refuse_hidden_siren
-from ..database import DATA_DIR
+from ..database import DATA_DIR, take_write_lock
 from ..millesimes import get_millesime
 from ..models import (
     Account,
@@ -42,7 +42,7 @@ from ..models import (
 )
 from ..pcg_data import DEFAULT_JOURNALS, PCG_2025_ACCOUNTS
 from ..schemas import JournalEntryCreate
-from .accounting import create_journal_entry
+from .accounting import PCG_2025_START, create_journal_entry, validate_entry
 from .crm_billing import lookup_siren_insee
 from .paf import append_audit_block
 
@@ -268,6 +268,7 @@ def parse_fec_content(
     client_roots: Optional[str] = None,
     target_supplier_prefix: str = "",
     target_client_prefix: str = "",
+    remap_79: Optional[bool] = None,
 ) -> dict:
     """Parse un FEC (18 colonnes DGFiP, séparateur TAB/|/;) avec détection & normalisation multi-logiciels des racines Tiers."""
     lines = [l for l in raw_text.splitlines() if l.strip()]
@@ -341,6 +342,13 @@ def parse_fec_content(
         taken[final_code.lower()] = raw_key.lower()
         return final_code
 
+    # Les comptes 79 ne sont supprimés que pour les exercices ouverts à partir du 1er janvier 2025
+    bad_rows: List[str] = []
+    remapped_79 = 0
+    if remap_79 is None:
+        dates = [d for d in (_parse_fec_date(_get(l.split(sep), "EcritureDate")) for l in lines[1:]) if d]
+        remap_79 = bool(dates) and min(dates) >= PCG_2025_START
+
     asset_lines_count = 0
     loan_accounts_164 = set()
     leasing_accounts_612 = set()
@@ -352,7 +360,10 @@ def parse_fec_content(
         jcode = (_get(parts, "JournalCode") or "OD")[:10]
         jlib = _get(parts, "JournalLib") or f"Journal {jcode}"
         enum = _get(parts, "EcritureNum") or f"FEC-{row_idx}"
-        edate = _parse_fec_date(_get(parts, "EcritureDate")) or date.today()
+        edate = _parse_fec_date(_get(parts, "EcritureDate"))
+        if edate is None:
+            bad_rows.append(f"ligne {row_idx} (date « {_get(parts, 'EcritureDate')} »)")
+            continue
         pdate = _parse_fec_date(_get(parts, "PieceDate")) or edate
         piece_ref = _get(parts, "PieceRef") or enum
         raw_acc_num = _get(parts, "CompteNum")
@@ -377,7 +388,10 @@ def parse_fec_content(
             debit, credit = 0.0, 0.0
 
         # Reclassement automatique ANC 2022-06 (suppression comptes 79x)
-        acc_num = "708000" if raw_acc_num.startswith("79") else raw_acc_num
+        acc_num = raw_acc_num
+        if remap_79 and raw_acc_num.startswith("79"):
+            acc_num = "708000"
+            remapped_79 += 1
         acc_lib = raw_acc_lib
         comp_aux_num = raw_comp_aux_num
         comp_aux_lib = raw_comp_aux_lib
@@ -524,9 +538,13 @@ def parse_fec_content(
                 "credit": credit,
                 "ecriture_let": elet,
                 "date_let": dlet,
+                "valid_date": _parse_fec_date(_get(parts, "ValidDate")),
             }
         )
 
+    if bad_rows:
+        more = f" et {len(bad_rows) - 5} autres" if len(bad_rows) > 5 else ""
+        raise HTTPException(status_code=400, detail=f"FEC refusé, dates illisibles : {', '.join(bad_rows[:5])}{more}. Rien n'a été importé.")
     if not grouped:
         raise HTTPException(status_code=400, detail="Aucune écriture comptable exploitable trouvée dans ce fichier FEC.")
 
@@ -551,6 +569,7 @@ def parse_fec_content(
         "subaccounts_without_aux_count": len(subaccounts_without_aux_keys),
         "non_pcg_root_accounts_count": len(non_pcg_root_accounts),
         "remapped_lines_count": remapped_lines_count,
+        "accounts_79_remapped_count": remapped_79,
         "suppliers_detected_count": suppliers_detected_count,
         "clients_detected_count": clients_detected_count,
         "unclassified_non_pcg_accounts": sorted(unclassified_non_pcg_accounts)[:25],
@@ -820,6 +839,41 @@ def _attach_documents_by_piece_ref(
     }
 
 
+def _entry_signature(journal_code: str, day: date, piece_ref: str, lines: List[Tuple[str, float, float]]) -> tuple:
+    """
+    Contenu d'une écriture : (compte, débit, crédit) par ligne. Le compte est réduit à sa racine, car la reprise peut
+    normaliser les comptes de tiers, et les 79 étaient toujours reclassés en 75 par les versions précédentes.
+    """
+    def root(account: str) -> str:
+        return "75" if account[:2] in ("75", "79") else account[:3]
+
+    detail = sorted((root(a), round(d or 0.0, 2), round(c or 0.0, 2)) for a, d, c in lines)
+    return ((journal_code or "OD").upper(), day, _normalize_piece_key(piece_ref), tuple(detail))
+
+
+def _already_imported(db: Session, company_id: int, fiscal_year_id: int) -> Tuple[set, Counter]:
+    """Écritures déjà reprises d'un FEC : par numéro d'origine, ou par contenu pour les reprises antérieures à ce numéro."""
+    by_num: set = set()
+    by_content: Counter = Counter()
+    rows = (
+        db.query(JournalEntry)
+        .options(selectinload(JournalEntry.lines))
+        .filter(
+            JournalEntry.company_id == company_id,
+            JournalEntry.fiscal_year_id == fiscal_year_id,
+            JournalEntry.source == "IMPORT_FEC",
+        )
+        .all()
+    )
+    for e in rows:
+        signature = _entry_signature(e.journal_code, e.ecriture_date, e.piece_ref, [(l.account_num, l.debit, l.credit) for l in e.lines])
+        if e.origin_num:
+            by_num.add((e.origin_num, signature))
+        else:
+            by_content[signature] += 1
+    return by_num, by_content
+
+
 def import_fec_file(
     db: Session,
     company_id: int,
@@ -833,8 +887,12 @@ def import_fec_file(
     client_roots: Optional[str] = None,
     target_supplier_prefix: str = "",
     target_client_prefix: str = "",
+    keep_validated: bool = False,
 ) -> dict:
     """Importe un FEC dans un dossier/exercice existant, normalise les racines Tiers, crée comptes/journaux et attache les pièces GED."""
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not fy:
+        raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
     parsed = parse_fec_content(
         raw_text,
         filename=fec_filename,
@@ -843,10 +901,8 @@ def import_fec_file(
         client_roots=client_roots,
         target_supplier_prefix=target_supplier_prefix,
         target_client_prefix=target_client_prefix,
+        remap_79=fy.start_date >= PCG_2025_START,
     )
-    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
-    if not fy:
-        raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
     if parsed["start_date"] < fy.start_date or parsed["end_date"] > fy.end_date:
         # Tout ou rien : un import partiel fausserait la balance
         raise HTTPException(
@@ -859,7 +915,10 @@ def import_fec_file(
         )
     master_stats = _ensure_fec_master_data(db, company_id, parsed)
 
+    known_nums, known_contents = _already_imported(db, company_id, fiscal_year_id)
     imported_entries = 0
+    validated_entries = 0
+    already_present = 0
     imported_lines = 0
     skipped_details: List[dict] = []
     piece_ref_to_entries: Dict[str, List[JournalEntry]] = defaultdict(list)
@@ -870,6 +929,14 @@ def import_fec_file(
         p_date = first["piece_date"]
         piece_ref = first["piece_ref"]
         e_label = first["line_label"] or f"Import FEC {enum}"
+
+        signature = _entry_signature(jcode, e_date, piece_ref, [(r["account_num"], r["debit"], r["credit"]) for r in rows])
+        if (enum[:60], signature) in known_nums or known_contents[signature] > 0:
+            if (enum[:60], signature) not in known_nums:
+                known_contents[signature] -= 1
+            already_present += 1
+            skipped_details.append({"journal_code": jcode, "ecriture_num": enum, "reason": "Déjà importée : non reprise une seconde fois."})
+            continue
 
         entry_lines = [
             {
@@ -900,15 +967,18 @@ def import_fec_file(
                     lines=entry_lines,
                 ),
             )
+            valid_dates = [r["valid_date"] for r in rows if r["valid_date"]]
+            entry.origin_num = enum[:60]
+            entry.origin_valid_date = max(valid_dates) if valid_dates else None
             # Préserver les codes de lettrage FEC d'origine sur les lignes importées
-            let_changed = False
             for line_obj, src_row in zip(entry.lines, rows):
                 if src_row["ecriture_let"]:
                     line_obj.ecriture_let = src_row["ecriture_let"][:15]
                     line_obj.date_let = src_row["date_let"] or e_date
-                    let_changed = True
-            if let_changed:
-                db.flush()
+            db.flush()
+            if keep_validated and valid_dates:
+                validate_entry(db, company_id, entry.id)
+                validated_entries += 1
 
             imported_entries += 1
             imported_lines += len(entry_lines)
@@ -918,6 +988,11 @@ def import_fec_file(
             skipped_details.append({"journal_code": jcode, "ecriture_num": enum, "reason": exc.detail})
 
     db.commit()
+    if already_present and already_present == len(parsed["grouped_entries"]) and not (attach_documents and documents):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Ce FEC est déjà importé dans {fy.label} : ses {already_present} écritures y sont toutes. Rien n'a été ajouté.",
+        )
 
     # Aussi indexer les écritures déjà présentes sur l'exercice (au cas où un ré-import ou ajout de pièces est effectué)
     if attach_documents and documents:
@@ -955,6 +1030,9 @@ def import_fec_file(
     return {
         "imported_entries": imported_entries,
         "imported_lines": imported_lines,
+        "validated_entries": validated_entries,
+        "already_present": already_present,
+        "accounts_79_remapped": parsed["third_party_analysis"]["accounts_79_remapped_count"],
         "skipped_entries": len(skipped_details),
         "skipped_details": skipped_details[:50],
         "millesime": parsed["millesime"],
@@ -999,6 +1077,7 @@ def reprise_dossier_from_fec(
     client_roots: Optional[str] = None,
     target_supplier_prefix: str = "",
     target_client_prefix: str = "",
+    keep_validated: bool = False,
 ) -> dict:
     """
     Reprise complète d'un dossier comptable à partir d'un fichier FEC (+ justificatifs GED optionnels par PieceRef) :
@@ -1138,6 +1217,7 @@ def reprise_dossier_from_fec(
         client_roots=client_roots,
         target_supplier_prefix=target_supplier_prefix,
         target_client_prefix=target_client_prefix,
+        keep_validated=keep_validated,
     )
 
     db.refresh(company)
@@ -1196,6 +1276,11 @@ def import_payroll_od(
 
 def auto_lettrage_mass(db: Session, company_id: int, fiscal_year_id: int) -> dict:
     """Lettrage automatique en masse sur comptes 401 & 411 par (compte, auxiliaire, montant exact)."""
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not fy:
+        raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
+    if fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : lettrage impossible.")
     unlettred = (
         db.query(EntryLine)
         .join(JournalEntry)
@@ -1220,21 +1305,19 @@ def auto_lettrage_mass(db: Session, company_id: int, fiscal_year_id: int) -> dic
     matched_pairs = 0
     matched_amount = 0.0
     today = date.today()
-    seq = 1
 
     for key, d_list in debits.items():
         c_list = credits.get(key, [])
         while d_list and c_list:
             dl = d_list.pop(0)
             cl = c_list.pop(0)
-            code = f"A{seq:03d}"
+            code = f"L{min(dl.id, cl.id):03d}"  # tiré du numéro de ligne : jamais réutilisé d'un lancement à l'autre
             dl.ecriture_let = code
             dl.date_let = today
             cl.ecriture_let = code
             cl.date_let = today
             matched_pairs += 1
             matched_amount += dl.debit
-            seq += 1
 
     db.commit()
     return {"matched_pairs": matched_pairs, "matched_lines": matched_pairs * 2, "matched_amount": round(matched_amount, 2)}
@@ -1248,6 +1331,7 @@ def mass_reclassify_account(
     to_account: str,
 ) -> dict:
     """Réimputation en masse sur Écritures Ouvertes uniquement (intangibilité PAF respectée)."""
+    take_write_lock(db, company_id)
     lines = (
         db.query(EntryLine)
         .join(JournalEntry)

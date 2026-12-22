@@ -5,27 +5,20 @@ Continuous Accounting (Comptabilité Continue) :
 - Génération automatique des écritures de cut-off (CCA 486, PCA 487, FNP 4081, FAE 4181)
 - Trésorerie prédictive 3-états (Scénarios Central / Optimiste / Stress Test sur 6 mois)
 """
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ..models import FixedAsset, FiscalYear, JournalEntry
 from ..schemas import CutoffCreateRequest, JournalEntryCreate
 from .accounting import compute_financial_statements, create_journal_entry
+from .assets import asset_amounts_for_period, depreciation_lines
 
 
 def compute_asset_schedule(asset: FixedAsset, fy: FiscalYear) -> dict:
     base = max(0.0, asset.acquisition_value - asset.residual_value)
+    amounts = asset_amounts_for_period(asset, fy.start_date, fy.end_date)
     annual_dep = round(base / max(1, asset.useful_life_years), 2)
-    # Prorata temporis within fiscal year
-    start = max(asset.acquisition_date, fy.start_date)
-    end = fy.end_date
-    if start > end:
-        fy_dep = 0.0
-    else:
-        days_in_fy = (fy.end_date - fy.start_date).days + 1
-        active_days = (end - start).days + 1
-        fy_dep = round(annual_dep * min(1.0, active_days / max(1, days_in_fy)), 2)
-
-    elapsed_days_total = max(0, (fy.end_date - asset.acquisition_date).days + 1)
-    cumul = min(base, round((annual_dep / 365.0) * elapsed_days_total, 2))
+    fy_dep = amounts["dotation"]
+    cumul = amounts["cumul"]
     vnc = round(max(asset.residual_value, asset.acquisition_value - cumul), 2)
 
     return {
@@ -155,33 +148,12 @@ def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int) -> 
         .filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id)
         .first()
     )
-    assets = (
-        db.query(FixedAsset)
-        .filter(FixedAsset.company_id == company_id, FixedAsset.is_active == True)
-        .all()
-    )
-    lines = []
-    total_dep = 0.0
-    for a in assets:
-        sched = compute_asset_schedule(a, fy)
-        dep = sched["fy_depreciation"]
-        if dep > 0:
-            total_dep += dep
-            lines.append({
-                "account_num": a.expense_account,
-                "line_label": f"Dotation amortissement {a.name} ({fy.millesime})",
-                "debit": dep,
-                "credit": 0.0,
-            })
-            lines.append({
-                "account_num": a.depreciation_account,
-                "line_label": f"Amortissement cumulé {a.name}",
-                "debit": 0.0,
-                "credit": dep,
-            })
-
+    if not fy:
+        raise HTTPException(status_code=404, detail="Exercice introuvable.")
+    assets = db.query(FixedAsset).filter(FixedAsset.company_id == company_id).order_by(FixedAsset.id.asc()).all()
+    lines, total_dep = depreciation_lines(db, fy, assets)
     if not lines:
-        return {"created": False, "message": "Aucune dotation à comptabiliser."}
+        return {"created": False, "message": f"Aucune dotation à comptabiliser : l'exercice {fy.label} est à jour."}
 
     entry = create_journal_entry(
         db,
@@ -193,7 +165,7 @@ def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int) -> 
             piece_ref=f"AMORT-{fy.millesime}",
             piece_date=fy.end_date,
             label=f"Dotations automatiques aux amortissements — {fy.label}",
-            validate_immediately=True,
+            validate_immediately=False,
             source="AMORTISSEMENT",
             lines=lines,
         ),

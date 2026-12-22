@@ -65,6 +65,8 @@ class EdiValidateBuildRequest(BaseModel):
     millesime: Optional[int] = None
     selected_forms: Optional[List[str]] = None
     period_label: Optional[str] = None
+    period_code: Optional[str] = None
+    exigibilite: str = "DEBITS"
     partner_override: Optional[str] = None
 
 
@@ -350,6 +352,8 @@ def api_validate_edificas(req: EdiValidateBuildRequest, db: Session = Depends(ge
             fiscal_year_id=req.fiscal_year_id,
             config=cfg,
             period_label=req.period_label,
+            period_code=req.period_code,
+            exigibilite=req.exigibilite,
         )
     elif flow_u == "TDFC":
         report = _validator.validate_tdfc(
@@ -381,6 +385,8 @@ def api_build_edificas_draft(req: EdiValidateBuildRequest, db: Session = Depends
             fiscal_year_id=req.fiscal_year_id,
             config=cfg,
             period_label=req.period_label,
+            period_code=req.period_code,
+            exigibilite=req.exigibilite,
             validate=True,
         )
     elif flow_u == "TDFC":
@@ -454,7 +460,10 @@ def api_send_edificas(
             raise HTTPException(status_code=404, detail="Brouillon EDI introuvable.")
         # Re-valider avant envoi effectif
         val_rep = (
-            _validator.validate_tva(db, req.company_id, req.fiscal_year_id, config=cfg, period_label=req.period_label)
+            _validator.validate_tva(
+                db, req.company_id, req.fiscal_year_id, config=cfg, period_label=req.period_label,
+                period_code=req.period_code, exigibilite=req.exigibilite,
+            )
             if (tx.flow_type or flow_u) == "TVA"
             else _validator.validate_tdfc(
                 db, req.company_id, req.fiscal_year_id, config=cfg, selected_forms=req.selected_forms, millesime=req.millesime
@@ -475,6 +484,8 @@ def api_send_edificas(
                 fiscal_year_id=req.fiscal_year_id,
                 config=cfg,
                 period_label=req.period_label,
+                period_code=req.period_code,
+                exigibilite=req.exigibilite,
                 validate=True,
             )
         elif flow_u == "TDFC":

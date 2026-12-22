@@ -160,8 +160,9 @@ def get_cabinet_portfolio(db: Session = Depends(get_db)):
     today = date.today()
 
     for c in companies:
-        fys = sorted(c.fiscal_years, key=lambda f: f.millesime, reverse=True)
-        active_fy = next((f for f in fys if f.millesime == 2025), None) or (fys[0] if fys else None)
+        # Exercice ouvert en cours, sinon le plus récent
+        fys = sorted(c.fiscal_years, key=lambda f: f.start_date, reverse=True)
+        active_fy = next((f for f in fys if f.start_date <= today <= f.end_date and not f.is_closed), None) or (fys[0] if fys else None)
 
         ged_pending = (
             db.query(GedDocument)
@@ -286,6 +287,7 @@ async def create_or_reprise_company_from_fec(
     client_roots: str = Form("01,C,CLI,CLT"),
     target_supplier_prefix: str = Form(""),
     target_client_prefix: str = Form(""),
+    keep_validated: bool = Form(False),
     siren: str = Form(""),
     name: str = Form(""),
     legal_form: str = Form(""),
@@ -330,6 +332,7 @@ async def create_or_reprise_company_from_fec(
         client_roots=client_roots,
         target_supplier_prefix=target_supplier_prefix,
         target_client_prefix=target_client_prefix,
+        keep_validated=keep_validated,
     )
     return {
         "company_created": res["company_created"],
@@ -631,6 +634,18 @@ def create_fiscal_year(company_id: int, payload: FiscalYearCreate, db: Session =
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Dossier introuvable.")
+    if payload.end_date <= payload.start_date:
+        raise HTTPException(status_code=400, detail="La fin de l'exercice doit suivre son début.")
+    overlap = (
+        db.query(FiscalYear)
+        .filter(FiscalYear.company_id == company_id, FiscalYear.start_date <= payload.end_date, FiscalYear.end_date >= payload.start_date)
+        .first()
+    )
+    if overlap:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Ces dates chevauchent {overlap.label} ({overlap.start_date:%d/%m/%Y} au {overlap.end_date:%d/%m/%Y}).",
+        )
     m_cfg = get_millesime(payload.millesime)
     fy = FiscalYear(
         company_id=company_id,
