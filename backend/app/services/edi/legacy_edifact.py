@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
-from ...millesimes import compute_corporate_tax_is, get_millesime
+from ...millesimes import get_millesime
 from ...models import Company, EdiTransmission, FiscalYear, TaxFormAdjustment
 from ..accounting import compute_trial_balance
 from ..liasse_engine import evaluate_liasse_from_millesime, validate_selected_forms_or_raise
@@ -95,6 +95,10 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
             "zones": fdata.get("zones", {}),
         }
 
+    from ..tax_forms import compute_all_tax_forms  # import tardif : tax_forms dépend indirectement de ce module
+
+    tax = compute_all_tax_forms(db, company_id, fiscal_year_id)
+    is_calc = tax["is_calc"]
     if company.tax_regime == "REEL_NORMAL":
         form_set = "2050-2059 (Régime Réel Normal)"
         regime_form_codes = ["2050-SD", "2051-SD", "2052-SD", "2053-SD"]
@@ -106,7 +110,6 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
         res_bilan = float(v2051.get("DI", 0.0))
         res_cr = float(v2053.get("HN", 0.0))
         is_69 = float(v2053.get("HK", 0.0))
-        is_calc = compute_corporate_tax_is(res_cr + is_69, fy.millesime)
 
         cerfa_tables = [
             _build_table("2050-SD", "2050"),
@@ -120,7 +123,10 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
                 "codes": [
                     {"code": "WA", "label": "Bénéfice comptable de l'exercice", "value": max(0.0, res_cr)},
                     {"code": "WI", "label": "Réintégration Impôt sur les sociétés (695)", "value": is_69},
-                    {"code": "XN", "label": "Résultat fiscal avant imputation", "value": is_calc["taxable_income"]},
+                    {"code": "WQ", "label": "Autres réintégrations", "value": tax["adjustments"]["reintegrations_fiscales"]},
+                    {"code": "XG", "label": "Déductions", "value": -tax["adjustments"]["deductions_fiscales"]},
+                    {"code": "XL", "label": "Déficits antérieurs imputés", "value": -tax["deficits_imputes"]},
+                    {"code": "XN", "label": "Résultat fiscal", "value": is_calc["taxable_income"]},
                     {"code": "IS-15", "label": "IS taux réduit PME (15% jusqu'à 42 500 €)", "value": is_calc["is_reduced"]},
                     {"code": "IS-25", "label": "IS taux normal (25%)", "value": is_calc["is_normal"]},
                     {"code": "IS-TOT", "label": "Total Impôt sur les Sociétés estimé", "value": is_calc["total_is"]},
@@ -141,7 +147,6 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
         res_bilan = float(v2033a.get("136", 0.0))
         res_cr = float(v2033b.get("310", 0.0))
         res_fisc = float(v2033b.get("370", res_cr))
-        is_calc = compute_corporate_tax_is(res_fisc, fy.millesime)
 
         cerfa_tables = [
             _build_table(fc, fc.replace("-SD", ""))

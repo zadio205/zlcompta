@@ -20,6 +20,8 @@ Raison sociale, forme juridique, SIREN, SIRET, TVA intracommunautaire, code APE,
 - **Régime de TVA** : CA3 mensuelle, CA3 trimestrielle ou CA12 annuelle.
 - **SIE de rattachement** et références ROF (résultat, TVA, CVAE) pour la télétransmission.
 
+À l'IS, décochez **Capital libéré et détenu à 75 % au moins par des personnes physiques** si ce n'est pas le cas : tout le bénéfice est alors imposé à 25 %. Le plafond de 42 500 € du taux réduit suit la durée de l'exercice, et le taux réduit s'arrête au-delà de 10 M€ de chiffre d'affaires annuel.
+
 ## Dirigeant et coordonnées bancaires
 
 Le dirigeant (nom, e-mail, téléphone) et l'IBAN utilisé pour le mandat SEPA B2B des paiements EDI.

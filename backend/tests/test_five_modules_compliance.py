@@ -492,7 +492,7 @@ def test_m4_statements_caf_13_14_fec_sanitize_and_closing_rules():
                 "validate_immediately": True,
                 "lines": [
                     {"account_num": "681100", "line_label": "Dotation", "debit": 3000.0, "credit": 0.0},
-                    {"account_num": "281000", "line_label": "Amort", "debit": 0.0, "credit": 3000.0},
+                    {"account_num": "281840", "line_label": "Amort", "debit": 0.0, "credit": 3000.0},
                     {"account_num": "151000", "line_label": "Reprise prov", "debit": 500.0, "credit": 0.0},
                     {"account_num": "781500", "line_label": "Reprise 781", "debit": 0.0, "credit": 500.0},
                 ],

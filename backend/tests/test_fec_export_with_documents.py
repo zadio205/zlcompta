@@ -18,8 +18,8 @@ def test_fec_export_with_attached_documents_zip_and_roundtrip():
             "/api/companies/",
             json={
                 "name": "SAS Export Pieces Test",
-                "siren": "812345678",
-                "siret": "81234567800015",
+                "siren": "812345676",
+                "siret": "81234567600015",
                 "initial_millesime": 2025,
             },
         )
@@ -105,7 +105,7 @@ def test_fec_export_with_attached_documents_zip_and_roundtrip():
         val_res = client.get(f"/api/companies/{cid}/fec/validate?fiscal_year_id={fy2025['id']}")
         assert val_res.status_code == 200, val_res.text
         val = val_res.json()
-        assert val["filename"] == "812345678FEC20251231.txt"
+        assert val["filename"] == "812345676FEC20251231.txt"
         assert val["attached_documents_count"] == 3
         assert val["attached_entries_count"] == 2
         assert val["missing_documents_count"] == 1
@@ -115,7 +115,7 @@ def test_fec_export_with_attached_documents_zip_and_roundtrip():
         txt_res = client.get(f"/api/companies/{cid}/fec/download?fiscal_year_id={fy2025['id']}")
         assert txt_res.status_code == 200
         assert "text/plain" in txt_res.headers.get("content-type", "")
-        assert "812345678FEC20251231.txt" in txt_res.headers.get("content-disposition", "")
+        assert "812345676FEC20251231.txt" in txt_res.headers.get("content-disposition", "")
         expected_fec_bytes = txt_res.content
 
         # 6. Vérifier /fec/download?include_documents=true (ZIP par PieceRef)
@@ -124,13 +124,13 @@ def test_fec_export_with_attached_documents_zip_and_roundtrip():
         )
         assert zip_res.status_code == 200, zip_res.text
         assert "application/zip" in zip_res.headers.get("content-type", "")
-        assert "812345678FEC20251231_avec_pieces.zip" in zip_res.headers.get("content-disposition", "")
+        assert "812345676FEC20251231_avec_pieces.zip" in zip_res.headers.get("content-disposition", "")
         assert zip_res.headers.get("x-fec-attached-documents") == "3"
         assert zip_res.headers.get("x-fec-missing-documents") == "1"
 
         with zipfile.ZipFile(io.BytesIO(zip_res.content), "r") as zf:
             names = set(zf.namelist())
-            assert "812345678FEC20251231.txt" in names
+            assert "812345676FEC20251231.txt" in names
             assert "index_pieces.csv" in names
             assert "justificatifs/FA-2025-001.pdf" in names
             assert "justificatifs/FAC_2025_002.pdf" in names
@@ -140,7 +140,7 @@ def test_fec_export_with_attached_documents_zip_and_roundtrip():
             assert not any("2026" in n.lower() for n in names)
 
             # Vérifier l'intégrité octet par octet du FEC et des PDF
-            assert zf.read("812345678FEC20251231.txt") == expected_fec_bytes
+            assert zf.read("812345676FEC20251231.txt") == expected_fec_bytes
             assert zf.read("justificatifs/FA-2025-001.pdf") == bytes_alpha
             assert zf.read("justificatifs/FAC_2025_002.pdf") == bytes_b1
             assert zf.read("justificatifs/FAC_2025_002_2.pdf") == bytes_b2
@@ -175,8 +175,8 @@ def test_fec_export_with_attached_documents_zip_and_roundtrip():
             "/api/companies/",
             json={
                 "name": "SAS Réimport FEC ZIP",
-                "siren": "899999991",
-                "siret": "89999999100011",
+                "siren": "899999999",
+                "siret": "89999999900011",
                 "initial_millesime": 2025,
             },
         )
@@ -189,8 +189,8 @@ def test_fec_export_with_attached_documents_zip_and_roundtrip():
             f"/api/companies/{cid2}/v3/import-fec?fiscal_year_id={fy2_2025['id']}",
             data={"attach_documents": "true"},
             files=[
-                ("file", ("812345678FEC20251231.txt", expected_fec_bytes, "text/plain")),
-                ("documents", ("812345678FEC20251231_avec_pieces.zip", zip_res.content, "application/zip")),
+                ("file", ("812345676FEC20251231.txt", expected_fec_bytes, "text/plain")),
+                ("documents", ("812345676FEC20251231_avec_pieces.zip", zip_res.content, "application/zip")),
             ],
         )
         assert imp_res.status_code == 200, imp_res.text

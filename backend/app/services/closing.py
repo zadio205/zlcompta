@@ -16,7 +16,7 @@ from ..database import take_write_lock
 from ..millesimes import get_millesime
 from ..models import Company, EntryLine, FiscalYear, JournalEntry
 from ..schemas import JournalEntryCreate
-from .accounting import compute_financial_statements, compute_trial_balance, create_journal_entry, validate_entry
+from .accounting import compute_financial_statements, compute_trial_balance, create_journal_entry, validate_all_open_entries
 from .fec import generate_fec
 from .paf import append_audit_block, verify_audit_chain
 
@@ -176,18 +176,7 @@ def close_fiscal_year_and_open_next(
     next_fy = _find_next_fiscal_year(db, fy)  # avant tout scellement : un refus ne doit rien laisser à moitié fait
 
     # 1. Valider & sceller toutes les Écritures Ouvertes
-    open_entries = (
-        db.query(JournalEntry)
-        .filter(
-            JournalEntry.company_id == company_id,
-            JournalEntry.fiscal_year_id == fiscal_year_id,
-            JournalEntry.status != "VALIDE",
-        )
-        .order_by(JournalEntry.ecriture_date.asc(), JournalEntry.id.asc())
-        .all()
-    )
-    for e in open_entries:
-        validate_entry(db, company_id, e.id, commit=False)
+    sealed = validate_all_open_entries(db, fy)
 
     # 2. Résultat net de l'exercice
     stmts = compute_financial_statements(db, company_id, fiscal_year_id)
@@ -201,7 +190,7 @@ def close_fiscal_year_and_open_next(
         company_id=company_id,
         event_type="CLOTURE_EXERCICE",
         reference=f"CLOTURE-{fy.millesime}",
-        payload={"fiscal_year": fy.label, "resultat_net": resultat_net, "sealed_entries": len(open_entries)},
+        payload={"fiscal_year": fy.label, "resultat_net": resultat_net, "sealed_entries": sealed},
         actor_name=actor_name,
         actor_role=actor_role,
     )
@@ -241,6 +230,7 @@ def close_fiscal_year_and_open_next(
                 lines=an_lines,
             ),
             commit=False,
+            ignore_vat_lock=True,  # la TVA du premier mois peut déjà être déclarée
         )
 
     db.commit()

@@ -285,7 +285,7 @@ def api_lock_tva_period(
         payload.fiscal_year_id,
         payload.period_code,
         payload.exigibilite,
-        actor=(x_zl_actor or "Cabinet").strip(),
+        actor=current_actor_name(x_zl_actor),
     )
 
 
@@ -298,7 +298,7 @@ def api_unlock_tva_period(
     db: Session = Depends(get_db),
 ):
     from ..services.revision_pro import unlock_tva_period
-    return unlock_tva_period(db, company_id, lock_id, actor=(x_zl_actor or "Cabinet").strip(), role=x_zl_role)
+    return unlock_tva_period(db, company_id, lock_id, actor=current_actor_name(x_zl_actor), role=x_zl_role)
 
 
 @router.post("/companies/{company_id}/v3/revision/cutoff-prorata")
@@ -323,7 +323,7 @@ def api_cutoff_prorata(
         payload.auto_extourne_n1,
         comp_aux_num=payload.comp_aux_num,
         comp_aux_lib=payload.comp_aux_lib,
-        actor=(x_zl_actor or "Cabinet").strip(),
+        actor=current_actor_name(x_zl_actor),
     )
 
 
@@ -346,7 +346,7 @@ def api_doubtful_receivable(
         payload.comp_aux_num,
         action=payload.action,
         client_account=payload.client_account,
-        actor=(x_zl_actor or "Cabinet").strip(),
+        actor=current_actor_name(x_zl_actor),
     )
 
 
@@ -370,7 +370,7 @@ def api_stock_variation(
         initial_depreciation=payload.initial_depreciation,
         final_depreciation=payload.final_depreciation,
         depreciation_account=payload.depreciation_account,
-        actor=(x_zl_actor or "Cabinet").strip(),
+        actor=current_actor_name(x_zl_actor),
     )
 
 
@@ -840,7 +840,7 @@ def api_attach_ged(
         event_type="GED_ATTACH",
         reference=entry.ecriture_num,
         payload={"doc_id": doc.id, "filename": doc.filename, "entry_id": entry.id},
-        actor_name=(x_zl_actor or "Claire Moreau (EC)").strip(),
+        actor_name=x_zl_actor,
         actor_role=(x_zl_role or "EXPERT_COMPTABLE").strip(),
     )
     db.commit()
@@ -880,7 +880,7 @@ def api_detach_ged(
         event_type="GED_DETACH",
         reference=f"GED-{doc.id}",
         payload={"doc_id": doc.id, "filename": doc.filename, "old_entry_id": old_eid},
-        actor_name=(x_zl_actor or "Claire Moreau (EC)").strip(),
+        actor_name=x_zl_actor,
         actor_role=(x_zl_role or "EXPERT_COMPTABLE").strip(),
     )
     db.commit()
@@ -911,7 +911,7 @@ def api_delete_ged(
         event_type="GED_DELETE",
         reference=f"GED-{doc.id}",
         payload={"doc_id": doc.id, "filename": doc.filename},
-        actor_name=(x_zl_actor or "Claire Moreau (EC)").strip(),
+        actor_name=x_zl_actor,
         actor_role=(x_zl_role or "EXPERT_COMPTABLE").strip(),
     )
     _delete_ged_doc_row_and_files(db, doc)
@@ -1727,8 +1727,8 @@ def api_create_doc(company_id: int, payload: CommercialDocReq, db: Session = Dep
 
 
 @router.post("/companies/{company_id}/v3/crm/documents/{doc_id}/convert")
-def api_convert_quote(company_id: int, doc_id: int, db: Session = Depends(get_db)):
-    return convert_quote_to_invoice(db, company_id, doc_id)
+def api_convert_quote(company_id: int, doc_id: int, tva_exemption_reason: str = Query(""), db: Session = Depends(get_db)):
+    return convert_quote_to_invoice(db, company_id, doc_id, tva_exemption_reason)
 
 
 @router.post("/companies/{company_id}/v3/crm/documents/{doc_id}/credit-note")
@@ -1945,7 +1945,7 @@ def api_update_lab(
         event_type="LAB_KYC_UPDATE",
         reference=f"LAB-{company_id}",
         payload={"vigilance_level": lab.vigilance_level, "risk_score": lab.risk_score, "rbe_verified": lab.rbe_verified},
-        actor_name=(x_zl_actor or "Claire Moreau (EC)").strip(),
+        actor_name=x_zl_actor,
         actor_role=(x_zl_role or "EXPERT_COMPTABLE").strip(),
     )
     db.commit()
@@ -2074,7 +2074,7 @@ def api_reclassify_line(
     x_zl_actor: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    return reclassify_single_line(db, company_id, line_id, payload.new_account_num, actor_name=(x_zl_actor or "Cabinet").strip())
+    return reclassify_single_line(db, company_id, line_id, payload.new_account_num, actor_name=current_actor_name(x_zl_actor))
 
 
 @router.post("/companies/{company_id}/v3/revision/od")
@@ -2096,7 +2096,7 @@ def api_post_revision_od(
         payload.tva_rate,
         auto_extourne_n1=payload.auto_extourne_n1,
         direction=payload.direction,
-        actor_name=(x_zl_actor or "Cabinet").strip(),
+        actor_name=current_actor_name(x_zl_actor),
     )
 
 

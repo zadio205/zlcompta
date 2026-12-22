@@ -395,8 +395,18 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
                         <button
                           type="button"
                           onClick={async () => {
-                            const r = await api.convertQuote(company.id, d.id)
-                            setMsg(`Converti en facture ${r.doc_number} ✓`)
+                            const franchise = (company.tva_regime || '').toUpperCase().startsWith('FRANCHISE')
+                            const reason =
+                              d.tva_rate || franchise
+                                ? ''
+                                : window.prompt('Facture sans TVA : motif à indiquer (article du CGI, export, autoliquidation…)')
+                            if (reason === null) return
+                            try {
+                              const r = await api.convertQuote(company.id, d.id, reason)
+                              setMsg(`Converti en facture ${r.doc_number} ✓`)
+                            } catch (err: any) {
+                              setMsg(err.message)
+                            }
                             load()
                           }}
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#14291a] text-white text-[11px] font-semibold cursor-pointer"

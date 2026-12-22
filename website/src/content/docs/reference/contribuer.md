@@ -46,6 +46,16 @@ Les tests utilisent une base temporaire, effacée à la fin : vos données ne so
 
 Le script produit `dist/ZLCompta.app`, le `.dmg` et son fichier `.sha256`, à joindre à une GitHub Release.
 
+### Signer pour distribuer
+
+Sans certificat, macOS et Windows affichent un avertissement à la première ouverture. Avec un compte Apple Developer, enregistrez une fois vos accès avec `xcrun notarytool store-credentials zlcompta`, puis :
+
+```bash
+ZLCOMPTA_SIGN_IDENTITY="Developer ID Application: Nom (EQUIPE)" ZLCOMPTA_NOTARY_PROFILE=zlcompta ./packaging/macos/build_macos_app.sh --version 0.0.3
+```
+
+Sous Windows, installez le certificat et donnez son empreinte dans `ZLCOMPTA_CERT_SHA1`. Sur GitHub, ajoutez les secrets `WINDOWS_CERT_BASE64` et `WINDOWS_CERT_PASSWORD`.
+
 ## Construire l'installeur Windows
 
 Sur un poste Windows (ou via le workflow GitHub Actions **Installeur Windows** sur `windows-latest`) :

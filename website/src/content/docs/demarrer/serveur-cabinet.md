@@ -65,6 +65,7 @@ Les identifiants des partenaires EDI et les clés API des assistants IA suivent 
 |---|---|---|
 | Dossiers visibles | Tous | Ceux qui lui sont attribués |
 | Saisie, banque, GED, révision, états, liasses, télétransmission | Oui | Oui |
+| Valider des écritures, verrouiller la TVA | Oui | Seulement si le droit lui est donné |
 | Statut « Validé EC » en révision, clôture d'exercice | Oui | Non |
 | Comptes du cabinet, sauvegarde et restauration | Oui | Non |
 | Configuration EDI, fournisseur IA, clés du connecteur IA | Oui | Non |
@@ -74,6 +75,10 @@ Les identifiants des partenaires EDI et les clés API des assistants IA suivent 
 Dans **Comptes du cabinet**, cliquez sur le nombre de dossiers en face d'un collaborateur, cochez les siens, puis **Enregistrer les dossiers**. Le changement est immédiat, sans reconnexion. **Tous les dossiers** donne aussi accès à ceux créés plus tard.
 
 Un nouveau compte ne voit aucun dossier tant que rien n'est coché. Un collaborateur qui crée un dossier y a accès. Les clés du connecteur IA ont leur propre liste de dossiers.
+
+### Donner le droit de valider
+
+Valider une écriture est définitif. Un collaborateur prépare donc des écritures **en brouillard**, que l'expert-comptable valide. Pour lui laisser cette étape, cochez **Peut valider** en face de son nom, dans **Comptes du cabinet**. Ce droit couvre aussi le verrouillage d'une période de TVA. Il est retiré par défaut, y compris aux comptes créés avant cette version.
 
 Les profils « Dirigeant » n'ont pas encore d'accès web. La piste d'audit est signée du nom de la personne connectée.
 

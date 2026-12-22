@@ -2,11 +2,28 @@ import React, { useEffect, useState } from 'react'
 import { FileCode2, Upload, Plus, CheckCircle2, Download } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { Company, FacturXInvoice, FiscalYear } from '../types'
+import { mayValidate } from '../utils/rights'
 import { FRENCH_TVA_RATES, parseTvaRate } from '../utils/tvaRates'
 
 interface Props {
   company: Company
   fy: FiscalYear
+}
+
+const importMessage = (res: { invoice_number: string; amount_ttc: number; warnings?: string[] }) =>
+  [
+    `Facture ${res.invoice_number} importée (${fmtEur(res.amount_ttc)}). Écriture en brouillard : vérifiez le compte, puis validez-la.`,
+    ...(res.warnings || []),
+  ].join(' ')
+
+/** Aujourd'hui si l'exercice le permet, sinon à saisir : la date d'une facture ne s'invente pas. */
+const defaultIssueDate = (fy: FiscalYear) => {
+  const today = new Date().toLocaleDateString('sv-SE')
+  return today >= fy.start_date && today <= fy.end_date ? today : ''
+}
+
+const NO_MENTIONS = {
+  address: '', postal_code: '', city: '', country: 'FR', description: '', quantity: '1', delivery_date: '', late_payment_terms: '', discount_terms: '',
 }
 
 export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
@@ -20,9 +37,14 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
   const [ht, setHt] = useState('')
   const [tvaRate, setTvaRate] = useState('20')
   const [opCat, setOpCat] = useState('SERVICES')
+  const [issueDate, setIssueDate] = useState(defaultIssueDate(fy))
+  const [dueDate, setDueDate] = useState('')
+  const [exemption, setExemption] = useState('')
+  const [onDebits, setOnDebits] = useState(false)
   const [eRep, setERep] = useState(false)
   const [xmlInput, setXmlInput] = useState('')
   const [msg, setMsg] = useState('')
+  const [mentions, setMentions] = useState(NO_MENTIONS)
 
   const load = () => {
     api.listFacturX(company.id).then((list) => {
@@ -38,27 +60,43 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault()
     setMsg('')
-    const today = fy.end_date.slice(0, 7) + '-20'
-    const res = await api.createFacturX(company.id, {
-      fiscal_year_id: fy.id,
-      direction,
-      invoice_number: invNum || `FX-${fy.millesime}-${Date.now().toString().slice(-3)}`,
-      issue_date: today,
-      due_date: today,
-      counterparty_name: party,
-      counterparty_siren: siren,
-      operation_category: opCat,
-      tva_on_debits: false,
-      amount_ht: parseFloat(ht) || 0,
-      tva_rate: parseTvaRate(tvaRate, 20),
-      profile: 'EN16931',
-      e_reporting_required: eRep,
-      auto_book: true,
-    })
-    setMsg(`Factur-X ${res.invoice_number} générée (XML EN 16931), comptabilisée et scellée PAF ✓`)
+    let res: any
+    try {
+      res = await api.createFacturX(company.id, {
+        fiscal_year_id: fy.id,
+        direction,
+        invoice_number: invNum,
+        issue_date: issueDate,
+        due_date: dueDate || issueDate,
+        counterparty_name: party,
+        counterparty_siren: siren,
+        counterparty_address: mentions.address,
+        counterparty_postal_code: mentions.postal_code,
+        counterparty_city: mentions.city,
+        counterparty_country: mentions.country,
+        description: mentions.description,
+        quantity: parseFloat(mentions.quantity) || 0,
+        delivery_date: mentions.delivery_date || null,
+        late_payment_terms: mentions.late_payment_terms,
+        discount_terms: mentions.discount_terms,
+        operation_category: opCat,
+        tva_on_debits: onDebits,
+        tva_exemption_reason: exemption,
+        amount_ht: parseFloat(ht) || 0,
+        tva_rate: parseTvaRate(tvaRate, 20),
+        profile: 'EN16931',
+        e_reporting_required: eRep,
+        auto_book: true,
+      })
+    } catch (err: any) {
+      setMsg(err.message)
+      return
+    }
+    setMsg(`Facture ${res.invoice_number} créée, écriture ${mayValidate() ? 'validée' : 'en brouillard'} ✓ Elle n'est pas transmise : envoyez-la au client ou déposez-la sur votre plateforme agréée.`)
     setInvNum('')
     setParty('')
     setHt('')
+    setMentions({ ...NO_MENTIONS, late_payment_terms: mentions.late_payment_terms, discount_terms: mentions.discount_terms })
     load()
   }
 
@@ -72,7 +110,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
         direction: 'ENTRANTE',
         auto_book: true,
       })
-      setMsg(`Facture entrante ${res.invoice_number} importée (${fmtEur(res.amount_ttc)}) et pré-comptabilisée ✓`)
+      setMsg(importMessage(res))
       setXmlInput('')
       load()
     } catch (err: any) {
@@ -93,7 +131,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
             Facturation Électronique 2026 — Factur-X (EN 16931) & E-Reporting
           </h1>
           <p className="text-xs text-[#5c7361] dark:text-slate-400 mt-1">
-            Génération/Import XML CII UN/CEFACT, cycle de vie PDP/PPF obligatoire et pré-comptabilisation automatique
+            Création et import de factures au format Factur-X, avec leur écriture. ZLCompta ne transmet rien : le dépôt se fait sur votre plateforme agréée, et le statut se suit à la main.
           </p>
         </div>
         <div className="inline-flex p-1 rounded-xl bg-[#eef3e8] dark:bg-forest-800 border border-[#dce6d2] dark:border-forest-700">
@@ -161,15 +199,114 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1">SIREN Tiers (obligatoire 2026)</label>
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1">SIREN du tiers (vide pour un particulier)</label>
               <input
-                required
                 value={siren}
                 onChange={(e) => setSiren(e.target.value)}
                 className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
               />
             </div>
           </div>
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1" htmlFor="fx-address">Adresse du tiers</label>
+              <input
+                id="fx-address"
+                value={mentions.address}
+                onChange={(e) => setMentions({ ...mentions, address: e.target.value })}
+                required={direction === 'SORTANTE'}
+                className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1" htmlFor="fx-postal_code">Code postal</label>
+              <input
+                id="fx-postal_code"
+                value={mentions.postal_code}
+                onChange={(e) => setMentions({ ...mentions, postal_code: e.target.value })}
+                required={direction === 'SORTANTE' && mentions.country === 'FR'}
+                className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1" htmlFor="fx-city">Ville</label>
+              <input
+                id="fx-city"
+                value={mentions.city}
+                onChange={(e) => setMentions({ ...mentions, city: e.target.value })}
+                required={direction === 'SORTANTE'}
+                className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1" htmlFor="fx-country">Pays (deux lettres)</label>
+              <input
+                id="fx-country"
+                value={mentions.country}
+                onChange={(e) => setMentions({ ...mentions, country: e.target.value })}
+                required
+                pattern="[A-Z]{2}"
+                className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <div className="md:col-span-2">
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1" htmlFor="fx-description">Désignation du bien ou du service</label>
+              <input
+                id="fx-description"
+                value={mentions.description}
+                onChange={(e) => setMentions({ ...mentions, description: e.target.value })}
+                required={direction === 'SORTANTE'}
+                className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1" htmlFor="fx-quantity">Quantité</label>
+              <input
+                id="fx-quantity"
+                value={mentions.quantity}
+                onChange={(e) => setMentions({ ...mentions, quantity: e.target.value })}
+                type="number"
+                min="0.0001"
+                step="any"
+                required
+                className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1" htmlFor="fx-delivery_date">Livraison ou fin de prestation, si autre date</label>
+              <input
+                id="fx-delivery_date"
+                value={mentions.delivery_date}
+                onChange={(e) => setMentions({ ...mentions, delivery_date: e.target.value })}
+                type="date"
+                className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+          </div>
+          {direction === 'SORTANTE' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1" htmlFor="fx-late_payment_terms">Pénalités de retard (vide : taux légal par défaut)</label>
+              <input
+                id="fx-late_payment_terms"
+                value={mentions.late_payment_terms}
+                onChange={(e) => setMentions({ ...mentions, late_payment_terms: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1" htmlFor="fx-discount_terms">Escompte (vide : pas d'escompte)</label>
+              <input
+                id="fx-discount_terms"
+                value={mentions.discount_terms}
+                onChange={(e) => setMentions({ ...mentions, discount_terms: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
             <div>
               <label className="block text-[11px] font-semibold text-[#5c7361] mb-1">Catégorie (mention 2026)</label>
@@ -188,6 +325,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
               <input
                 type="number"
                 step="0.01"
+                min="0.01"
                 required
                 value={ht}
                 onChange={(e) => setHt(e.target.value)}
@@ -209,6 +347,44 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
                 ))}
               </select>
             </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1">Date de facture</label>
+              <input
+                type="date"
+                required
+                min={fy.start_date}
+                max={fy.end_date}
+                value={issueDate}
+                onChange={(e) => setIssueDate(e.target.value)}
+                className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1">Échéance</label>
+              <input
+                type="date"
+                required
+                min={issueDate}
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+              />
+            </div>
+            {parseTvaRate(tvaRate, 20) === 0 && (
+              <div className="md:col-span-2">
+                <label className="block text-[11px] font-semibold text-[#5c7361] mb-1">Motif de l’absence de TVA</label>
+                <input
+                  value={exemption}
+                  onChange={(e) => setExemption(e.target.value)}
+                  placeholder="Ex. : Exonération, art. 262 I du CGI (vide en franchise : art. 293 B)"
+                  className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
+                />
+              </div>
+            )}
+            <label className="flex items-center gap-2 text-xs pb-2 cursor-pointer">
+              <input type="checkbox" checked={onDebits} onChange={(e) => setOnDebits(e.target.checked)} />
+              TVA sur les débits (option)
+            </label>
             <label className="flex items-center gap-2 text-xs pb-2 cursor-pointer">
               <input type="checkbox" checked={eRep} onChange={(e) => setERep(e.target.checked)} />
               Flux soumis à E-Reporting (B2C / Export)
@@ -275,6 +451,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
                   onChange={(e) => handleStatus(inv.id, e.target.value)}
                   className="text-[10px] px-1.5 py-0.5 rounded border border-[#dce6d2] dark:border-forest-700 bg-transparent"
                 >
+                  <option value="EMISE">Émise, non transmise</option>
                   <option value="DEPOSEE">Déposée</option>
                   <option value="RECUE">Reçue</option>
                   <option value="APPROUVEE">Approuvée</option>
@@ -305,7 +482,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
                     setMsg('')
                     try {
                       const res = await api.importFacturXPdf(company.id, fy.id, f)
-                      setMsg(`PDF Factur-X importé (${res.extracted_xml_filename} extrait) : ${res.invoice_number} — ${fmtEur(res.amount_ttc)} comptabilisée ✓`)
+                      setMsg(importMessage(res))
                       load()
                     } catch (err: any) {
                       setMsg(err.message)

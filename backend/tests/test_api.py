@@ -131,8 +131,8 @@ def test_full_zlcompta_v2_end_to_end():
             f"/api/companies/{c1['id']}/facturx/import-pdf?fiscal_year_id={fy2025['id']}",
             files={"file": ("facture-entrante.pdf", r_fx_pdf.content, "application/pdf")},
         )
-        assert r_fx_imp.status_code == 200
-        assert r_fx_imp.json()["extracted_xml_filename"] == "factur-x.xml"
+        # Le XML est bien relu, mais une vente du dossier ne peut pas y entrer comme achat (aller-retour : test_facturx_import)
+        assert r_fx_imp.status_code == 400 and "ne peut pas être importée dans ce sens" in r_fx_imp.json()["detail"]
 
         # 10. Clôture d'exercice réelle + Affectation + À-Nouveaux N+1 (sur Dossier 2 pour laisser Dossier 1 ouvert)
         pre = client.get(f"/api/companies/{c2['id']}/fiscal-years/{fy_c2['id']}/pre-close").json()

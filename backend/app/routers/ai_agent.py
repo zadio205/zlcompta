@@ -30,6 +30,7 @@ class AiConfigUpdateReq(ApiModel):
     model_name: str = ""
     temperature: float = 0.2
     use_ai_for_ocr: bool = False
+    accept_external: bool = False  # accord pour envoyer des données du dossier à un service en ligne
 
 
 class AiDiscoverModelsReq(ApiModel):
@@ -78,6 +79,7 @@ def api_save_ai_config(payload: AiConfigUpdateReq, db: Session = Depends(get_db)
         model_name=payload.model_name,
         temperature=payload.temperature,
         use_ai_for_ocr=payload.use_ai_for_ocr,
+        accept_external=payload.accept_external,
     )
 
 

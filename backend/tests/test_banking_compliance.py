@@ -8,7 +8,7 @@
 """
 import io
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import openpyxl
@@ -256,7 +256,7 @@ def test_powens_live_oauth_sync_sca_and_webhook_ingestion():
                 "config_client_id": "cid-123",
                 "config_client_secret": "sec-456",
                 "redirect_uri": "http://127.0.0.1:5173/",
-                "webhook_secret": "my-hmac-secret",
+                "webhook_secret": "my-hmac-secret-0123",
             },
         ).json()
         conn_id = conn["id"]
@@ -330,8 +330,8 @@ def test_powens_live_oauth_sync_sca_and_webhook_ingestion():
         assert bad_wh.status_code == 401
 
         # Webhook Powens : signature HMAC valide -> ingestion effective & maj solde
-        sig_dt = "2025-10-09T12:00:00Z"
-        sig = compute_powens_hmac("POST", wh_path, sig_dt, wh_body, "my-hmac-secret")
+        sig_dt = datetime.now(timezone.utc).isoformat()
+        sig = compute_powens_hmac("POST", wh_path, sig_dt, wh_body, "my-hmac-secret-0123")
         ok_wh = client.post(wh_path, content=wh_body, headers={"BI-Signature": sig, "BI-Signature-Date": sig_dt})
         assert ok_wh.status_code == 200, ok_wh.text
         assert ok_wh.json()["inserted"] == 1

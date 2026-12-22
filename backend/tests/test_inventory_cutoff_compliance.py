@@ -113,7 +113,7 @@ def test_bilan_equilibrium_with_491_296_59_and_reprise_irrecouvrable():
     with TestClient(app):
         db = SessionLocal()
         try:
-            co, fy = _mk_company_fy(db, name="SAS Bilan Depreciations", siren="802954785")
+            co, fy = _mk_company_fy(db, name="SAS Bilan Depreciations", siren="802954784")
             _add_entry(
                 db, co.id, fy.id,
                 journal="VE", num="VE-1", d=date(2025, 5, 10), ref="FA-1", label="Vente client",

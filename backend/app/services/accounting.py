@@ -1,14 +1,18 @@
 import re
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Dict, List, Optional
 from fastapi import HTTPException
-from sqlalchemy import Integer, cast, func
+from sqlalchemy import Integer, cast, func, or_, select
 from sqlalchemy.orm import Session, lazyload
-from ..database import take_write_lock
-from ..models import Account, EntryLine, FiscalYear, GedDocument, Journal, JournalEntry, TvaPeriodLock
+from ..auth.context import may_validate, require_validation_right
+from ..database import fold_text, take_write_lock
+from ..pcg_data import DEFAULT_JOURNALS
+from ..models import Account, CommercialDoc, EntryLine, FacturXInvoice, FiscalYear, GedDocument, Journal, JournalEntry, ThirdParty
 from ..schemas import GuidedInvoiceCreate, JournalEntryCreate
-from .paf import EVENT_RENUMBERING, append_audit_block, entry_seal_payload
+from .paf import EVENT_RENUMBERING, EVENT_VALIDATION, append_audit_block, append_audit_blocks, entry_seal_payload
+from .tva import find_vat_lock, is_vat_neutral
 
 # Le règlement ANC 2022-06 (comptes 79 supprimés) vise les exercices ouverts à partir de cette date
 PCG_2025_START = date(2025, 1, 1)
@@ -47,6 +51,67 @@ def _assign_definitive_num(db: Session, entry: JournalEntry, fy: FiscalYear) -> 
     return f"{prefix}{int(last or 0) + 1:05d}"
 
 
+def _draft_num(entry: JournalEntry) -> str:
+    """Numéro provisoire : la suite définitive n'avance qu'à la validation."""
+    return f"{entry.journal_code}-{DRAFT_NUM_MARK}-{entry.id:05d}"
+
+
+def infer_account_meta(number: str) -> tuple[int, str]:
+    """Classe et catégorie d'un compte créé automatiquement."""
+    digits = re.sub(r"\D", "", number)
+    cls = int(digits[0]) if digits else 4
+    return cls, {1: "CAPITAUX", 2: "IMMOBILISATIONS", 3: "STOCKS", 4: "TIERS", 5: "TRESORERIE", 6: "CHARGES", 7: "PRODUITS"}.get(cls, "AUTRE")
+
+
+ACCOUNT_NUMBER = re.compile(r"[1-9][0-9A-Za-z]{2,19}")
+
+
+def _book_accounts(db: Session, company_id: int, lines, create_missing: bool) -> Dict[str, Account]:
+    """
+    Comptes des lignes, tous présents au plan comptable du dossier.
+
+    Les écritures calculées par l'application créent ceux qui manquent. Dans une saisie, humaine ou de l'IA, un compte
+    inconnu est d'abord une faute de frappe : elle est refusée.
+    """
+    for line in lines:
+        line.account_num = (line.account_num or "").strip()
+        if not ACCOUNT_NUMBER.fullmatch(line.account_num):
+            raise HTTPException(
+                status_code=400, detail=f"Numéro de compte invalide : « {line.account_num} ». Il commence par 1 à 9 et compte 3 à 20 caractères."
+            )
+        if _cents(line.debit) and _cents(line.credit):
+            raise HTTPException(status_code=400, detail=f"Compte {line.account_num} : une ligne se passe au débit ou au crédit, pas aux deux.")
+    accounts = {a.number: a for a in db.query(Account).filter(Account.company_id == company_id)}
+    missing = {l.account_num: l.account_label for l in lines if l.account_num not in accounts}
+    if missing and not create_missing:
+        raise HTTPException(
+            status_code=400, detail=f"Compte absent du plan comptable : {', '.join(sorted(missing))}. Corrigez le numéro ou créez le compte."
+        )
+    for number, label in missing.items():
+        cls, category = infer_account_meta(number)
+        account = Account(company_id=company_id, number=number, label=label or f"Compte {number}", account_class=cls, category=category)
+        db.add(account)
+        accounts[number] = account
+    if missing:
+        db.flush()
+    return accounts
+
+
+def _book_journal(db: Session, company_id: int, code: str) -> Journal:
+    """Journal du dossier. Ceux du plan standard sont ajoutés à un dossier repris qui ne les a pas."""
+    code = (code or "").strip().upper()
+    journal = db.query(Journal).filter(Journal.company_id == company_id, func.upper(Journal.code) == code).first()
+    if journal:
+        return journal
+    standard = next(((c, label, kind) for c, label, kind in DEFAULT_JOURNALS if c == code), None)
+    if not standard:
+        raise HTTPException(status_code=400, detail=f"Le journal « {code} » n'existe pas dans ce dossier. Créez-le ou choisissez-en un autre.")
+    journal = Journal(company_id=company_id, code=standard[0], label=standard[1], journal_type=standard[2])
+    db.add(journal)
+    db.flush()
+    return journal
+
+
 def _ensure_acc_exists(db: Session, company_id: int, number: str, label: str, category: str = "TIERS") -> None:
     if not db.query(Account).filter(Account.company_id == company_id, Account.number == number).first():
         cls = int(number[0]) if number and number[0].isdigit() else 4
@@ -64,6 +129,19 @@ def _check_entry_date(fy: FiscalYear, entry_date: date) -> None:
             f"({fy.start_date:%d/%m/%Y} au {fy.end_date:%d/%m/%Y})."
         ),
     )
+
+
+def _refuse_locked_vat_period(db: Session, fy: FiscalYear, day: date, lines, refusal: str) -> None:
+    """Protège une TVA déjà déclarée. Les écritures d'inventaire, qui n'y changent rien, restent possibles."""
+    lock = find_vat_lock(db, fy.company_id, fy.id, day)
+    if lock and not is_vat_neutral(lines):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Période de TVA {lock.period_code} verrouillée ({lock.start_date:%d/%m/%Y} au {lock.end_date:%d/%m/%Y}) : "
+                f"{refusal} pour une facture, un règlement ou un compte de TVA."
+            ),
+        )
 
 
 def renumber_duplicate_entries(db: Session, company_id: int, *, apply: bool) -> dict:
@@ -108,12 +186,43 @@ def renumber_duplicate_entries(db: Session, company_id: int, *, apply: bool) -> 
     return {"fixable": fixable, "closed": closed}
 
 
+def _cents(amount: Optional[float]) -> int:
+    """Montant tel qu'il est enregistré (au centime), en centimes entiers : une somme exacte, sans reste flottant."""
+    return round(round(amount or 0.0, 2) * 100)
+
+
+def _check_balanced(lines, *, name: str = "Écriture") -> None:
+    """Contrôle l'équilibre des montants enregistrés, au centime près, et non des montants saisis avant arrondi."""
+    if len(lines) < 2:
+        raise HTTPException(status_code=400, detail="Une écriture doit contenir au moins 2 lignes.")
+    if any(_cents(l.debit) < 0 or _cents(l.credit) < 0 for l in lines):
+        raise HTTPException(status_code=400, detail="Les montants débit/crédit ne peuvent pas être négatifs.")
+    debit, credit = sum(_cents(l.debit) for l in lines), sum(_cents(l.credit) for l in lines)
+    if debit != credit:
+        detail = f"{name} déséquilibrée : Débit ({debit / 100:.2f} €) ≠ Crédit ({credit / 100:.2f} €)."
+        if any(abs((v or 0.0) - round(v or 0.0, 2)) > 1e-6 for l in lines for v in (l.debit, l.credit)):
+            detail += " Saisissez des montants au centime : chaque ligne est arrondie."
+        raise HTTPException(status_code=400, detail=detail)
+    if debit <= 0:
+        raise HTTPException(status_code=400, detail=f"{name} : le montant total doit être positif.")
+
+
+def _finalize_entry(db: Session, entry: JournalEntry, fy: FiscalYear) -> None:
+    """Valide une écriture déjà enregistrée en brouillard : équilibre, numéro définitif, scellement."""
+    _check_balanced(entry.lines, name=f"Écriture {entry.ecriture_num}")
+    entry.ecriture_num = _assign_definitive_num(db, entry, fy)
+    entry.status = "VALIDE"
+    entry.valid_date = date.today()  # jour de la validation, jamais la date de l'écriture
+    db.flush()
+    _seal_entry(db, entry)
+
+
 def _seal_entry(db: Session, entry: JournalEntry) -> None:
     """Scelle l'écriture validée, lignes comprises, dans la piste d'audit."""
     block = append_audit_block(
         db,
         company_id=entry.company_id,
-        event_type="VALIDATION_ECRITURE",
+        event_type=EVENT_VALIDATION,
         reference=entry.ecriture_num,
         payload=entry_seal_payload(db, entry),
     )
@@ -134,8 +243,16 @@ def _lock_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
     return entry
 
 
-def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate, *, commit: bool = True) -> JournalEntry:
-    """Avec `commit=False`, l'appelant enregistre lui-même l'écriture et ce qui en dépend, en une seule fois."""
+def create_journal_entry(
+    db: Session, company_id: int, data: JournalEntryCreate, *, commit: bool = True, ignore_vat_lock: bool = False,
+    create_missing_accounts: bool = True,
+) -> JournalEntry:
+    """
+    Avec `commit=False`, l'appelant enregistre lui-même l'écriture et ce qui en dépend, en une seule fois.
+
+    `ignore_vat_lock` est réservé aux écritures calculées par l'application qui reprennent une TVA déjà déclarée sans la
+    changer : à-nouveaux de clôture et liquidation de TVA.
+    """
     take_write_lock(db, company_id)  # avant de lire l'exercice : une clôture peut être en cours
     fy = (
         db.query(FiscalYear)
@@ -148,51 +265,15 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate,
         raise HTTPException(status_code=400, detail="Exercice clôturé : écritures interdites.")
     _check_entry_date(fy, data.ecriture_date)
 
-    locked_tva = (
-        db.query(TvaPeriodLock)
-        .filter(
-            TvaPeriodLock.company_id == company_id,
-            TvaPeriodLock.fiscal_year_id == fy.id,
-            TvaPeriodLock.start_date <= data.ecriture_date,
-            TvaPeriodLock.end_date >= data.ecriture_date,
-        )
-        .first()
-    )
-    if locked_tva:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Période de TVA {locked_tva.period_code} verrouillée ({locked_tva.start_date} au {locked_tva.end_date}) : saisie interdite sur cette période.",
-        )
+    if not ignore_vat_lock:
+        _refuse_locked_vat_period(db, fy, data.ecriture_date, data.lines, "saisie interdite")
 
-    if len(data.lines) < 2:
-        raise HTTPException(status_code=400, detail="Une écriture doit contenir au moins 2 lignes.")
+    _check_balanced(data.lines)
 
-    for line in data.lines:
-        if (line.debit or 0.0) < 0 or (line.credit or 0.0) < 0:
-            raise HTTPException(status_code=400, detail="Les montants débit/crédit ne peuvent pas être négatifs.")
-
-    total_debit = round(sum(line.debit for line in data.lines), 2)
-    total_credit = round(sum(line.credit for line in data.lines), 2)
-    if abs(total_debit - total_credit) > 0.009:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Écriture déséquilibrée : Débit ({total_debit:.2f} €) ≠ Crédit ({total_credit:.2f} €).",
-        )
-    if total_debit <= 0:
-        raise HTTPException(status_code=400, detail="Le montant total de l'écriture doit être positif.")
-
-    journal = (
-        db.query(Journal)
-        .filter(Journal.company_id == company_id, Journal.code == data.journal_code)
-        .first()
-    )
-    journal_label = journal.label if journal else f"Journal {data.journal_code}"
+    journal = _book_journal(db, company_id, data.journal_code)
+    accounts_map = _book_accounts(db, company_id, data.lines, create_missing_accounts)
 
     # Check PCG 2025 ANC 2022-06 rule on deprecated 79x accounts
-    accounts_map = {
-        a.number: a
-        for a in db.query(Account).filter(Account.company_id == company_id).all()
-    }
     if fy.start_date >= PCG_2025_START:
         for l in data.lines:
             if l.account_num.startswith("79"):
@@ -204,8 +285,8 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate,
     entry = JournalEntry(
         company_id=company_id,
         fiscal_year_id=fy.id,
-        journal_code=data.journal_code,
-        journal_label=journal_label,
+        journal_code=journal.code,
+        journal_label=journal.label,
         ecriture_num="",
         ecriture_date=data.ecriture_date,
         piece_ref=data.piece_ref,
@@ -214,15 +295,9 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate,
         status="OUVERTE",
         source=data.source,
     )
-    if data.validate_immediately:
-        entry.ecriture_num = _assign_definitive_num(db, entry, fy)
-        entry.status = "VALIDE"
-        entry.valid_date = date.today()  # jour de la validation, jamais la date de l'écriture
     db.add(entry)
     db.flush()
-    if not data.validate_immediately:
-        # Numéro provisoire : la suite définitive n'avance qu'à la validation
-        entry.ecriture_num = f"{entry.journal_code}-{DRAFT_NUM_MARK}-{entry.id:05d}"
+    entry.ecriture_num = _draft_num(entry)
 
     for l in data.lines:
         acc = accounts_map.get(l.account_num)
@@ -243,9 +318,10 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate,
             )
         )
 
-    if data.validate_immediately:
-        db.flush()
-        _seal_entry(db, entry)
+    db.flush()
+    if data.validate_immediately and may_validate():  # sinon l'écriture reste en brouillard, à valider par qui en a le droit
+        db.refresh(entry, ["lines"])
+        _finalize_entry(db, entry, fy)
 
     db.commit() if commit else db.flush()
     db.refresh(entry)
@@ -254,6 +330,7 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate,
 
 def validate_entry(db: Session, company_id: int, entry_id: int, *, commit: bool = True) -> JournalEntry:
     entry = _lock_entry(db, company_id, entry_id)
+    require_validation_right("Validation d'une écriture")
     if entry.status == "VALIDE":
         return entry
     fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id, FiscalYear.company_id == company_id).first()
@@ -261,33 +338,60 @@ def validate_entry(db: Session, company_id: int, entry_id: int, *, commit: bool 
         raise HTTPException(status_code=400, detail="Exercice clôturé : validation interdite.")
     if fy:
         _check_entry_date(fy, entry.ecriture_date)
-    locked_tva = (
-        db.query(TvaPeriodLock)
-        .filter(
-            TvaPeriodLock.company_id == company_id,
-            TvaPeriodLock.fiscal_year_id == entry.fiscal_year_id,
-            TvaPeriodLock.start_date <= entry.ecriture_date,
-            TvaPeriodLock.end_date >= entry.ecriture_date,
-        )
-        .first()
-    )
-    if locked_tva:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Période de TVA {locked_tva.period_code} verrouillée : validation interdite.",
-        )
-    total_debit = round(sum(l.debit or 0.0 for l in entry.lines), 2)
-    total_credit = round(sum(l.credit or 0.0 for l in entry.lines), 2)
-    if len(entry.lines) < 2 or abs(total_debit - total_credit) > 0.009:
-        raise HTTPException(status_code=400, detail=f"Écriture {entry.ecriture_num} déséquilibrée : validation impossible.")
-    entry.ecriture_num = _assign_definitive_num(db, entry, fy)
-    entry.status = "VALIDE"
-    entry.valid_date = date.today()
-    db.flush()
-    _seal_entry(db, entry)
+    # Une période de TVA verrouillée n'empêche pas de valider : figer un brouillard ne change pas ce qui est déclaré
+    _finalize_entry(db, entry, fy)
     db.commit() if commit else db.flush()
     db.refresh(entry)
     return entry
+
+
+def validate_all_open_entries(db: Session, fy: FiscalYear) -> int:
+    """
+    Valide d'un bloc tous les brouillards d'un exercice, sans enregistrer : la clôture le fait elle-même. Même résultat
+    que `validate_entry` sur chacun, par ordre de date, mais avec quelques requêtes au lieu de plusieurs par écriture :
+    le verrou d'écriture de la base n'est tenu que quelques secondes, même sur un gros dossier.
+    """
+    require_validation_right("Clôture de l'exercice")
+    take_write_lock(db, fy.company_id)
+    entries = (
+        db.query(JournalEntry)
+        .filter(JournalEntry.company_id == fy.company_id, JournalEntry.fiscal_year_id == fy.id, JournalEntry.status != "VALIDE")
+        .order_by(JournalEntry.ecriture_date.asc(), JournalEntry.id.asc())
+        .populate_existing()
+        .all()
+    )
+    if not entries:
+        return 0
+    used: Dict[str, set] = defaultdict(set)
+    last: Dict[str, int] = defaultdict(int)
+    for journal, num in db.query(JournalEntry.journal_code, JournalEntry.ecriture_num).filter(
+        JournalEntry.company_id == fy.company_id, JournalEntry.fiscal_year_id == fy.id, JournalEntry.status == "VALIDE"
+    ):
+        used[journal].add(num)
+        rank = re.match(re.escape(f"{journal}-{fy.millesime}-") + r"(\d+)", num or "")
+        last[journal] = max(last[journal], int(rank.group(1)) if rank else 0)
+
+    today = date.today()
+    seals = []
+    for entry in entries:
+        _check_entry_date(fy, entry.ecriture_date)
+        _check_balanced(entry.lines, name=f"Écriture {entry.ecriture_num}")
+        journal, prefix = entry.journal_code, _definitive_prefix(entry, fy)
+        # Brouillard d'une ancienne version, déjà au format définitif : son numéro est gardé s'il est libre
+        kept = re.fullmatch(re.escape(prefix) + r"(\d{5,})", entry.ecriture_num or "")
+        if kept and entry.ecriture_num not in used[journal]:
+            last[journal] = max(last[journal], int(kept.group(1)))
+        else:
+            last[journal] += 1
+            entry.ecriture_num = f"{prefix}{last[journal]:05d}"
+        used[journal].add(entry.ecriture_num)
+        entry.status = "VALIDE"
+        entry.valid_date = today
+        seals.append((entry.ecriture_num, entry_seal_payload(db, entry, entry.lines)))
+    for entry, block in zip(entries, append_audit_blocks(db, fy.company_id, EVENT_VALIDATION, seals)):
+        entry.paf_hash = block.block_hash
+    db.flush()
+    return len(entries)
 
 
 def extourne_entry(
@@ -298,6 +402,7 @@ def extourne_entry(
     validate_immediately: bool = False,
 ) -> JournalEntry:
     """Passe une écriture d'extourne (contre-passation exacte débit <-> crédit) pour corriger une écriture validée."""
+    take_write_lock(db, company_id)  # deux demandes simultanées ne doivent pas l'extourner deux fois
     orig = (
         db.query(JournalEntry)
         .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
@@ -307,6 +412,11 @@ def extourne_entry(
         raise HTTPException(status_code=404, detail="Écriture introuvable.")
     if not orig.lines:
         raise HTTPException(status_code=400, detail="Écriture sans lignes comptables.")
+    if orig.status != "VALIDE":
+        raise HTTPException(status_code=400, detail="Écriture en brouillard : modifiez-la ou supprimez-la, l'extourne corrige une écriture validée.")
+    done = db.query(JournalEntry).filter(JournalEntry.company_id == company_id, JournalEntry.reversal_of_id == orig.id).first()
+    if done:
+        raise HTTPException(status_code=400, detail=f"L'écriture {orig.ecriture_num} est déjà extournée par {done.ecriture_num}.")
     if extourne_date < orig.ecriture_date:
         raise HTTPException(
             status_code=400,
@@ -349,19 +459,30 @@ def extourne_entry(
         source="EXTOURNE",
         lines=rev_lines,
     )
-    return create_journal_entry(db, company_id, payload)
+    entry = create_journal_entry(db, company_id, payload, commit=False)
+    entry.reversal_of_id = orig.id
+    db.commit()
+    db.refresh(entry)
+    return entry
+
+
+def vat_amount(amount_ht: float, rate: float) -> float:
+    """TVA au centime, demi-centime arrondi vers le haut, calculée en décimal : 1,00 € à 5,5 % fait toujours 0,06 €."""
+    exact = Decimal(str(amount_ht)) * Decimal(str(rate)) / 100
+    return float(exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def create_guided_invoice_entry(db: Session, company_id: int, data: GuidedInvoiceCreate) -> JournalEntry:
-    tva_amount = round(data.amount_ht * (data.tva_rate / 100.0), 2)
-    ttc = round(data.amount_ht + tva_amount, 2)
+    amount_ht = round(data.amount_ht, 2)
+    tva_amount = vat_amount(amount_ht, data.tva_rate)
+    ttc = round(amount_ht + tva_amount, 2)
     lines = []
     if data.operation_type == "ACHAT":
         journal_code = "AC"
         lines.append({
             "account_num": data.base_account,
             "line_label": data.description,
-            "debit": data.amount_ht,
+            "debit": amount_ht,
             "credit": 0.0,
             "tva_rate": data.tva_rate,
         })
@@ -399,7 +520,7 @@ def create_guided_invoice_entry(db: Session, company_id: int, data: GuidedInvoic
             "account_num": data.base_account,
             "line_label": data.description,
             "debit": 0.0,
-            "credit": data.amount_ht,
+            "credit": amount_ht,
             "tva_rate": data.tva_rate,
         })
         if tva_amount > 0:
@@ -698,7 +819,12 @@ def compute_trial_balance(db: Session, company_id: int, fiscal_year_id: int) -> 
 
 
 def compute_auxiliary_and_aged_balance(db: Session, company_id: int, fiscal_year_id: int) -> dict:
-    """Balance auxiliaire 411/401 + Balance Âgée (Non échu, 0-30j, 31-60j, 61-90j, >90j)."""
+    """
+    Balance auxiliaire 411/401 + Balance Âgée (Non échu, 0-30j, 31-60j, 61-90j, >90j), en jours de retard sur l'échéance.
+
+    Échéance d'une facture : celle de la facture liée, sinon la date de pièce plus le délai du tiers (30 jours par défaut,
+    art. L441-10 du Code de commerce). Un règlement, un avoir ou un à-nouveau non lettré garde sa propre date.
+    """
     fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
     ref_date = min(date.today(), fy.end_date) if fy else date.today()
 
@@ -713,6 +839,15 @@ def compute_auxiliary_and_aged_balance(db: Session, company_id: int, fiscal_year
         )
         .all()
     )
+
+    due_dates: Dict[int, date] = {}
+    for model in (FacturXInvoice, CommercialDoc):
+        linked = db.query(model.linked_entry_id, model.due_date).filter(model.company_id == company_id, model.linked_entry_id.is_not(None))
+        due_dates.update(linked.all())
+    terms = {
+        (kind, (code or "").strip().upper()): 30 if days is None else days
+        for kind, code, days in db.query(ThirdParty.party_type, ThirdParty.code_aux, ThirdParty.payment_terms_days).filter(ThirdParty.company_id == company_id)
+    }
 
     clients_map: Dict[str, dict] = {}
     suppliers_map: Dict[str, dict] = {}
@@ -750,7 +885,11 @@ def compute_auxiliary_and_aged_balance(db: Session, company_id: int, fiscal_year
         if not line.ecriture_let:
             rec["unmatched_count"] += 1
             open_amt = round(line.debit - line.credit, 2) if is_client else round(line.credit - line.debit, 2)
-            age = (ref_date - entry.ecriture_date).days
+            due = entry.piece_date or entry.ecriture_date
+            if open_amt > 0 and (entry.journal_code or "").upper() not in ("AN", "RAN"):
+                delay = terms.get(("CLIENT" if is_client else "FOURNISSEUR", (line.comp_aux_num or "").strip().upper()), 30)
+                due = due_dates.get(entry.id) or due + timedelta(days=delay)
+            age = (ref_date - due).days
             if age <= 0:
                 rec["non_echu"] = round(rec["non_echu"] + open_amt, 2)
             elif age <= 30:
@@ -785,20 +924,89 @@ def compute_auxiliary_and_aged_balance(db: Session, company_id: int, fiscal_year
     }
 
 
-def list_entries_data(db: Session, company_id: int, fiscal_year_id: int, journal_code: Optional[str] = None) -> List[dict]:
-    """Écritures et lignes d'un exercice, lues par colonnes : bien plus rapide que des objets pour un gros dossier."""
-    entry_cols = [c for c in JournalEntry.__table__.columns if c.name != "created_at"]
-    line_cols = [c for c in EntryLine.__table__.columns if c.name != "is_pointed"]
+def _like(text_value: str) -> str:
+    escaped = re.sub(r"([\\%_])", r"\\\1", fold_text(text_value).strip())
+    return f"%{escaped}%"
+
+
+def _entry_filters(company_id: int, fiscal_year_id: int, journal_code: str = "", month: str = "", status: str = "", search: str = "") -> list:
     where = [JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id]
     if journal_code:
         where.append(JournalEntry.journal_code == journal_code)
+    if month:
+        where.append(func.strftime("%Y-%m", JournalEntry.ecriture_date) == month)
+    if status:
+        where.append(JournalEntry.status == "VALIDE" if status == "VALIDE" else JournalEntry.status != "VALIDE")
+    if search.strip():
+        head = JournalEntry.ecriture_num + " " + func.coalesce(JournalEntry.piece_ref, "") + " " + func.coalesce(JournalEntry.label, "")
+        line = EntryLine.account_num + " " + func.coalesce(EntryLine.comp_aux_num, "") + " " + func.coalesce(EntryLine.line_label, "")
+        found = [func.fold_text(head).like(_like(search), escape="\\"), func.fold_text(line).like(_like(search), escape="\\")]
+        amount = re.sub(r"[\s\u202f€]", "", search).replace(",", ".")
+        if re.fullmatch(r"\d+(\.\d*)?", amount):  # « 1 200,50 » comme il est affiché
+            found.append(func.printf("%.2f", EntryLine.debit + EntryLine.credit).like(f"%{amount}%"))
+        lines = select(EntryLine.entry_id).join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        lines = lines.where(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id, or_(*found[1:]))
+        where.append(or_(found[0], JournalEntry.id.in_(lines)))
+    return where
+
+
+def entries_page(db: Session, company_id: int, fiscal_year_id: int, *, limit: int, **filters) -> dict:
+    """Les premières écritures d'une recherche, et de quoi afficher les totaux sans lire le reste."""
+    where = _entry_filters(company_id, fiscal_year_id, **filters)
+    year = _entry_filters(company_id, fiscal_year_id)
+    month = func.strftime("%Y-%m", JournalEntry.ecriture_date)
+    by_journal = dict(db.query(JournalEntry.journal_code, func.count()).filter(*year).group_by(JournalEntry.journal_code).all())
+    return {
+        "entries": list_entries_data(db, company_id, fiscal_year_id, limit=limit, where=where),
+        "total": db.query(func.count(JournalEntry.id)).filter(*where).scalar(),
+        "open_ids": [i for (i,) in db.query(JournalEntry.id).filter(*where, JournalEntry.status != "VALIDE")],
+        "months": [m for (m,) in db.query(month).filter(*year).distinct().order_by(month.desc())],
+        "by_journal": by_journal,
+        "year_total": sum(by_journal.values()),
+        "year_open": db.query(func.count(JournalEntry.id)).filter(*year, JournalEntry.status != "VALIDE").scalar(),
+    }
+
+
+def usual_accounts(db: Session, company_id: int, fiscal_year_id: int) -> Dict[str, List[dict]]:
+    """Par tiers, les derniers comptes de charge, de produit et d'immobilisation utilisés, du plus récent au plus ancien."""
+    where = _entry_filters(company_id, fiscal_year_id)
+    parties = defaultdict(list)
+    named = db.query(EntryLine.entry_id, EntryLine.comp_aux_num).join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+    for entry_id, code in named.filter(*where, EntryLine.comp_aux_num != "").distinct():
+        parties[entry_id].append(code.strip().upper())
+    rows = (
+        db.query(EntryLine.entry_id, EntryLine.account_num, EntryLine.tva_rate, JournalEntry.piece_ref)
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .filter(*where, func.substr(EntryLine.account_num, 1, 1).in_(("2", "6", "7")))
+        .order_by(JournalEntry.ecriture_date.desc(), JournalEntry.id.desc(), EntryLine.id.asc())
+    )
+    usual: Dict[str, List[dict]] = defaultdict(list)
+    for entry_id, account, rate, piece in rows:
+        for code in parties.get(entry_id, ()):
+            if all(known["account_num"][0] != account[0] for known in usual[code]):
+                usual[code].append({"account_num": account, "tva_rate": rate, "piece_ref": piece})
+    return usual
+
+
+def list_entries_data(
+    db: Session, company_id: int, fiscal_year_id: int, journal_code: Optional[str] = None, *, limit: Optional[int] = None, where: Optional[list] = None
+) -> List[dict]:
+    """Écritures et lignes d'un exercice, lues par colonnes : bien plus rapide que des objets pour un gros dossier."""
+    entry_cols = [c for c in JournalEntry.__table__.columns if c.name != "created_at"]
+    line_cols = [c for c in EntryLine.__table__.columns if c.name != "is_pointed"]
+    if where is None:
+        where = _entry_filters(company_id, fiscal_year_id, journal_code or "")
     entries = [
         {**row._mapping, "lines": []}
         for row in db.query(*[getattr(JournalEntry, c.name) for c in entry_cols])
         .filter(*where)
         .order_by(JournalEntry.ecriture_date.desc(), JournalEntry.id.desc())
+        .limit(limit)
     ]
     by_id = {e["id"]: e for e in entries}
+    if limit is not None:
+        page = db.query(JournalEntry.id).filter(*where).order_by(JournalEntry.ecriture_date.desc(), JournalEntry.id.desc()).limit(limit)
+        where = [JournalEntry.id.in_(page.scalar_subquery())]
     lines = (
         db.query(*[getattr(EntryLine, c.name) for c in line_cols])
         .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
@@ -813,6 +1021,22 @@ def list_entries_data(db: Session, company_id: int, fiscal_year_id: int, journal
         if entry is not None:  # écriture ajoutée par un collègue entre les deux lectures
             entry["lines"].append(line)
     return entries
+
+
+def shorten_ledger(accounts: List[dict], *, search: str = "", unmatched_only: bool = False, rows_per_account: Optional[int] = None) -> List[dict]:
+    """Grand livre réduit à ce que l'écran affiche. Totaux, soldes et cumuls restent ceux du compte entier."""
+    wanted = fold_text(search).strip()
+    kept = []
+    for acc in accounts:
+        whole = wanted in fold_text(f"{acc['account_num']} {acc['account_label']}")
+        moves = [
+            m
+            for m in acc["movements"]
+            if not (unmatched_only and m["ecriture_let"]) and (whole or wanted in fold_text(f"{m['piece_ref']} {m['line_label']}"))
+        ]
+        if moves:
+            kept.append({**acc, "movement_count": len(moves), "movements": moves[:rows_per_account]})
+    return kept
 
 
 def compute_general_ledger(db: Session, company_id: int, fiscal_year_id: int, account_prefix: Optional[str] = None) -> List[dict]:
@@ -1183,32 +1407,10 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
         raise HTTPException(status_code=400, detail="Exercice clôturé : modification interdite.")
     if fy:
         _check_entry_date(fy, data.ecriture_date)
-    if len(data.lines) < 2:
-        raise HTTPException(status_code=400, detail="Une écriture doit contenir au moins 2 lignes.")
-    for line in data.lines:
-        if (line.debit or 0.0) < 0 or (line.credit or 0.0) < 0:
-            raise HTTPException(status_code=400, detail="Les montants débit/crédit ne peuvent pas être négatifs.")
-    for check_dt in {entry.ecriture_date, data.ecriture_date}:
-        locked = (
-            db.query(TvaPeriodLock)
-            .filter(
-                TvaPeriodLock.company_id == company_id,
-                TvaPeriodLock.fiscal_year_id == entry.fiscal_year_id,
-                TvaPeriodLock.start_date <= check_dt,
-                TvaPeriodLock.end_date >= check_dt,
-            )
-            .first()
-        )
-        if locked:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Période de TVA {locked.period_code} verrouillée : modification interdite.",
-            )
-
-    total_debit = round(sum(line.debit for line in data.lines), 2)
-    total_credit = round(sum(line.credit for line in data.lines), 2)
-    if abs(total_debit - total_credit) > 0.009 or total_debit <= 0:
-        raise HTTPException(status_code=400, detail="Écriture déséquilibrée ou montant nul.")
+    _check_balanced(data.lines)
+    if fy:
+        _refuse_locked_vat_period(db, fy, entry.ecriture_date, entry.lines, "modification interdite")
+        _refuse_locked_vat_period(db, fy, data.ecriture_date, data.lines, "modification interdite")
 
     if fy and fy.start_date >= PCG_2025_START:
         for l in data.lines:
@@ -1218,13 +1420,12 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
                     detail="Conformité PCG 2025 (ANC 2022-06) : les comptes 79x sont supprimés dès 2025.",
                 )
 
-    accounts_map = {a.number: a for a in db.query(Account).filter(Account.company_id == company_id).all()}
-    new_jcode = (data.journal_code or entry.journal_code).strip().upper()
-    if new_jcode and new_jcode != entry.journal_code:
-        j_obj = db.query(Journal).filter(Journal.company_id == company_id, Journal.code == new_jcode).first()
-        entry.journal_code = new_jcode
-        entry.journal_label = j_obj.label if j_obj else f"Journal {new_jcode}"
-        entry.ecriture_num = _next_ecriture_num(db, company_id, entry.fiscal_year_id, new_jcode, data.ecriture_date.year)
+    accounts_map = _book_accounts(db, company_id, data.lines, False)
+    journal = _book_journal(db, company_id, data.journal_code or entry.journal_code)
+    if journal.code != entry.journal_code:
+        entry.journal_code = journal.code
+        entry.journal_label = journal.label
+        entry.ecriture_num = _draft_num(entry)
     entry.ecriture_date = data.ecriture_date
     entry.piece_ref = data.piece_ref
     entry.piece_date = data.piece_date or data.ecriture_date
@@ -1279,21 +1480,8 @@ def delete_open_entry(db: Session, company_id: int, entry_id: int) -> dict:
     fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
     if fy and fy.is_closed:
         raise HTTPException(status_code=400, detail="Exercice clôturé : suppression interdite.")
-    locked = (
-        db.query(TvaPeriodLock)
-        .filter(
-            TvaPeriodLock.company_id == company_id,
-            TvaPeriodLock.fiscal_year_id == entry.fiscal_year_id,
-            TvaPeriodLock.start_date <= entry.ecriture_date,
-            TvaPeriodLock.end_date >= entry.ecriture_date,
-        )
-        .first()
-    )
-    if locked:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Période de TVA {locked.period_code} verrouillée : suppression interdite.",
-        )
+    if fy:
+        _refuse_locked_vat_period(db, fy, entry.ecriture_date, entry.lines, "suppression interdite")
     num = entry.ecriture_num
     # Détacher proprement toute pièce GED liée pour éviter les références orphelines
     linked_docs = db.query(GedDocument).filter(GedDocument.company_id == company_id, GedDocument.linked_entry_id == entry.id).all()

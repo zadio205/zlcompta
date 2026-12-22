@@ -1120,7 +1120,7 @@ def import_millesime_json(raw_bytes: bytes) -> dict:
     return save_millesime_pack(parsed)
 
 
-def compute_is_french(resultat_fiscal: float, millesime: int, pme_eligible: bool = True) -> dict:
+def compute_corporate_tax_is(resultat_fiscal: float, millesime: int, pme_eligible: bool = True, year_share: float = 1.0) -> dict:
     cfg = get_millesime(millesime)
     if resultat_fiscal <= 0:
         return {
@@ -1136,7 +1136,7 @@ def compute_is_french(resultat_fiscal: float, millesime: int, pme_eligible: bool
             "is_total": 0.0,
             "total_is": 0.0,
         }
-    seuil = cfg["is_reduced_threshold"] if pme_eligible else 0.0
+    seuil = round(cfg["is_reduced_threshold"] * year_share, 2) if pme_eligible else 0.0
     t15 = min(resultat_fiscal, seuil)
     t25 = max(0.0, resultat_fiscal - seuil)
     is15 = round(t15 * cfg["is_reduced_rate"], 2)
@@ -1155,8 +1155,4 @@ def compute_is_french(resultat_fiscal: float, millesime: int, pme_eligible: bool
         "is_total": tot,
         "total_is": tot,
     }
-
-
-def compute_corporate_tax_is(resultat_fiscal: float, millesime: int, pme_eligible: bool = True) -> dict:
-    return compute_is_french(resultat_fiscal, millesime, pme_eligible)
 

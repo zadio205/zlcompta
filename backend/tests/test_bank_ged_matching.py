@@ -7,6 +7,8 @@ from app.database import Base, SessionLocal, engine
 from app.models import BankTransaction, Company, FiscalYear, GedDocument
 from app.services.banking import get_bank_reconciliation_state
 
+from helpers import add_accounts
+
 
 def test_bank_debit_matches_supplier_invoice_from_ged_ocr():
     """Une sortie bancaire doit être rapprochée de la facture fournisseur GED de même montant TTC."""
@@ -65,6 +67,7 @@ def test_entries_list_and_unletter_handle_null_ecriture_let():
             companies[0]["fiscal_years"][0]["id"],
         )
 
+        add_accounts(client, cid, "411000", "706000")
         created = client.post(
             f"/api/companies/{cid}/entries",
             json={
@@ -79,7 +82,7 @@ def test_entries_list_and_unletter_handle_null_ecriture_let():
                 ],
             },
         )
-        assert created.status_code in (200, 201)
+        assert created.status_code in (200, 201), created.text
         entry_id = created.json()["id"]
         line_ids = [ln["id"] for ln in created.json()["lines"]]
 
@@ -462,6 +465,7 @@ def test_ged_auto_detect_sales_vs_purchase_and_fix_misclassified():
         db = SessionLocal()
         try:
             fy_obj = db.query(FiscalYear).filter(FiscalYear.id == fy_id).first()
+            add_accounts(client, cid, "607000", "445660", "401000")
             wrong_entry_res = client.post(
                 f"/api/companies/{cid}/entries",
                 json={

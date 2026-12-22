@@ -364,6 +364,7 @@ export const AiAgentDrawer: React.FC<Props> = ({
   const [modelName, setModelName] = useState<string>('llama3.2')
   const [temperature, setTemperature] = useState<number>(0.2)
   const [useAiForOcr, setUseAiForOcr] = useState<boolean>(false)
+  const [acceptedHost, setAcceptedHost] = useState('') // l'accord vaut pour ce service, pas pour un autre
 
   // Live discovered models for dropdown
   const [models, setModels] = useState<{ id: string; label: string }[]>([])
@@ -440,6 +441,25 @@ export const AiAgentDrawer: React.FC<Props> = ({
       // ignore clipboard errors on restricted contexts
     }
   }
+
+  // Même règle que le serveur : une adresse qui n'est pas ce poste reçoit les données du dossier
+  const externalHost = useMemo(() => {
+    let host = ''
+    try {
+      host = new URL(baseUrl).hostname.toLowerCase()
+    } catch {
+      return ''
+    }
+    const local = ['127.0.0.1', 'localhost', '[::1]', '0.0.0.0'].includes(host) || host.endsWith('.local')
+    if (!local) return host
+    return /[-:]cloud$/i.test(modelName) ? 'ollama.com' : ''
+  }, [baseUrl, modelName])
+
+  const acceptExternal = externalHost !== '' && acceptedHost === externalHost
+
+  useEffect(() => {
+    setAcceptedHost(config && !config.consent_missing ? config.external_host : '')
+  }, [config])
 
   const selectedProviderMeta = useMemo(
     () => providers.find((p) => p.id === providerType) || null,
@@ -544,6 +564,7 @@ export const AiAgentDrawer: React.FC<Props> = ({
         model_name: modelName,
         temperature,
         use_ai_for_ocr: useAiForOcr,
+        accept_external: acceptExternal,
       })
       setConfig(saved)
       setApiKeyInput('')
@@ -1223,6 +1244,23 @@ export const AiAgentDrawer: React.FC<Props> = ({
                 </label>
               </div>
             </div>
+
+            {externalHost && (
+              <label className="flex items-start gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={acceptExternal}
+                  onChange={(e) => setAcceptedHost(e.target.checked ? externalHost : '')}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong>J’accepte d’envoyer des données à {externalHost}.</strong> Vos questions, les chiffres et noms de tiers
+                  que l’assistant consulte et, si l’option est cochée, le texte des factures quittent ce poste. Vérifiez que
+                  votre lettre de mission et votre contrat avec ce fournisseur le permettent. Sans cet accord, l’assistant
+                  répond avec le moteur local.
+                </span>
+              </label>
+            )}
 
             {cfgMsg && (
               <div className="p-2.5 rounded-xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-300 text-pistache-900 dark:text-pistache-200 font-semibold flex items-center gap-1.5">

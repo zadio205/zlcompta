@@ -7,6 +7,7 @@ Package EDI ZLCompta :
 from .adapters import (
     EdiAckRecord,
     EdiAdapterTransportError,
+    EdiDepositUnconfirmed,
     EdiProviderAdapter,
     EdiSendResponse,
     JeDeclareAdapter,

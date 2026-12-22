@@ -14,7 +14,8 @@ from app.services.assets import _parse_asset_float
 from app.services.imports_mass import _parse_fec_amount
 from app.services.ocr_engine import _parse_amount_fr
 
-from helpers import entry_payload, new_company, post_entry
+from helpers import mark_as_older_version
+from helpers import entry_payload, lift_database_guards, new_company, post_entry
 
 
 @pytest.fixture
@@ -96,6 +97,7 @@ def test_a_dossier_already_damaged_opens_again(client, dossier):
         db.execute(text("UPDATE entry_lines SET debit = NULL WHERE entry_id = :id AND debit > 0"), {"id": entry})
         db.execute(text("UPDATE entry_lines SET credit = 9e999 WHERE entry_id = :id AND credit > 0"), {"id": entry})
         db.commit()
+    mark_as_older_version()
     with TestClient(app, raise_server_exceptions=False) as restarted:
         assert set(screens(restarted, cid, fy).values()) == {200}, screens(restarted, cid, fy)
         assert restarted.put(f"{url}/{entry}", json=entry_payload(fy)).status_code == 200
@@ -109,7 +111,11 @@ def test_an_unreadable_entry_validated_by_an_older_version_does_not_block_the_sc
     with SessionLocal() as db:
         db.execute(text("UPDATE entry_lines SET debit = NULL, credit = NULL WHERE entry_id = :id"), {"id": entry})
         db.commit()
-    assert client.post(f"{url}/{entry}/validate").status_code == 200
+    assert client.post(f"{url}/{entry}/validate").status_code == 400  # refusé aujourd'hui : on force l'ancien état
+    with SessionLocal() as db:
+        lift_database_guards(db)
+        db.execute(text("UPDATE journal_entries SET status = 'VALIDE' WHERE id = :id"), {"id": entry})
+        db.commit()
     with TestClient(app, raise_server_exceptions=False) as restarted:
         assert set(screens(restarted, cid, fy).values()) == {200}, screens(restarted, cid, fy)
         assert restarted.get(f"/api/companies/{cid}/fec/validate?fiscal_year_id={fy}").status_code == 200

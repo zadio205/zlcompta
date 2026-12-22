@@ -1,5 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
+import secrets
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
@@ -42,7 +43,7 @@ class ConnectionCreate(ApiModel):
     access_token: str = ""
     powens_account_id: str = ""
     redirect_uri: str = ""
-    webhook_secret: str = "zlcompta-local-hmac-secret"
+    webhook_secret: str = ""  # vide : un secret propre à la connexion est tiré au sort
 
 
 class ConnectionUpdate(ApiModel):
@@ -82,6 +83,30 @@ class BatchBookItem(ApiModel):
 class BatchBookRequest(ApiModel):
     fiscal_year_id: int
     items: List[BatchBookItem]
+
+
+# Ancien secret par défaut, publié avec le code : il ne prouve rien
+_PUBLIC_WEBHOOK_SECRET = "zlcompta-local-hmac-secret"
+_WEBHOOK_MAX_AGE = timedelta(hours=24)
+
+
+def _private_webhook_secret(raw: str) -> str:
+    secret = (raw or "").strip()
+    if not secret or secret == _PUBLIC_WEBHOOK_SECRET:
+        return secrets.token_urlsafe(32)
+    if len(secret) < 16:
+        raise HTTPException(status_code=400, detail="Secret du webhook trop court : 16 caractères au moins, ou laissez vide pour en créer un.")
+    return secret
+
+
+def _is_stale(sig_date: str) -> bool:
+    """Notification rejouée longtemps après son envoi : elle ramènerait un ancien solde."""
+    try:
+        sent = datetime.fromisoformat(sig_date.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False  # format inconnu : la signature, elle, a été vérifiée
+    now = datetime.now(sent.tzinfo) if sent.tzinfo else datetime.utcnow()
+    return abs(now - sent) > _WEBHOOK_MAX_AGE
 
 
 def _serialize_conn(c: BankConnection) -> dict:
@@ -125,6 +150,7 @@ def create_connection(company_id: int, payload: ConnectionCreate, db: Session = 
         raise HTTPException(status_code=400, detail="Fournisseur bancaire invalide (POWENS ou EBICS_JEDECLARE).")
     data["mode"] = data["mode"].strip().upper() if data["mode"] else "SIMULATOR"
     data["account_num"] = (data["account_num"] or "512000").strip()
+    data["webhook_secret"] = _private_webhook_secret(data["webhook_secret"])
     conn = BankConnection(company_id=company_id, **data)
     db.add(conn)
     db.commit()
@@ -144,6 +170,9 @@ def update_connection(company_id: int, connection_id: int, payload: ConnectionUp
             conn.iban = normalize_iban(v)
         elif k == "mode":
             conn.mode = v.strip().upper()
+        elif k == "webhook_secret":
+            if v.strip() != conn.webhook_secret:
+                conn.webhook_secret = _private_webhook_secret(v)
         elif k in ("config_client_secret", "access_token"):
             # Do not overwrite stored secret/token with empty string unless explicit
             if v.strip():
@@ -343,13 +372,16 @@ async def powens_webhook(
     db: Session = Depends(get_db),
 ):
     raw_body = await request.body()
-    conn = (
-        db.query(BankConnection)
-        .filter(BankConnection.company_id == company_id, BankConnection.provider == "POWENS")
-        .first()
+    # Un dossier peut avoir plusieurs banques : la signature dit laquelle écrit
+    conn = next(
+        (
+            c
+            for c in db.query(BankConnection).filter(BankConnection.company_id == company_id, BankConnection.provider == "POWENS")
+            if c.webhook_secret and verify_powens_hmac("POST", request.url.path, bi_signature_date, raw_body, c.webhook_secret, bi_signature)
+        ),
+        None,
     )
-    ok = bool(conn and conn.webhook_secret) and verify_powens_hmac("POST", request.url.path, bi_signature_date, raw_body, conn.webhook_secret, bi_signature)
-    if not ok:
+    if conn is None or _is_stale(bi_signature_date):
         raise HTTPException(status_code=401, detail="Signature HMAC-SHA256 Powens (BI-Signature) invalide.")
     try:
         payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}

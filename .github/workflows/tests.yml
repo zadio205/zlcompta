@@ -6,6 +6,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Une faille publiée après coup dans une dépendance se voit sans attendre la prochaine modification
+  schedule:
+    - cron: '0 6 * * 1'
 
 permissions:
   contents: read
@@ -46,4 +49,34 @@ jobs:
       - run: npm ci
         working-directory: frontend
       - run: npm run build
+        working-directory: frontend
+      # L'application construite, servie par son vrai serveur, ouverte dans un vrai navigateur
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/constraints.txt
+      - run: pip install -r backend/requirements.txt
+      - run: npm install --no-save playwright@1.66.0 && npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: npm run test:interface
+        working-directory: frontend
+
+  dependances:
+    name: Failles connues des dépendances
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: pip install pip-audit
+      # GHSA-rr9w-vmjp-9cg9 (Pillow) : aucun correctif publié, et la partie touchée (ImageMath) n'est pas utilisée.
+      # À retirer dès qu'une version corrigée paraît.
+      - run: pip-audit -r backend/requirements.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9
+      - run: npm audit --omit=dev --audit-level=high
         working-directory: frontend

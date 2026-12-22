@@ -18,6 +18,7 @@ from typing import Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from ..auth.context import require_validation_right
 from ..database import get_or_create, take_write_lock
 from ..millesimes import get_millesime
 from ..models import (
@@ -209,6 +210,7 @@ def lock_tva_period(
     exigibilite: str = "DEBITS",
     actor: str = "Cabinet",
 ) -> dict:
+    require_validation_right("Verrouillage de la TVA")
     take_write_lock(db, company_id)
     existing = (
         db.query(TvaPeriodLock)

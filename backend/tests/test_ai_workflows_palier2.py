@@ -127,7 +127,7 @@ def test_ged_batch_simulation_apply_and_reject():
             status="A_TRAITER",
             ocr_summary=json.dumps({
                 "supplier_name": "Fournisseur Alpha",
-                "siren": "123456789",
+                "siren": "123456782",
                 "invoice_number": "FA-001",
                 "issue_date": "2025-05-10",
                 "amount_ht": 100.0,
@@ -148,7 +148,7 @@ def test_ged_batch_simulation_apply_and_reject():
             status="A_TRAITER",
             ocr_summary=json.dumps({
                 "supplier_name": "Fournisseur Alpha",
-                "siren": "123456789",
+                "siren": "123456782",
                 "invoice_number": "FA-001",
                 "issue_date": "2025-05-10",
                 "amount_ht": 100.0,
@@ -169,7 +169,7 @@ def test_ged_batch_simulation_apply_and_reject():
             status="A_TRAITER",
             ocr_summary=json.dumps({
                 "supplier_name": "Client Beta",
-                "siren": "987654321",
+                "siren": "987654324",
                 "invoice_number": "FV-100",
                 "issue_date": "2025-06-15",
                 "amount_ht": 500.0,

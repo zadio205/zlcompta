@@ -110,10 +110,11 @@ def _default_paths() -> None:
 def _reset_password(username: str) -> int:
     from .auth.context import ROLE_EC
     from .auth.service import WEB_ROLES, close_sessions, generate_temporary_password, set_password
-    from .database import Base, SessionLocal, engine
+    from .database import SessionLocal
+    from .migrations import open_database
     from .models import LocalUser
 
-    Base.metadata.create_all(bind=engine)
+    open_database()
     with SessionLocal() as db:
         user = db.query(LocalUser).filter(LocalUser.username == username.strip().lower()).first()
         if not user or user.role not in WEB_ROLES:
@@ -163,12 +164,13 @@ def main(argv: list[str]) -> int:
     if args.command == "reset-password":
         return _reset_password(args.username)
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-
     import uvicorn
 
     from .database import DATA_DIR
+    from .log_files import configure_logging
     from .main import app, _STATIC_DIR
+
+    configure_logging(DATA_DIR / "logs", "zlcompta-serveur.log")
 
     if _STATIC_DIR is None:
         print("Interface web introuvable : lancez « npm run build » dans frontend/.", file=sys.stderr)

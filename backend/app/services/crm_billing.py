@@ -3,6 +3,7 @@ CRM Tiers enrichi (Annuaire Entreprises INSEE), Cycle Devis -> Facture Factur-X 
 Balance Âgée Clients/Fournisseurs & Relances Impayés.
 """
 from datetime import date, timedelta
+from typing import Optional
 import httpx
 from fastapi import HTTPException
 from sqlalchemy import func
@@ -11,6 +12,7 @@ from ..database import take_write_lock
 from ..models import CommercialDoc, EntryLine, FacturXInvoice, FiscalYear, JournalEntry, ThirdParty
 from ..schemas import FacturXCreateRequest, JournalEntryCreate
 from .accounting import apply_lettrage, create_journal_entry
+from .cii import InvalidInvoice
 from .facturx import create_facturx_invoice
 
 
@@ -306,7 +308,16 @@ def _issue_slot(db: Session, company_id: int, doc_type: str, origin: CommercialD
     return min(max(origin.issue_date, last or origin.issue_date, fy.start_date), fy.end_date), fy
 
 
-def convert_quote_to_invoice(db: Session, company_id: int, doc_id: int) -> dict:
+def _country_code(country: Optional[str]) -> str:
+    name = (country or "France").strip().upper()
+    if name == "FRANCE":
+        return "FR"
+    if len(name) == 2 and name.isascii() and name.isalpha():
+        return name
+    raise HTTPException(status_code=400, detail=f"Client à l'étranger : indiquez son pays sur deux lettres dans sa fiche (BE, DE, ES…), au lieu de « {country} ».")
+
+
+def convert_quote_to_invoice(db: Session, company_id: int, doc_id: int, tva_exemption_reason: str = "") -> dict:
     quote = db.query(CommercialDoc).filter(CommercialDoc.id == doc_id, CommercialDoc.company_id == company_id).first()
     if not quote or quote.doc_type != "DEVIS":
         raise HTTPException(status_code=404, detail="Devis introuvable.")
@@ -319,24 +330,30 @@ def convert_quote_to_invoice(db: Session, company_id: int, doc_id: int) -> dict:
     due = issue_date + timedelta(days=party.payment_terms_days if party else 30)
 
     # Crée automatiquement la Factur-X EN 16931 + écriture comptable VE
-    fx = create_facturx_invoice(
-        db,
-        company_id,
-        FacturXCreateRequest(
-            fiscal_year_id=fy.id,
-            direction="SORTANTE",
-            invoice_number=inv_num,
-            issue_date=issue_date,
-            due_date=due,
-            counterparty_name=party.name if party else "Client",
-            counterparty_siren=(party.siren or "") if party else "",
-            operation_category="SERVICES",
-            amount_ht=quote.amount_ht,
-            tva_rate=quote.tva_rate,
-            profile="EN16931",
-            auto_book=True,
-        ),
+    request = FacturXCreateRequest(
+        fiscal_year_id=fy.id,
+        direction="SORTANTE",
+        invoice_number=inv_num,
+        issue_date=issue_date,
+        due_date=due,
+        counterparty_name=party.name if party else "Client",
+        counterparty_siren=(party.siren or "") if party else "",
+        counterparty_address=(party.address or "") if party else "",
+        counterparty_postal_code=(party.postal_code or "") if party else "",
+        counterparty_city=(party.city or "") if party else "",
+        counterparty_country=_country_code(party.country if party else ""),
+        description=quote.description or "",
+        operation_category="SERVICES",
+        amount_ht=quote.amount_ht,
+        tva_rate=quote.tva_rate,
+        tva_exemption_reason=tva_exemption_reason,
+        profile="EN16931",
+        auto_book=True,
     )
+    try:
+        fx = create_facturx_invoice(db, company_id, request)
+    except InvalidInvoice as exc:
+        raise HTTPException(status_code=400, detail=f"Facture non créée : {exc}")
 
     inv_doc = CommercialDoc(
         company_id=company_id,

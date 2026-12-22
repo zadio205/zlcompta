@@ -15,7 +15,8 @@ from ..services.continuous import (
     get_continuous_close_dashboard,
     run_auto_depreciation,
 )
-from ..services.facturx import create_facturx_invoice, import_facturx_xml
+from ..services.cii import InvalidInvoice, parse_cii
+from ..services.facturx import create_facturx_invoice, import_facturx_xml, import_warnings
 from ..services.forensic import run_forensic_audit
 from ..services.paf import verify_audit_chain
 
@@ -154,7 +155,10 @@ def list_facturx(company_id: int, db: Session = Depends(get_db)):
 
 @router.post("/facturx")
 def post_facturx(company_id: int, payload: FacturXCreateRequest, db: Session = Depends(get_db)):
-    inv = create_facturx_invoice(db, company_id, payload)
+    try:
+        inv = create_facturx_invoice(db, company_id, payload)
+    except InvalidInvoice as exc:
+        raise HTTPException(status_code=400, detail=f"Facture non créée : {exc}")
     return {"id": inv.id, "invoice_number": inv.invoice_number, "xml_payload": inv.xml_payload}
 
 
@@ -162,9 +166,18 @@ def post_facturx(company_id: int, payload: FacturXCreateRequest, db: Session = D
 def post_facturx_import(company_id: int, payload: FacturXImportXMLRequest, db: Session = Depends(get_db)):
     try:
         inv = import_facturx_xml(db, company_id, payload)
-        return {"id": inv.id, "invoice_number": inv.invoice_number, "amount_ttc": inv.amount_ttc}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"XML Factur-X invalide : {exc}")
+    except InvalidInvoice as exc:
+        raise HTTPException(status_code=400, detail=f"Factur-X refusée : {exc}")
+    return {
+        "id": inv.id,
+        "invoice_number": inv.invoice_number,
+        "amount_ttc": inv.amount_ttc,
+        "linked_entry_id": inv.linked_entry_id,
+        "warnings": import_warnings(parse_cii(inv.xml_payload)),
+    }
+
+
+FACTURX_STATUSES = {"EMISE", "DEPOSEE", "RECUE", "APPROUVEE", "ENCAISSEE", "REJETEE"}
 
 
 @router.patch("/facturx/{invoice_id}/status")
@@ -176,6 +189,8 @@ def update_facturx_status(company_id: int, invoice_id: int, status: str = Query(
     )
     if not inv:
         raise HTTPException(status_code=404, detail="Facture Factur-X introuvable.")
+    if status not in FACTURX_STATUSES:
+        raise HTTPException(status_code=400, detail="Statut de facture inconnu.")
     inv.lifecycle_status = status
     db.commit()
     return {"id": inv.id, "lifecycle_status": inv.lifecycle_status}

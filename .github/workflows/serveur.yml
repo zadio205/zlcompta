@@ -39,7 +39,21 @@ jobs:
       COMPOSE_FILE: deploy/serveur/compose.yml
     steps:
       - uses: actions/checkout@v7
+      - name: Déposer de fausses données de cabinet, comme sur un poste de travail
+        run: |
+          set -euo pipefail
+          cd backend/data
+          for f in dossiers/1/ged/facture.pdf documents_ia/note.pdf ged/a.pdf backups/s.zip logs/a.log tls/serveur.key \
+                   zlcompta.db zlcompta.db-wal .edi_master.key millesimes/fuite.key edi/client.edi nouveau_dossier/client.txt; do
+            mkdir -p "$(dirname "$f")"; echo DONNEE-CLIENT > "$f"
+          done
       - run: docker compose up -d --build
+      - name: Aucune donnée du poste dans l'image
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint sh zlcompta-serveur -c 'find /app/backend/data -type f' | sort | tee contenu.txt
+          git ls-files backend/data | sed 's|^|/app/|' | sort | diff - contenu.txt
+          ! docker run --rm --entrypoint grep zlcompta-serveur -rl DONNEE-CLIENT /app
       - name: Premier démarrage, connexion, OCR et redémarrage
         run: |
           set -euo pipefail

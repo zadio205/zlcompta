@@ -427,7 +427,7 @@ def seed_demo_companies(db: Session) -> list[dict]:
         BudgetLine(company_id=c1.id, fiscal_year_id=fy2025.id, account_num="641000", label="Budget Masse Salariale Brute", analytic_tag="GLOBAL", annual_budget=95000.0),
     ])
     tp1 = ThirdParty(company_id=c1.id, party_type="CLIENT", code_aux="C-LUMIERE", name="Groupe Lumière SA", siren="552100554", siret="55210055400018", tva_intracom="FR61552100554", address="12 Place Bellecour, 69002 Lyon", email="compta@groupe-lumiere.fr", payment_terms_days=30, kyc_risk_level="FAIBLE")
-    tp2 = ThirdParty(company_id=c1.id, party_type="CLIENT", code_aux="C-BOTAN", name="Maison Botanique SAS", siren="812345678", siret="81234567800012", tva_intracom="FR24812345678", address="8 Rue Mercière, 69002 Lyon", email="finance@maison-botanique.fr", payment_terms_days=45, kyc_risk_level="FAIBLE")
+    tp2 = ThirdParty(company_id=c1.id, party_type="CLIENT", code_aux="C-BOTAN", name="Maison Botanique SAS", siren="812345676", siret="81234567600012", tva_intracom="FR19812345676", address="8 Rue Mercière, 69002 Lyon", email="finance@maison-botanique.fr", payment_terms_days=45, kyc_risk_level="FAIBLE")
     tp3 = ThirdParty(company_id=c1.id, party_type="FOURNISSEUR", code_aux="F-OVHCL", name="OVHcloud SAS", siren="424761419", siret="42476141900045", tva_intracom="FR22424761419", address="2 Rue Kellermann, 59100 Roubaix", email="billing@ovhcloud.com", payment_terms_days=30, kyc_risk_level="FAIBLE")
     db.add_all([tp1, tp2, tp3])
     db.flush()
@@ -481,7 +481,11 @@ def seed_demo_companies(db: Session) -> list[dict]:
             issue_date=date(2025, 11, 25),
             due_date=date(2025, 12, 25),
             counterparty_name="Maison Botanique SAS",
-            counterparty_siren="812345678",
+            counterparty_siren="812345676",
+            counterparty_address="8 allée des Tilleuls",
+            counterparty_postal_code="69006",
+            counterparty_city="Lyon",
+            description="Mission de conseil et d'accompagnement, novembre 2025",
             operation_category="SERVICES",
             tva_on_debits=False,
             amount_ht=9600.0,

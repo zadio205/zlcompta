@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Plus,
   Search,
@@ -19,18 +19,13 @@ import { api, fmtEur } from '../api/client'
 import { EcritureEditorModal } from '../components/saisie/EcritureEditorModal'
 import { SaisieGuideeModal } from '../components/saisie/SaisieGuideeModal'
 import { SaisiePieceModal } from '../components/saisie/SaisiePieceModal'
-import { Account, Company, FiscalYear, Journal, JournalEntry, SupplierOcrRule } from '../types'
+import { Account, Company, EntriesPage, FiscalYear, Journal, JournalEntry, SupplierOcrRule, UsualAccounts } from '../types'
+import { mayValidate } from '../utils/rights'
 
 interface Props {
   company: Company
   fy: FiscalYear
 }
-
-const norm = (s: string) =>
-  String(s || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
 
 const monthLabel = (ym: string) => {
   const [y, m] = ym.split('-')
@@ -43,11 +38,17 @@ const monthLabel = (ym: string) => {
 }
 
 const PAGE_ROWS = 100
+const EMPTY_PAGE: EntriesPage = { entries: [], total: 0, open_ids: [], months: [], by_journal: {}, year_total: 0, year_open: 0 }
 
 export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
   const [accounts, setAccounts] = useState<Account[]>([])
   const [journals, setJournals] = useState<Journal[]>([])
-  const [entries, setEntries] = useState<JournalEntry[]>([])
+  // Seules les écritures affichées sont lues ; la recherche et les totaux viennent du serveur
+  const [page, setPage] = useState<EntriesPage>(EMPTY_PAGE)
+  const [usual, setUsual] = useState<UsualAccounts>({})
+  const [visible, setVisible] = useState(PAGE_ROWS)
+  const [version, setVersion] = useState(0)
+  const shownFor = useRef('') // société, exercice et filtres des écritures affichées
   const [thirdParties, setThirdParties] = useState<any[]>([])
   const [gedDocs, setGedDocs] = useState<any[]>([])
   const [supplierRules, setSupplierRules] = useState<SupplierOcrRule[]>([])
@@ -80,21 +81,22 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
 
   const loadAll = async () => {
     try {
-      const [a, j, e, crm, ged, rules] = await Promise.all([
+      const [a, j, habits, crm, ged, rules] = await Promise.all([
         api.listAccounts(company.id),
         api.listJournals(company.id),
-        api.listEntries(company.id, fy.id),
+        api.getUsualAccounts(company.id, fy.id),
         api.getCrm(company.id, fy.id).catch(() => ({ third_parties: [] })),
         api.listGed(company.id).catch(() => []),
         api.listSupplierOcrRules(company.id).catch(() => []),
       ])
       setAccounts(a)
       setJournals(j)
-      setEntries(e)
+      setUsual(habits)
       setThirdParties(crm.third_parties || [])
       setGedDocs(ged)
       setSupplierRules(rules)
       setSelectedIds([])
+      setVersion((v) => v + 1)
     } catch (err: any) {
       setErrMsg(err?.message || 'Erreur lors du chargement des écritures.')
     }
@@ -102,8 +104,37 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
 
   useEffect(() => {
     setMois('')
+    setPage(EMPTY_PAGE)
+    shownFor.current = ''
     void loadAll()
   }, [company.id, fy.id])
+
+  useEffect(() => {
+    // Un changement de filtre repart de la première page, après la frappe
+    const wanted = JSON.stringify([company.id, fy.id, journal, statut, mois, search])
+    const sameFilters = shownFor.current === wanted
+    if (!sameFilters && visible !== PAGE_ROWS) {
+      setVisible(PAGE_ROWS)
+      return
+    }
+    let stale = false
+    const timer = window.setTimeout(
+      () =>
+        api
+          .getEntriesPage(company.id, fy.id, { journal_code: journal, status: statut, month: mois, search, limit: visible })
+          .then((res) => {
+            if (stale) return
+            shownFor.current = wanted
+            setPage(res)
+          })
+          .catch((err) => !stale && setErrMsg(err?.message || 'Erreur lors du chargement des écritures.')),
+      sameFilters || !shownFor.current ? 0 : 200
+    )
+    return () => {
+      stale = true
+      window.clearTimeout(timer)
+    }
+  }, [company.id, fy.id, journal, statut, mois, search, visible, version])
 
   // Raccourci Alt + N : ouvre directement la Saisie en Mode Pièce au clavier
   useEffect(() => {
@@ -132,42 +163,10 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
     return m
   }, [gedDocs])
 
-  const months = useMemo(
-    () => Array.from(new Set(entries.map((e) => e.ecriture_date.slice(0, 7)))).sort().reverse(),
-    [entries]
-  )
-
-  const filtered = useMemo(() => {
-    const nq = norm(search)
-    return entries.filter((e) => {
-      if (journal && e.journal_code !== journal) return false
-      if (statut === 'VALIDE' && e.status !== 'VALIDE') return false
-      if (statut === 'OUVERTE' && e.status === 'VALIDE') return false
-      if (mois && !e.ecriture_date.startsWith(mois)) return false
-      if (nq) {
-        const hay = norm(
-          `${e.ecriture_num} ${e.piece_ref} ${e.label} ${e.lines
-            .map((l) => `${l.account_num} ${l.comp_aux_num || ''} ${l.line_label} ${l.debit || l.credit}`)
-            .join(' ')}`
-        )
-        if (!hay.includes(nq)) return false
-      }
-      return true
-    })
-  }, [entries, journal, statut, mois, search])
-
-  // Toutes les écritures sont lues, mais seules les premières sont dessinées : la page reste fluide.
-  const [visible, setVisible] = useState(PAGE_ROWS)
-  useEffect(() => setVisible(PAGE_ROWS), [company.id, fy.id, journal, statut, mois, search])
-
-  const openDrafts = useMemo(() => filtered.filter((e) => e.status !== 'VALIDE'), [filtered])
-  const selectedOpenIds = useMemo(
-    () => {
-      const open = new Set(openDrafts.map((e) => e.id))
-      return selectedIds.filter((id) => open.has(id))
-    },
-    [selectedIds, openDrafts]
-  )
+  const selectedOpenIds = useMemo(() => {
+    const open = new Set(page.open_ids)
+    return selectedIds.filter((id) => open.has(id))
+  }, [selectedIds, page.open_ids])
 
   const toggleSelect = (id: number) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -350,7 +349,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
           className="px-3 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 font-semibold"
         >
           <option value="">Tous les mois</option>
-          {months.map((m) => (
+          {page.months.map((m) => (
             <option key={m} value={m}>
               {monthLabel(m)}
             </option>
@@ -394,12 +393,12 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
             <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase tracking-wider text-[#5c7361] border-b border-[#e6ece0] dark:border-forest-700">
               <tr>
                 <th className="w-9 px-3 py-2.5 text-center">
-                  {openDrafts.length > 0 && !fy.is_closed && (
+                  {page.open_ids.length > 0 && !fy.is_closed && (
                     <input
                       type="checkbox"
-                      checked={selectedOpenIds.length === openDrafts.length && openDrafts.length > 0}
+                      checked={selectedOpenIds.length === page.open_ids.length}
                       onChange={(e) =>
-                        setSelectedIds(e.target.checked ? openDrafts.map((x) => x.id) : [])
+                        setSelectedIds(e.target.checked ? page.open_ids : [])
                       }
                       aria-label="Sélectionner les écritures à valider"
                       className="accent-pistache-600"
@@ -417,16 +416,18 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
-              {filtered.length === 0 ? (
+              {page.entries.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="px-4 py-10 text-center text-[#5c7361]">
-                    {entries.length > 0
+                    {page === EMPTY_PAGE
+                      ? 'Lecture des écritures…'
+                      : page.year_total > 0
                       ? 'Aucune écriture ne correspond aux filtres sélectionnés.'
                       : 'Aucune écriture sur cet exercice — cliquez sur « Saisie pièce » ou « Saisie guidée ».'}
                   </td>
                 </tr>
               ) : (
-                filtered.slice(0, visible).map((e) => {
+                page.entries.map((e) => {
                   const totalAmt = e.lines.reduce((s, l) => s + (l.debit || 0), 0)
                   const isValide = e.status === 'VALIDE'
                   const attachedList = linkedDocsByEntry.get(e.id) || []
@@ -448,7 +449,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                         className="px-3 py-2 text-center"
                         onClick={(ev) => ev.stopPropagation()}
                       >
-                        {!isValide && !fy.is_closed && (
+                        {!isValide && !fy.is_closed && mayValidate() && (
                           <input
                             type="checkbox"
                             checked={checked}
@@ -507,7 +508,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </button>
-                          {!isValide && !fy.is_closed && (
+                          {!isValide && !fy.is_closed && mayValidate() && (
                             <button
                               type="button"
                               onClick={() => void handleValidateBatch([e.id])}
@@ -560,13 +561,13 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
           </table>
         </div>
 
-        {filtered.length > visible && (
+        {page.total > page.entries.length && (
           <button
             type="button"
-            onClick={() => setVisible((v) => v + PAGE_ROWS)}
+            onClick={() => setVisible(page.entries.length + PAGE_ROWS)}
             className="w-full px-4 py-2.5 text-xs font-semibold text-pistache-800 dark:text-pistache-300 border-t border-[#eef3e8] dark:border-forest-800 hover:bg-[#fafcf8] cursor-pointer"
           >
-            Afficher la suite ({visible} sur {filtered.length})
+            Afficher la suite ({page.entries.length} sur {page.total})
           </button>
         )}
 
@@ -599,7 +600,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
       </div>
 
       <div className="text-[11px] text-[#7a8f7e]">
-        {entries.length} écriture(s) sur l’exercice • {entries.filter((e) => e.status !== 'VALIDE').length} à valider
+        {page.year_total} écriture(s) sur l’exercice • {page.year_open} à valider
       </div>
 
       {/* Mode 1: Saisie en Mode Pièce (clavier) */}
@@ -609,7 +610,8 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
           fy={fy}
           accounts={accounts}
           journals={journals}
-          entries={entries}
+          usual={usual}
+          version={version}
           thirdParties={thirdParties}
           gedDocs={gedDocs}
           initJournal={pieceWin.journal}
@@ -630,7 +632,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
           company={company}
           fy={fy}
           accounts={accounts}
-          entries={entries}
+          usual={usual}
           thirdParties={thirdParties}
           gedDocs={gedDocs}
           supplierRules={supplierRules}

@@ -108,8 +108,8 @@ def test_import_loan_and_leasing_from_excel_and_pdf():
             "/api/companies",
             json={
                 "name": "SAS Import Contrats",
-                "siren": "866778899",
-                "siret": "86677889900015",
+                "siren": "866778897",
+                "siret": "86677889700015",
                 "legal_form": "SAS",
                 "tax_regime": "REEL_NORMAL",
                 "tax_system": "IS",

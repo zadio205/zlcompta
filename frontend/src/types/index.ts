@@ -1,3 +1,17 @@
+/** Les écritures affichées, et les totaux de tout l'exercice */
+export interface EntriesPage {
+  entries: JournalEntry[]
+  total: number
+  open_ids: number[]
+  months: string[]
+  by_journal: Record<string, number>
+  year_total: number
+  year_open: number
+}
+
+/** Par code tiers, les derniers comptes utilisés, du plus récent au plus ancien */
+export type UsualAccounts = Record<string, { account_num: string; tva_rate: number | null; piece_ref: string }[]>
+
 export interface FiscalYear {
   id: number
   company_id: number
@@ -32,6 +46,7 @@ export interface Company {
   city: string
   postal_code: string
   capital_social: number
+  reduced_rate_capital?: boolean
   iban: string
   bic: string
   rof_is?: string
@@ -50,6 +65,7 @@ export interface Company {
   mission_fee_annual?: number
   kyc_status?: string
   internal_notes?: string
+  archived_at?: string | null
   fiscal_years: FiscalYear[]
 }
 
@@ -125,7 +141,7 @@ export interface TrialBalanceRow {
 }
 
 /** Ce que la ligne prouve : fichier resté sur le poste, simulateur local, ou vrai dépôt chez un partenaire. */
-export type EdiTransmissionKind = 'NON_TRANSMIS' | 'SIMULATION' | 'REEL'
+export type EdiTransmissionKind = 'NON_TRANSMIS' | 'SIMULATION' | 'TEST' | 'REEL'
 
 export interface EdiTransmission {
   id: number
@@ -431,6 +447,7 @@ export interface LocalUser {
   role: 'EXPERT_COMPTABLE' | 'COLLABORATEUR' | 'DIRIGEANT'
   email: string
   avatar_url?: string
+  can_validate?: boolean
 }
 
 /** État de connexion : server_mode est faux dans l'application de bureau. */

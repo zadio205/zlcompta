@@ -19,6 +19,10 @@ Onglet **Fournisseurs** :
 - **En local** (les données ne quittent pas le Mac) : Ollama (par défaut `http://127.0.0.1:11434`) ou LM Studio.
 - **Dans le cloud** : OpenAI, Anthropic, Mistral, Gemini, Groq, OpenRouter ou DeepSeek, avec votre clé d'API.
 
+:::caution
+Avec un service en ligne, vos questions et les données consultées par l'assistant (montants, noms de tiers, texte des factures si l'OCR assisté est activé) quittent votre poste. ZLCompta n'envoie rien tant que vous n'avez pas coché votre accord pour ce service, et le redemande si vous en changez. Vérifiez votre lettre de mission et le contrat du fournisseur.
+:::
+
 La liste des modèles disponibles est découverte automatiquement. Une option permet d'utiliser le modèle pour améliorer l'OCR.
 
 :::note

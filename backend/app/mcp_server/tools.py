@@ -41,7 +41,6 @@ from ..models import (
     JournalEntry,
     McpCallLog,
     RevisionCycle,
-    TvaPeriodLock,
 )
 from ..schemas import ApiModel, EntryLineCreate, JournalEntryCreate
 from ..services.accounting import (
@@ -56,6 +55,7 @@ from ..services.accounting import (
 )
 from ..services.banking import book_bank_transaction, get_bank_reconciliation_state
 from ..services.paf import append_audit_block, verify_audit_chain
+from ..services.tva import find_vat_lock, is_vat_neutral
 from ..services.revision import (
     get_account_workpaper,
     get_revision_dossier,
@@ -747,18 +747,15 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
             tc = round(sum(l.credit for l in lignes), 2)
             if abs(td - tc) > 0.009:
                 errors.append(f"Écriture déséquilibrée : débit {td:.2f} € ≠ crédit {tc:.2f} € (écart {td - tc:+.2f} €).")
-            lock = db.query(TvaPeriodLock).filter(
-                TvaPeriodLock.company_id == company_id, TvaPeriodLock.fiscal_year_id == fy.id,
-                TvaPeriodLock.start_date <= date_ecriture, TvaPeriodLock.end_date >= date_ecriture,
-            ).first()
-            if lock:
-                errors.append(f"Période de TVA {lock.period_code} verrouillée : saisie interdite.")
+            lock = find_vat_lock(db, company_id, fy.id, date_ecriture)
+            if lock and not is_vat_neutral([EntryLineCreate(account_num=l.compte, line_label=l.libelle, tva_rate=l.taux_tva) for l in lignes]):
+                errors.append(f"Période de TVA {lock.period_code} verrouillée : saisie interdite pour une facture, un règlement ou un compte de TVA.")
             if not db.query(Journal).filter(Journal.company_id == company_id, Journal.code == journal).first():
-                warnings.append(f"Journal « {journal} » inconnu dans ce dossier (voir lister_journaux).")
+                errors.append(f"Journal « {journal} » inconnu dans ce dossier (voir lister_journaux).")
             known = {a.number for a in db.query(Account.number).filter(Account.company_id == company_id).all()}
             unknown = sorted({l.compte for l in lignes if l.compte not in known})
             if unknown:
-                warnings.append(f"Comptes absents du plan du dossier : {', '.join(unknown)} (créés avec un libellé générique).")
+                errors.append(f"Comptes absents du plan du dossier : {', '.join(unknown)} (voir plan_comptable).")
             for l in lignes:
                 if l.compte.startswith(("401", "411")) and not l.comp_aux_num:
                     warnings.append(f"Compte collectif {l.compte} sans compte auxiliaire tiers.")
@@ -773,7 +770,7 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
                 piece_date=date_piece or date_ecriture, label=libelle, validate_immediately=False, source="IA_MCP",
                 lines=[EntryLineCreate(account_num=l.compte, line_label=l.libelle, debit=l.debit, credit=l.credit,
                                        comp_aux_num=l.comp_aux_num, comp_aux_lib=l.comp_aux_lib, tva_rate=l.taux_tva) for l in lignes],
-            ))
+            ), create_missing_accounts=False)
             h = _audit(db, p, company_id, "MCP_SAISIE_ECRITURE", entry.ecriture_num,
                        {"ecriture_id": entry.id, "journal": journal, "date": str(date_ecriture), "piece_ref": piece_ref, "total": td, "libelle": libelle[:200]})
             return {"ecriture": _entry_dict(entry), "avertissements": warnings, "audit_hash": h,

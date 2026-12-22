@@ -5,11 +5,18 @@ Adaptateur WebService `Net-Déclaration` (`NetDeclarationAdapter`) :
 """
 import base64
 import hashlib
-import uuid
 from datetime import datetime, timezone
 from typing import Optional
 import httpx
-from .base import EdiAckRecord, EdiAdapterTransportError, EdiProviderAdapter, EdiSendResponse
+from .base import (
+    ACK_STATUS,
+    EdiAckRecord,
+    EdiAdapterTransportError,
+    EdiProviderAdapter,
+    EdiSendResponse,
+    post_deposit,
+    read_acknowledgement,
+)
 
 
 class NetDeclarationAdapter(EdiProviderAdapter):
@@ -54,24 +61,20 @@ class NetDeclarationAdapter(EdiProviderAdapter):
                 "edi_base64": base64.b64encode(edi_content.encode("utf-8")).decode("ascii"),
                 "metadata": metadata or {},
             }
-            try:
+            def send() -> httpx.Response:
                 with httpx.Client(timeout=30.0) as client:
-                    resp = client.post(
+                    return client.post(
                         f"{self.endpoint_url}/transmissions/{flow_u.lower()}",
                         headers=self._auth_headers(),
                         json=payload,
                     )
-                    resp.raise_for_status()
-                    body = resp.json()
-            except httpx.HTTPError as exc:
-                raise EdiAdapterTransportError(f"Erreur API Net-Déclaration : {exc}") from exc
 
-            tracking_id = str(body.get("tracking_id") or body.get("reference") or f"NDC-{uuid.uuid4().hex[:10].upper()}")
+            tracking_id, body = post_deposit("Net-Déclaration", send, ("tracking_id", "reference"))
             ack = EdiAckRecord(
                 ack_type="ADS",
                 status="ENVOYE_ADS",
-                code=str(body.get("code", "ADS-ND-200")),
-                message=str(body.get("message", f"Transmission Net-Déclaration déposée ({filename}) — ADS émis.")),
+                code=str(body.get("code") or ""),
+                message=str(body.get("message", f"Dépôt Net-Déclaration enregistré ({filename}).")),
                 timestamp=str(body.get("timestamp", now_iso)),
                 dgfip_ref=body.get("dgfip_ref"),
             )
@@ -112,27 +115,20 @@ class NetDeclarationAdapter(EdiProviderAdapter):
         now_iso = datetime.now(timezone.utc).isoformat()
 
         if self.environment == "PRODUCTION":
-            try:
+            def fetch() -> httpx.Response:
                 with httpx.Client(timeout=20.0) as client:
-                    resp = client.get(
-                        f"{self.endpoint_url}/transmissions/{external_tracking_id}/acknowledgements",
-                        headers=self._auth_headers(),
-                    )
-                    resp.raise_for_status()
-                    body = resp.json()
-            except httpx.HTTPError as exc:
-                raise EdiAdapterTransportError(f"Erreur polling CR Net-Déclaration : {exc}") from exc
+                    return client.get(f"{self.endpoint_url}/transmissions/{external_tracking_id}/acknowledgements", headers=self._auth_headers())
 
-            ack_type = str(body.get("ack_type", "ADS")).upper()
-            status_map = {"ACS": "ACCEPTE_ACS", "ARS": "REJETE_ARS", "ADS": "ENVOYE_ADS"}
+            body = read_acknowledgement("Net-Déclaration", fetch)
+            ack_type = body["ack_type"]
             return EdiAckRecord(
                 ack_type=ack_type,
-                status=status_map.get(ack_type, "ENVOYE_ADS"),
-                code=str(body.get("code", f"{ack_type}-ND")),
+                status=ACK_STATUS[ack_type],
+                code=str(body.get("code") or ""),
                 message=str(body.get("message", "Compte rendu récupéré depuis Net-Déclaration.")),
                 timestamp=str(body.get("timestamp", now_iso)),
                 dgfip_ref=body.get("dgfip_ref"),
-                rejection_reasons=list(body.get("rejection_reasons", [])),
+                rejection_reasons=list(body.get("rejection_reasons") or []),
             )
 
         outcome = (simulate_outcome or "ACS").strip().upper()

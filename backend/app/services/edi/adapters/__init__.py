@@ -5,7 +5,7 @@ Factory Strategy Pattern pour instancier l'adaptateur EDI (`JeDeclareAdapter` ou
 from typing import Optional
 from ....models import EdiConfiguration
 from ..crypto import decrypt_secret
-from .base import EdiAckRecord, EdiAdapterTransportError, EdiProviderAdapter, EdiSendResponse
+from .base import EdiAckRecord, EdiAdapterTransportError, EdiDepositUnconfirmed, EdiProviderAdapter, EdiSendResponse
 from .jedeclare import JeDeclareAdapter
 from .net_declaration import NetDeclarationAdapter
 
@@ -37,6 +37,7 @@ def resolve_edi_adapter(config: Optional[EdiConfiguration] = None, partner_overr
 __all__ = [
     "EdiAckRecord",
     "EdiAdapterTransportError",
+    "EdiDepositUnconfirmed",
     "EdiProviderAdapter",
     "EdiSendResponse",
     "JeDeclareAdapter",

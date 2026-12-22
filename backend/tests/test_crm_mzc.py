@@ -25,7 +25,7 @@ def test_crm_mzc_full_workflow():
             f"/api/companies/{c1['id']}/crm/prospects",
             json={
                 "raison_sociale": "SAS Helios Énergie",
-                "siren": "899112233",
+                "siren": "899112239",
                 "forme_juridique": "SAS",
                 "ville": "Bordeaux",
                 "origine": "recommandation",
@@ -37,11 +37,11 @@ def test_crm_mzc_full_workflow():
         assert cr_p.status_code == 200
         pid = cr_p.json()["id"]
 
-        # Import CSV avec 1 nouveau + 1 doublon (SIREN 899112233)
+        # Import CSV avec 1 nouveau + 1 doublon (SIREN 899112239)
         csv_bytes = (
             "Raison sociale;SIREN;Ville;Contact;Origine\n"
-            "SAS Helios Duplicate;899112233;Bordeaux;Paul;recommandation\n"
-            "SARL Atelier Nord;877665544;Lille;Claire;site_web\n"
+            "SAS Helios Duplicate;899112239;Bordeaux;Paul;recommandation\n"
+            "SARL Atelier Nord;877665547;Lille;Claire;site_web\n"
         ).encode("utf-8")
         imp = client.post(
             f"/api/companies/{c1['id']}/crm/prospects/import",

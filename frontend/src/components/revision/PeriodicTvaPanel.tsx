@@ -11,6 +11,7 @@ import {
 import { api, fmtEur } from '../../api/client'
 import { Company, FiscalYear } from '../../types'
 import { formatTvaRate } from '../../utils/tvaRates'
+import { mayValidate } from '../../utils/rights'
 
 interface Props {
   company: Company
@@ -196,9 +197,9 @@ export const PeriodicTvaPanel: React.FC<Props> = ({ company, fy, onNotify }) => 
           ) : (
             <button
               type="button"
-              disabled={busyLock || !data}
+              disabled={busyLock || !data || !mayValidate()}
               onClick={handleLock}
-              title="Empêche toute saisie, modification ou suppression rétroactive sur cette période TVA"
+              title={!mayValidate() ? "Votre compte n'a pas ce droit : demandez-le à l'expert-comptable" : "Empêche toute saisie, modification ou suppression rétroactive sur cette période TVA"}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-bold cursor-pointer hover:opacity-95 disabled:opacity-50"
             >
               <Lock className="w-3.5 h-3.5" />

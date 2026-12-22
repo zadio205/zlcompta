@@ -6,6 +6,17 @@ APP_NAME="ZLCompta"
 APP_VERSION="${ZLCOMPTA_VERSION:-0.0.2}"
 ARCH="$(uname -m)"
 
+# Distribution sans avertissement (compte Apple Developer requis) :
+#   ZLCOMPTA_SIGN_IDENTITY   « Developer ID Application: Nom (EQUIPE) »
+#   ZLCOMPTA_NOTARY_PROFILE  profil créé une fois avec : xcrun notarytool store-credentials
+# Sans ces variables, l'application est signée localement : macOS demande une confirmation à la première ouverture.
+SIGN_IDENTITY="${ZLCOMPTA_SIGN_IDENTITY:-}"
+NOTARY_PROFILE="${ZLCOMPTA_NOTARY_PROFILE:-}"
+if [[ -n "$NOTARY_PROFILE" && "$SIGN_IDENTITY" != "Developer ID Application:"* ]]; then
+  echo "Erreur: la notarisation exige ZLCOMPTA_SIGN_IDENTITY=« Developer ID Application: … »" >&2
+  exit 1
+fi
+
 BUILD_DIR="$ROOT_DIR/build"
 DIST_DIR="$ROOT_DIR/dist"
 PYINSTALLER_DIST="$BUILD_DIR/pyinstaller-dist/zlcompta-backend"
@@ -100,13 +111,19 @@ chmod +x "$APP_BUNDLE/Contents/Resources/backend/zlcompta-backend"
 if [[ -d "$ROOT_DIR/backend/data/millesimes" ]]; then
   cp -R "$ROOT_DIR/backend/data/millesimes/"* "$APP_BUNDLE/Contents/Resources/bundled_data/millesimes/"
 fi
+printf '%s' "$APP_VERSION" > "$APP_BUNDLE/Contents/Resources/bundled_data/VERSION"
 if [[ -d "$ROOT_DIR/backend/data/edi" ]]; then
   mkdir -p "$APP_BUNDLE/Contents/Resources/bundled_data/edi"
   cp -R "$ROOT_DIR/backend/data/edi/"* "$APP_BUNDLE/Contents/Resources/bundled_data/edi/"
 fi
 
-echo "==> [5/6] Signature ad-hoc du bundle macOS..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+if [[ -n "$SIGN_IDENTITY" ]]; then
+  echo "==> [5/6] Signature avec le certificat : $SIGN_IDENTITY"
+  "$ROOT_DIR/packaging/macos/sign_app.sh" "$APP_BUNDLE" "$SIGN_IDENTITY"
+else
+  echo "==> [5/6] Signature locale (aucun certificat fourni)..."
+  codesign --force --deep --sign - "$APP_BUNDLE"
+fi
 
 echo "==> [6/6] Création de l'installateur DMG : $DMG_PATH"
 DMG_STAGING="$BUILD_DIR/dmg-staging"
@@ -141,6 +158,16 @@ let args = CommandLine.arguments
 if args.count >= 3, let icon = NSImage(contentsOfFile: args[1]) {
     _ = NSWorkspace.shared.setIcon(icon, forFile: args[2], options: [])
 }' "$APP_BUNDLE/Contents/Resources/AppIcon.icns" "$DMG_PATH" 2>/dev/null || true
+
+if [[ -n "$SIGN_IDENTITY" ]]; then
+  codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+fi
+if [[ -n "$NOTARY_PROFILE" ]]; then
+  echo "==> Notarisation par Apple (quelques minutes)..."
+  xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$DMG_PATH"  # échoue si Apple a refusé le fichier
+  spctl --assess --type open --context context:primary-signature --verbose "$DMG_PATH"
+fi
 
 (cd "$DIST_DIR" && shasum -a 256 "$(basename "$DMG_PATH")" > "$(basename "$SHA256_PATH")")
 

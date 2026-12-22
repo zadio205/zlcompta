@@ -152,7 +152,7 @@ def _seed_sample_company(db, name: str, siren: str, piece_ref: str, amount: floa
 def test_dossier_tables_spec_is_exhaustive():
     spec_names = {s.name for s in DOSSIER_TABLES_SPEC}
     for tname, table in Base.metadata.tables.items():
-        if tname == "mcp_call_logs":
+        if tname in ("mcp_call_logs", "audit_chain_heads"):  # le repère de la piste d'audit est refait à la restauration
             continue
         if tname == "companies" or "company_id" in table.columns:
             assert tname in spec_names, f"Table {tname} manquante dans DOSSIER_TABLES_SPEC"
@@ -163,8 +163,8 @@ def test_dossier_tables_spec_is_exhaustive():
 def test_ged_saved_in_strict_dossier_layout(tmp_path, monkeypatch):
     data_dir, _, _, eng, LocalSession = _make_isolated_env(tmp_path, monkeypatch)
     with LocalSession() as db:
-        c1, _, _, d1 = _seed_sample_company(db, "Alpha SAS", "111111111", "FA-A1", 100.0)
-        c2, _, _, d2 = _seed_sample_company(db, "Beta SAS", "222222222", "FA-B1", 200.0)
+        c1, _, _, d1 = _seed_sample_company(db, "Alpha SAS", "111111118", "FA-A1", 100.0)
+        c2, _, _, d2 = _seed_sample_company(db, "Beta SAS", "222222226", "FA-B1", 200.0)
 
         p1 = Path(d1.file_path).resolve()
         p2 = Path(d2.file_path).resolve()
@@ -184,8 +184,8 @@ def test_ged_saved_in_strict_dossier_layout(tmp_path, monkeypatch):
 def test_migrate_legacy_ged_layout_is_idempotent(tmp_path, monkeypatch):
     data_dir, _, _, eng, LocalSession = _make_isolated_env(tmp_path, monkeypatch)
     with LocalSession() as db:
-        c1 = Company(name="Legacy A", siren="333333333", siret="33333333300011")
-        c2 = Company(name="Legacy B", siren="444444444", siret="44444444400011")
+        c1 = Company(name="Legacy A", siren="333333334", siret="33333333400011")
+        c2 = Company(name="Legacy B", siren="444444442", siret="44444444200011")
         db.add_all([c1, c2])
         db.flush()
 
@@ -223,9 +223,9 @@ def test_migrate_legacy_ged_layout_is_idempotent(tmp_path, monkeypatch):
 def test_selective_backup_single_and_multi_excludes_other_dossiers(tmp_path, monkeypatch):
     _, _, _, eng, LocalSession = _make_isolated_env(tmp_path, monkeypatch)
     with LocalSession() as db:
-        c1, _, _, _ = _seed_sample_company(db, "Un", "555555551", "FA-1")
-        c2, _, _, _ = _seed_sample_company(db, "Deux", "555555552", "FA-2")
-        c3, _, _, _ = _seed_sample_company(db, "Trois", "555555553", "FA-3")
+        c1, _, _, _ = _seed_sample_company(db, "Un", "555555556", "FA-1")
+        c2, _, _, _ = _seed_sample_company(db, "Deux", "555555564", "FA-2")
+        c3, _, _, _ = _seed_sample_company(db, "Trois", "555555572", "FA-3")
 
         z_single = tmp_path / "single.zip"
         build_dossiers_backup_zip(db, [c1.id], z_single)
@@ -253,8 +253,8 @@ def test_selective_backup_single_and_multi_excludes_other_dossiers(tmp_path, mon
 def test_restore_single_dossier_preserves_other_dossier(tmp_path, monkeypatch):
     _, _, _, eng, LocalSession = _make_isolated_env(tmp_path, monkeypatch)
     with LocalSession() as db:
-        c1, _, je1, d1 = _seed_sample_company(db, "Dossier 1 Orig", "666666661", "FA-ORIG-1", 150.0)
-        c2, _, je2, d2 = _seed_sample_company(db, "Dossier 2 Intact", "666666662", "FA-INTACT-2", 999.0)
+        c1, _, je1, d1 = _seed_sample_company(db, "Dossier 1 Orig", "666666664", "FA-ORIG-1", 150.0)
+        c2, _, je2, d2 = _seed_sample_company(db, "Dossier 2 Intact", "666666672", "FA-INTACT-2", 999.0)
 
         z_c1 = tmp_path / "dossier1.zip"
         build_dossiers_backup_zip(db, [c1.id], z_c1)
@@ -272,8 +272,8 @@ def test_restore_single_dossier_preserves_other_dossier(tmp_path, monkeypatch):
         assert res["restored_dossiers"][0]["replaced_existing"] is True
 
         db.expire_all()
-        c1_after = db.query(Company).filter(Company.siren == "666666661").first()
-        c2_after = db.query(Company).filter(Company.siren == "666666662").first()
+        c1_after = db.query(Company).filter(Company.siren == "666666664").first()
+        c2_after = db.query(Company).filter(Company.siren == "666666672").first()
         assert c1_after is not None and c1_after.name == "Dossier 1 Orig"
         assert c2_after is not None and c2_after.name == "Dossier 2 Intact"
 
@@ -299,7 +299,7 @@ def test_portable_restore_with_id_remapping(tmp_path, monkeypatch):
     # Env 1 : export dossier 1
     _, _, _, eng1, LocalSession1 = _make_isolated_env(tmp_path, monkeypatch, subdir="src_env")
     with LocalSession1() as db1:
-        c_src, _, je_src, d_src = _seed_sample_company(db1, "Portable SAS", "777777777", "FA-PORT-1", 420.0)
+        c_src, _, je_src, d_src = _seed_sample_company(db1, "Portable SAS", "777777772", "FA-PORT-1", 420.0)
         z_port = tmp_path / "portable.zip"
         build_dossiers_backup_zip(db1, [c_src.id], z_port)
         raw_zip = z_port.read_bytes()
@@ -310,7 +310,7 @@ def test_portable_restore_with_id_remapping(tmp_path, monkeypatch):
     # Env 2 : autre DATA_DIR, ID=1 déjà occupé par une autre société (force le remapping d'IDs)
     data_dir2, _, _, eng2, LocalSession2 = _make_isolated_env(tmp_path, monkeypatch, subdir="dst_env")
     with LocalSession2() as db2:
-        c_existing, _, _, _ = _seed_sample_company(db2, "Occupant SAS", "888888888", "FA-OCC-1", 50.0)
+        c_existing, _, _, _ = _seed_sample_company(db2, "Occupant SAS", "888888880", "FA-OCC-1", 50.0)
         assert c_existing.id == 1
 
         res = restore_dossiers_backup_zip(db2, raw_zip)
@@ -338,8 +338,8 @@ def test_system_routes_autodetect_dossier_restore_and_block_traversal(tmp_path, 
     with LocalSession() as db:
         db.add(LocalUser(username="admin", full_name="Admin", role="EXPERT_COMPTABLE", email="admin@test.local"))
         db.commit()
-        c1, _, _, _ = _seed_sample_company(db, "API Alpha", "901111111", "FA-AA", 100.0)
-        c2, _, _, _ = _seed_sample_company(db, "API Beta", "902222222", "FA-AB", 200.0)
+        c1, _, _, _ = _seed_sample_company(db, "API Alpha", "901111112", "FA-AA", 100.0)
+        c2, _, _, _ = _seed_sample_company(db, "API Beta", "902222223", "FA-AB", 200.0)
         c1_id = c1.id
         _ = c2.id
 
@@ -388,8 +388,8 @@ def test_system_routes_autodetect_dossier_restore_and_block_traversal(tmp_path, 
     assert body["restored_count"] == 1
 
     with LocalSession() as db:
-        assert db.query(Company).filter(Company.siren == "901111111").first().name == "API Alpha"
-        assert db.query(Company).filter(Company.siren == "902222222").first().name == "API Beta"
+        assert db.query(Company).filter(Company.siren == "901111112").first().name == "API Alpha"
+        assert db.query(Company).filter(Company.siren == "902222223").first().name == "API Beta"
 
     # Local backup download works with subfolder path
     r_bkp = client.get(f"/api/system/backups/{snap_info['rel_path']}")

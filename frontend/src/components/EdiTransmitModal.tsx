@@ -43,6 +43,12 @@ function statusPill(status: string, kind?: string) {
       cls: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-forest-800 dark:text-slate-300 dark:border-forest-700',
     }
   }
+  if (kind === 'TEST') {
+    return {
+      label: 'FICHIER DE TEST',
+      cls: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-forest-800 dark:text-slate-300 dark:border-forest-700',
+    }
+  }
   const s = (status || '').toUpperCase()
   if (s === 'ACCEPTE_ACS') {
     return {
@@ -60,6 +66,12 @@ function statusPill(status: string, kind?: string) {
     return {
       label: 'ENVOYÉ (ADS)',
       cls: 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800',
+    }
+  }
+  if (s === 'DEPOT_A_VERIFIER') {
+    return {
+      label: 'DÉPÔT NON CONFIRMÉ',
+      cls: 'bg-red-100 text-red-800 border-red-300 dark:bg-red-950/60 dark:text-red-300 dark:border-red-800',
     }
   }
   return {
@@ -224,6 +236,8 @@ export const EdiTransmitModal: React.FC<Props> = ({
       onTransmissionSuccess?.(tx)
     } catch (err: any) {
       setErrMsg(err.message || 'Erreur lors de la télétransmission EDI.')
+      // Un dépôt non confirmé reste dans l'historique, avec son statut
+      api.listEdificasTransmissions(company.id, flowType).then(setTransmissions).catch(() => {})
     } finally {
       setBusy('')
     }
@@ -760,14 +774,20 @@ export const EdiTransmitModal: React.FC<Props> = ({
                             >
                               <Download className="w-3.5 h-3.5 text-pistache-700" /> .edi
                             </a>
-                            {tx.status === 'BROUILLON' ? (
+                            {tx.status === 'BROUILLON' || tx.status === 'DEPOT_A_VERIFIER' ? (
                               <button
                                 type="button"
                                 disabled={busy !== ''}
-                                onClick={() => handleSend(tx.id)}
+                                onClick={() => {
+                                  if (
+                                    tx.status === 'BROUILLON' ||
+                                    window.confirm("Avez-vous vérifié sur le portail du partenaire que cette déclaration n'y figure pas ? La renvoyer pourrait déclarer deux fois.")
+                                  )
+                                    handleSend(tx.id)
+                                }}
                                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#14291a] text-white font-bold cursor-pointer"
                               >
-                                <Send className="w-3 h-3" /> Envoyer
+                                <Send className="w-3 h-3" /> {tx.status === 'BROUILLON' ? 'Envoyer' : 'Renvoyer'}
                               </button>
                             ) : (
                               <button

@@ -13,9 +13,10 @@ import {
   Trash2,
 } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
-import { Account, Company, FiscalYear, JournalEntry, SupplierOcrRule } from '../../types'
+import { Account, Company, FiscalYear, SupplierOcrRule, UsualAccounts } from '../../types'
 import { FRENCH_TVA_RATES, formatTvaRate } from '../../utils/tvaRates'
 import { GedFilePreview } from '../GedFilePreview'
+import { mayValidate } from '../../utils/rights'
 
 type TypeFacture = 'achat' | 'vente' | 'avoir_achat' | 'avoir_vente'
 
@@ -150,7 +151,7 @@ interface Props {
   company: Company
   fy: FiscalYear
   accounts: Account[]
-  entries: JournalEntry[]
+  usual: UsualAccounts
   thirdParties: any[]
   gedDocs: any[]
   supplierRules: SupplierOcrRule[]
@@ -164,7 +165,7 @@ export const SaisieGuideeModal: React.FC<Props> = ({
   company,
   fy,
   accounts,
-  entries,
+  usual,
   thirdParties,
   gedDocs,
   supplierRules,
@@ -250,14 +251,8 @@ export const SaisieGuideeModal: React.FC<Props> = ({
         return { compte: rule.default_account_num, taux: rule.default_tva_rate, src: 'règle SIREN mémorisée' }
       }
     }
-    for (const e of entries) {
-      if (e.lines.some((l) => (l.comp_aux_num || '').toUpperCase() === code.toUpperCase())) {
-        const g = e.lines.find((l) => TT.pfx.test(l.account_num))
-        if (g) {
-          return { compte: g.account_num, taux: g.tva_rate ?? 20, src: `historique (${e.piece_ref})` }
-        }
-      }
-    }
+    const known = usual[code.toUpperCase()]?.find((u) => TT.pfx.test(u.account_num))
+    if (known) return { compte: known.account_num, taux: known.tva_rate ?? 20, src: `historique (${known.piece_ref})` }
     const low = nom.toLowerCase()
     if (TT.partyType === 'FOURNISSEUR') {
       if (low.includes('ovh') || low.includes('cloud') || low.includes('telecom')) return { compte: '626000', taux: 20, src: 'suggestion' }
@@ -1407,15 +1402,16 @@ export const SaisieGuideeModal: React.FC<Props> = ({
                   <button
                     type="button"
                     disabled={Boolean(busy)}
-                    onClick={() => void handleSave(true, true)}
+                    onClick={() => void handleSave(mayValidate(), true)}
                     className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white font-bold cursor-pointer disabled:opacity-40"
                   >
-                    Valider & pièce suivante ({queue.length}) <ChevronRight className="w-3.5 h-3.5" />
+                    {mayValidate() ? 'Valider' : 'Enregistrer'} & pièce suivante ({queue.length}) <ChevronRight className="w-3.5 h-3.5" />
                   </button>
                 )}
                 <button
                   type="button"
-                  disabled={Boolean(busy)}
+                  disabled={Boolean(busy) || !mayValidate()}
+                  title={mayValidate() ? undefined : "Votre compte n'a pas ce droit : enregistrez en brouillard"}
                   onClick={() => void handleSave(true, false)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-bold cursor-pointer hover:opacity-95 disabled:opacity-40"
                 >

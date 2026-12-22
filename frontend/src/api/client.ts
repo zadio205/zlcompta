@@ -1,4 +1,4 @@
-import type { AuthStatus, DataCheckupReport, ServerAccount } from '../types'
+import type { AuthStatus, DataCheckupReport, EntriesPage, ServerAccount, UsualAccounts } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
@@ -99,9 +99,9 @@ export const api = {
   changePassword: (current_password: string, new_password: string) =>
     request<any>('/auth/password', { method: 'POST', body: JSON.stringify({ current_password, new_password }) }),
   listAccountsServer: () => request<ServerAccount[]>('/auth/users'),
-  createAccountServer: (data: { username: string; full_name: string; email: string; role: string; all_dossiers: boolean; company_ids: number[] }) =>
+  createAccountServer: (data: { username: string; full_name: string; email: string; role: string; all_dossiers: boolean; company_ids: number[]; can_validate: boolean }) =>
     request<any>('/auth/users', { method: 'POST', body: JSON.stringify(data) }),
-  updateAccountServer: (userId: number, data: { role?: string; is_active?: boolean; all_dossiers?: boolean; company_ids?: number[] }) =>
+  updateAccountServer: (userId: number, data: { role?: string; is_active?: boolean; all_dossiers?: boolean; company_ids?: number[]; can_validate?: boolean }) =>
     request<any>(`/auth/users/${userId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   resetAccountPasswordServer: (userId: number) =>
     request<any>(`/auth/users/${userId}/reset-password`, { method: 'POST' }),
@@ -145,6 +145,13 @@ export const api = {
     request<any>(`/companies/${companyId}`, { method: 'PUT', body: JSON.stringify(data) }),
   createFiscalYear: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/fiscal-years`, { method: 'POST', body: JSON.stringify(data) }),
+  setCompanyArchived: (companyId: number, archived: boolean) =>
+    request<any>(`/companies/${companyId}/${archived ? 'archive' : 'unarchive'}`, { method: 'POST' }),
+  deleteCompany: (companyId: number, confirmSiren: string, acceptRetention: boolean) =>
+    request<any>(`/companies/${companyId}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ confirm_siren: confirmSiren, accept_retention: acceptRetention }),
+    }),
   createCompany: (data: any) => request<any>('/companies', { method: 'POST', body: JSON.stringify(data) }),
 
   // Accounting
@@ -158,10 +165,17 @@ export const api = {
     request<any>(`/companies/${companyId}/journals/${encodeURIComponent(code)}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteJournal: (companyId: number, code: string) =>
     request<any>(`/companies/${companyId}/journals/${encodeURIComponent(code)}`, { method: 'DELETE' }),
-  listEntries: (companyId: number, fyId: number, journalCode?: string) =>
-    request<any[]>(
-      `/companies/${companyId}/entries?fiscal_year_id=${fyId}${journalCode ? `&journal_code=${journalCode}` : ''}`
-    ),
+  getEntriesPage: (
+    companyId: number,
+    fyId: number,
+    filters: { journal_code?: string; month?: string; status?: string; search?: string; limit?: number }
+  ) => {
+    const query = new URLSearchParams({ fiscal_year_id: String(fyId) })
+    for (const [key, value] of Object.entries(filters)) if (value) query.set(key, String(value))
+    return request<EntriesPage>(`/companies/${companyId}/entries/page?${query}`)
+  },
+  getUsualAccounts: (companyId: number, fyId: number) =>
+    request<UsualAccounts>(`/companies/${companyId}/entries/usual-accounts?fiscal_year_id=${fyId}`),
   createEntry: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/entries`, { method: 'POST', body: JSON.stringify(data) }),
   updateEntry: (companyId: number, entryId: number, data: any) =>
@@ -187,10 +201,15 @@ export const api = {
     }),
   getTrialBalance: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/trial-balance?fiscal_year_id=${fyId}`),
-  getGeneralLedger: (companyId: number, fyId: number, prefix?: string) =>
-    request<any[]>(
-      `/companies/${companyId}/general-ledger?fiscal_year_id=${fyId}${prefix ? `&account_prefix=${prefix}` : ''}`
-    ),
+  getGeneralLedger: (
+    companyId: number,
+    fyId: number,
+    options: { account_prefix?: string; search?: string; unmatched_only?: boolean; rows_per_account?: number } = {}
+  ) => {
+    const query = new URLSearchParams({ fiscal_year_id: String(fyId) })
+    for (const [key, value] of Object.entries(options)) if (value) query.set(key, String(value))
+    return request<any[]>(`/companies/${companyId}/general-ledger?${query}`)
+  },
 
   // Financial Statements, PDFs, FEC & Closing
   getStatements: (companyId: number, fyId: number) =>
@@ -1097,8 +1116,11 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/crm/third-parties`, { method: 'POST', body: JSON.stringify(data) }),
   createCommercialDoc: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/v3/crm/documents`, { method: 'POST', body: JSON.stringify(data) }),
-  convertQuote: (companyId: number, docId: number) =>
-    request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/convert`, { method: 'POST' }),
+  convertQuote: (companyId: number, docId: number, exemptionReason = '') =>
+    request<any>(
+      `/companies/${companyId}/v3/crm/documents/${docId}/convert?tva_exemption_reason=${encodeURIComponent(exemptionReason)}`,
+      { method: 'POST' },
+    ),
   createCreditNote: (companyId: number, docId: number) =>
     request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/credit-note`, { method: 'POST' }),
   remindDoc: (companyId: number, docId: number) =>
@@ -1150,9 +1172,14 @@ export const api = {
   },
   getLocalBackupDownloadUrl: (relPath: string) =>
     `${API_BASE}/system/backups/${relPath.split('/').map(encodeURIComponent).join('/')}`,
-  restoreBackup: (file: File) => {
+  setExternalBackup: (folder: string, passphrase: string) =>
+    request<any>('/system/backup/external', { method: 'PUT', body: JSON.stringify({ folder, passphrase: passphrase || null }) }),
+  runExternalBackup: () => request<any>('/system/backup/external/run', { method: 'POST' }),
+  disableExternalBackup: () => request<any>('/system/backup/external', { method: 'DELETE' }),
+  restoreBackup: (file: File, passphrase = '') => {
     const fd = new FormData()
     fd.append('file', file)
+    if (passphrase) fd.append('passphrase', passphrase)
     return request<any>('/system/backup/restore', { method: 'POST', body: fd })
   },
   resetDatabase: () => request<any>('/system/reset', { method: 'POST' }),
@@ -1375,6 +1402,7 @@ export const api = {
     model_name: string
     temperature?: number
     use_ai_for_ocr?: boolean
+    accept_external?: boolean
   }) => request<any>('/ai/config', { method: 'PUT', body: JSON.stringify(data) }),
   discoverAiModels: async (data: { provider_type?: string; base_url?: string; api_key?: string }) => {
     const res = await request<any>('/ai/models/discover', { method: 'POST', body: JSON.stringify(data) })

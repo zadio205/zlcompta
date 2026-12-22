@@ -151,7 +151,7 @@ def test_fec_acd_quadratus_and_sage_cegid_modes():
         assert ("01ALPHA", "C-ALPHA", "CLIENT") in samples_norm
 
         # Import réel en AUTO_NORMALIZE sans préfixe (prefixes vides -> OVH, ORANGE, ALPHA)
-        cid, fyid = _create_empty_company(client, "111222331", "SAS Test ACD")
+        cid, fyid = _create_empty_company(client, "111222337", "SAS Test ACD")
         imp = client.post(
             f"/api/companies/{cid}/v3/import-fec?fiscal_year_id={fyid}",
             files={"file": ("fec_acd.txt", FEC_ACD_QUADRATUS, "text/plain")},
@@ -196,7 +196,7 @@ def test_fec_ebp_no_aux_subaccounts_and_auto_lettrage():
         assert ana["suppliers_detected_count"] == 2
         assert ana["clients_detected_count"] == 2
 
-        cid, fyid = _create_empty_company(client, "111222332", "SAS Test EBP")
+        cid, fyid = _create_empty_company(client, "111222345", "SAS Test EBP")
         imp = client.post(
             f"/api/companies/{cid}/v3/import-fec?fiscal_year_id={fyid}",
             files={"file": ("fec_ebp.txt", FEC_EBP_NO_AUX, "text/plain")},
@@ -224,7 +224,7 @@ def test_fec_ebp_no_aux_subaccounts_and_auto_lettrage():
         assert abs(let_res.json()["matched_amount"] - 400.0) < 0.01
 
         # Vérifier aussi le mode KEEP_RAW sur un autre dossier : les fiches ThirdParty + balance auxiliaire restent créées sans -GEN
-        cid_raw, fyid_raw = _create_empty_company(client, "111222333", "SAS Test EBP Raw")
+        cid_raw, fyid_raw = _create_empty_company(client, "111222352", "SAS Test EBP Raw")
         imp_raw = client.post(
             f"/api/companies/{cid_raw}/v3/import-fec?fiscal_year_id={fyid_raw}",
             files={"file": ("fec_ebp.txt", FEC_EBP_NO_AUX, "text/plain")},
@@ -291,7 +291,7 @@ def test_fec_non_pcg_roots_reprise_statements_and_custom_roots():
 def test_fec_other_pcg_tiers_and_anti_collision():
     with TestClient(app) as client:
         # 5. Autres comptes PCG Tiers (404, 409, 416, 419)
-        cid5, fyid5 = _create_empty_company(client, "111222334", "SAS Autres Tiers PCG")
+        cid5, fyid5 = _create_empty_company(client, "111222360", "SAS Autres Tiers PCG")
         imp5 = client.post(
             f"/api/companies/{cid5}/v3/import-fec?fiscal_year_id={fyid5}",
             files={"file": ("fec_404_416.txt", FEC_OTHER_PCG_TIERS, "text/plain")},
@@ -306,7 +306,7 @@ def test_fec_other_pcg_tiers_and_anti_collision():
         assert {"BADCLI", "ACOMPTECLI"} <= cli_codes
 
         # 6. Anti-collision : 09DUPONT et 08DUPONT ne doivent jamais fusionner lors du retrait de préfixe
-        cid6, fyid6 = _create_empty_company(client, "111222335", "SAS Anti Collision")
+        cid6, fyid6 = _create_empty_company(client, "111222378", "SAS Anti Collision")
         imp6 = client.post(
             f"/api/companies/{cid6}/v3/import-fec?fiscal_year_id={fyid6}",
             files={"file": ("fec_collision.txt", FEC_COLLISION, "text/plain")},

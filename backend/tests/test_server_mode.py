@@ -14,6 +14,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from helpers import random_siren
+
 BACKEND = Path(__file__).resolve().parents[1]
 ADMIN = {"username": "marie.ec", "password": "correct cheval pile agrafe"}
 
@@ -126,7 +128,8 @@ def test_every_api_route_requires_a_session(server):
                 continue
             for method in methods:
                 r = c.request(method.upper(), re.sub(r"\{[^}]+\}", "1", path))
-                assert r.status_code == 401, f"{method} {path} -> {r.status_code}"
+                # Webhook EDI : signé, et désactivé tant qu'aucun secret n'est configuré
+                assert r.status_code == (503 if path == "/api/edi/webhook" else 401), f"{method} {path} -> {r.status_code}"
                 checked += 1
     assert checked > 150
 
@@ -158,9 +161,39 @@ def test_collaborator_rights_and_identity(server, dossier):
     assert c.put("/api/users/1", json={"email": "x"}).status_code == 403
 
     entry = _entry(fy_id, 10, validate=True)
+    with closing(server.admin()) as a:
+        a.patch(f"/api/auth/users/{me['id']}", json={"can_validate": True}).raise_for_status()
     c.post(f"/api/companies/{company_id}/entries", json=entry, headers=fake).raise_for_status()
     block = c.get(f"/api/companies/{company_id}/paf-chain").json()["blocks"][0]
     assert (block["actor_name"], block["actor_role"]) == ("Lucas Bernard", "COLLABORATEUR")
+
+
+def test_validation_right_is_given_account_by_account(server, dossier):
+    """Sans ce droit, un collaborateur prépare des brouillards ; rien de définitif ne part de son compte."""
+    company_id, fy_id = dossier
+    root = f"/api/companies/{company_id}"
+    c = server.collaborator("zoe.col", "Zoé")
+    me = c.get("/api/auth/status").json()["user"]
+    assert me["can_validate"] is False
+    created = c.post(f"{root}/entries", json=_entry(fy_id, 12, validate=True)).json()
+    assert created["status"] == "OUVERTE"  # saisie gardée, non validée
+    lock = {"fiscal_year_id": fy_id, "period_code": "M02", "exigibilite": "DEBITS"}
+    refused = [
+        c.post(f"{root}/entries/{created['id']}/validate"),
+        c.post(f"{root}/entries/validate-batch", json={"entry_ids": [created["id"]]}),
+        c.post(f"{root}/v3/revision/tva/lock-period", json=lock),
+        c.post(f"{root}/fiscal-years/{fy_id}/close", json={}),
+        c.patch(f"/api/auth/users/{me['id']}", json={"can_validate": True}),
+    ]
+    assert [r.status_code for r in refused] == [403] * 5, [r.text for r in refused]
+    assert next(e for e in c.get(f"{root}/entries?fiscal_year_id={fy_id}").json() if e["id"] == created["id"])["status"] == "OUVERTE"
+
+    with closing(server.admin()) as a:
+        assert a.get("/api/auth/status").json()["user"]["can_validate"] is True
+        assert a.patch(f"/api/auth/users/{me['id']}", json={"can_validate": True}).json()["can_validate"] is True
+    assert c.get("/api/auth/status").json()["user"]["can_validate"] is True  # sans se reconnecter
+    assert c.post(f"{root}/entries/{created['id']}/validate").json()["status"] == "VALIDE"
+    assert c.post(f"{root}/v3/revision/tva/lock-period", json=lock).status_code == 200
 
 
 def test_collaborator_sees_only_assigned_files(server, dossier):
@@ -295,3 +328,38 @@ def test_daily_backup_and_restart(server):
         time.sleep(0.1)
     else:
         raise AssertionError("Aucune sauvegarde automatique")
+
+
+def test_signed_bank_and_edi_notifications_pass_without_a_session(server, dossier):
+    """Les partenaires n'ont pas de compte : la signature suffit, et elle seule."""
+    import json
+
+    from app.services.banking import compute_powens_hmac
+
+    cid, _ = dossier
+    with closing(server.admin()) as a:
+        conn = a.post(f"/api/companies/{cid}/banking/connections", json={"provider": "POWENS", "mode": "LIVE", "bank_name": "B", "iban": "FR76"}).json()
+    path = f"/api/companies/{cid}/banking/webhooks/powens"
+    body = json.dumps({"transactions": [{"id": 1, "date": "2025-10-09", "original_wording": "VIR", "value": 5.0, "coming": False}]}).encode()
+    day = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    good = {"BI-Signature": compute_powens_hmac("POST", path, day, body, conn["webhook_secret"]), "BI-Signature-Date": day}
+    with closing(server.client()) as c:
+        accepted = c.post(path, content=body, headers=good)
+        assert accepted.status_code == 200 and accepted.json()["inserted"] == 1, accepted.text
+        assert "HMAC" in c.post(path, content=body, headers={**good, "BI-Signature": "faux"}).json()["detail"]
+        # Sans secret configuré, le webhook EDI répond qu'il est désactivé ; aucune autre route ne s'ouvre
+        assert c.post("/api/edi/webhook", content=b"{}").status_code == 503
+        assert c.get(path).status_code == 401 and c.post(f"/api/companies/{cid}/banking/rules", json={}).status_code == 401
+
+
+def test_only_the_accountant_archives_or_deletes_a_dossier(server):
+    with closing(server.admin()) as a:
+        c = a.post("/api/companies", json={"name": "À archiver", "siren": random_siren(), "siret": "", "initial_millesime": 2025}).json()
+        url, delete = f"/api/companies/{c['id']}", {"confirm_siren": c["siren"], "accept_retention": True}
+        with closing(server.collaborator("leo.col", "Léo")) as leo:
+            assert leo.post(f"{url}/archive").status_code == 403
+            assert a.post(f"{url}/archive").status_code == 200
+            assert leo.post(f"{url}/unarchive").status_code == leo.request("DELETE", url, json=delete).status_code == 403
+            assert leo.get(url).status_code == 200 and leo.put(url, json={"name": "X"}).status_code == 409
+        assert a.request("DELETE", url, json=delete).status_code == 200
+        assert a.get(url).status_code == 404

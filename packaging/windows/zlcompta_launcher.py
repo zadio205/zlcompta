@@ -207,7 +207,10 @@ class Backend:
             "ZLCOMPTA_BUNDLED_DATA_DIR": str(root / "bundled_data"),
             "PYTHONIOENCODING": "utf-8",
         })
-        self._logfh = open(self.ddir / "logs" / "backend-stdout.log", "ab")
+        stdout_log = self.ddir / "logs" / "backend-stdout.log"
+        if stdout_log.exists() and stdout_log.stat().st_size > 5 * 1024 * 1024:
+            stdout_log.replace(stdout_log.with_suffix(".1.log"))
+        self._logfh = open(stdout_log, "ab")
         flags = 0x08000000 if IS_WINDOWS else 0  # CREATE_NO_WINDOW
         self.proc = subprocess.Popen(
             [str(exe)],

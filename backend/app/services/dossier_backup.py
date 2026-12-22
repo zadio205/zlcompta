@@ -20,12 +20,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from fastapi import HTTPException
-from sqlalchemy import Date, DateTime, delete, select
+from sqlalchemy import Date, DateTime, Text, delete, select, type_coerce
 from sqlalchemy.orm import Session
 
 from .. import database as _db_mod
-from ..database import Base
-from ..models import Company, LocalUser
+from ..database import Base, EncryptedText, guards_lifted
+from ..models import AuditChainBlock, AuditChainHead, Company, LocalUser
+from .paf import EVENT_RESTORE, append_audit_block, rebase_restored_chain, sign_existing_chain
 from .storage import get_dossier_dir, get_dossier_ged_dir, resolve_ged_path
 
 ARCHIVE_FORMAT_VERSION = 2
@@ -63,7 +64,7 @@ DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
     TableSpec("crm_pipeline_stages"),
     TableSpec("crm_automation_rules", user_cols=("membre_id",)),
     # Niveau 2
-    TableSpec("journal_entries", fk_map={"fiscal_year_id": "fiscal_years"}),
+    TableSpec("journal_entries", fk_map={"fiscal_year_id": "fiscal_years", "reversal_of_id": "journal_entries"}),
     # Niveau 2b / 3
     TableSpec("entry_lines", scope="via_entry", fk_map={"entry_id": "journal_entries"}),
     TableSpec(
@@ -206,6 +207,8 @@ def _select_table_rows(
     if "id" in table.c:
         stmt = stmt.order_by(table.c.id.asc())
 
+    # Un secret part chiffré dans l'archive : seul un poste qui a la clé peut le relire
+    stmt = stmt.with_only_columns(*(type_coerce(c, Text).label(c.name) if isinstance(c.type, EncryptedText) else c for c in table.c))
     rows = db.execute(stmt).mappings().all()
     return [{k: _serialize_value(v) for k, v in dict(r).items()} for r in rows]
 
@@ -227,6 +230,7 @@ def _delete_company_rows(db: Session, company_id: int) -> None:
     for spec in reversed(DOSSIER_TABLES_SPEC):
         table = Base.metadata.tables[spec.name]
         if spec.scope == "company":
+            db.execute(delete(AuditChainHead).where(AuditChainHead.company_id == company_id))
             db.execute(delete(table).where(table.c.id == company_id))
         elif spec.scope == "company_id":
             db.execute(delete(table).where(table.c.company_id == company_id))
@@ -237,6 +241,43 @@ def _delete_company_rows(db: Session, company_id: int) -> None:
             if opportunity_ids:
                 db.execute(delete(table).where(table.c.opportunity_id.in_(opportunity_ids)))
     db.flush()
+
+
+def _free_ids(db: Session, table, rows: List[Dict[str, Any]]) -> bool:
+    """Vrai si toutes les lignes peuvent reprendre leur identifiant d'origine : les empreintes restent alors valables."""
+    ids = [int(r["id"]) for r in rows if r.get("id") is not None]
+    return bool(ids) and not any(
+        db.execute(select(table.c.id).where(table.c.id.in_(ids[i : i + 500])).limit(1)).first() for i in range(0, len(ids), 500)
+    )
+
+
+def _chain_end(db: Session, company_id: int) -> Optional[dict]:
+    """Fin de la piste d'audit que la restauration va remplacer : elle sera citée dans la nouvelle."""
+    last = (
+        db.query(AuditChainBlock).filter(AuditChainBlock.company_id == company_id).order_by(AuditChainBlock.block_index.desc()).first()
+    )
+    return {"blocs": last.block_index, "derniere_empreinte": last.block_hash} if last else None
+
+
+def _without_duplicates(table_name: str, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Archive d'une ancienne version : un compte ou un journal en double est repris une fois, un tiers est renommé."""
+    seen = set()
+    kept = []
+    for row in rows:
+        if table_name == "accounts":
+            key = row.get("number")
+        elif table_name == "journals":
+            key = row.get("code")
+        else:
+            code, number = str(row.get("code_aux") or ""), 2
+            while (row.get("party_type"), row.get("code_aux")) in seen:
+                row = {**row, "code_aux": f"{code[:26]}-{number}"}
+                number += 1
+            key = (row.get("party_type"), row.get("code_aux"))
+        if key not in seen:
+            seen.add(key)
+            kept.append(row)
+    return kept
 
 
 def _normalize_company_ids(company_ids: Sequence[int]) -> List[int]:
@@ -254,7 +295,7 @@ def build_dossiers_backup_zip(
     db: Session,
     company_ids: Sequence[int],
     zip_path: Path,
-    app_version: str = "0.0.2",
+    app_version: str = "",
 ) -> dict:
     """Construit une archive ZIP sélective contenant strictement les dossiers demandés."""
     ordered_ids = _normalize_company_ids(company_ids)
@@ -485,118 +526,139 @@ def restore_dossiers_backup_zip(
             replaced_existing = False
 
             try:
-                if existing_by_siren is not None:
-                    target_cid = existing_by_siren.id
-                    replaced_existing = True
+                with guards_lifted(db):
+                    replaced_chain = _chain_end(db, existing_by_siren.id) if existing_by_siren is not None else None
+                    if existing_by_siren is not None:
+                        target_cid = existing_by_siren.id
+                        replaced_existing = True
+                        target_dir = Path(_db_mod.DATA_DIR) / "dossiers" / f"dossier_{target_cid}"
+                        if target_dir.exists():
+                            disk_backup_dir = tmp_root / f"_bkp_target_{target_cid}"
+                            shutil.copytree(target_dir, disk_backup_dir)
+                        _delete_company_rows(db, target_cid)
+                    else:
+                        src_id_occupied = db.query(Company).filter(Company.id == src_cid).first() is not None
+                        target_cid = None if src_id_occupied else src_cid
+
+                    id_maps: Dict[str, Dict[int, int]] = {spec.name: {} for spec in DOSSIER_TABLES_SPEC}
+
+                    # 1. Insertion de la ligne `companies`
+                    comp_table = Base.metadata.tables["companies"]
+                    comp_payload = {
+                        col.name: _deserialize_value(col, src_company.get(col.name))
+                        for col in comp_table.columns
+                        if col.name in src_company and col.name != "id"
+                    }
+                    if target_cid is not None:
+                        comp_payload["id"] = target_cid
+                    res = db.execute(comp_table.insert().values(**comp_payload))
+                    new_company_id = int(res.inserted_primary_key[0])
+                    id_maps["companies"][src_cid] = new_company_id
+                    target_cid = new_company_id
+
+                    # Dossier physique cible préparé
                     target_dir = Path(_db_mod.DATA_DIR) / "dossiers" / f"dossier_{target_cid}"
+                    target_ged_dir = target_dir / "ged"
                     if target_dir.exists():
-                        disk_backup_dir = tmp_root / f"_bkp_target_{target_cid}"
-                        shutil.copytree(target_dir, disk_backup_dir)
-                    _delete_company_rows(db, target_cid)
-                else:
-                    src_id_occupied = db.query(Company).filter(Company.id == src_cid).first() is not None
-                    target_cid = None if src_id_occupied else src_cid
+                        shutil.rmtree(target_dir)
+                    target_ged_dir.mkdir(parents=True, exist_ok=True)
 
-                id_maps: Dict[str, Dict[int, int]] = {spec.name: {} for spec in DOSSIER_TABLES_SPEC}
+                    # Copie des pièces GED depuis l'archive vers `dossiers/dossier_<target_cid>/ged/`
+                    arc_ged_dir = dossier_arc_dir / "ged"
+                    restored_ged_files = 0
+                    if arc_ged_dir.is_dir():
+                        for f in arc_ged_dir.rglob("*"):
+                            if f.is_file():
+                                rel = f.relative_to(arc_ged_dir)
+                                dst = target_ged_dir / rel
+                                dst.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(f, dst)
+                                restored_ged_files += 1
 
-                # 1. Insertion de la ligne `companies`
-                comp_table = Base.metadata.tables["companies"]
-                comp_payload = {
-                    col.name: _deserialize_value(col, src_company.get(col.name))
-                    for col in comp_table.columns
-                    if col.name in src_company and col.name != "id"
-                }
-                if target_cid is not None:
-                    comp_payload["id"] = target_cid
-                res = db.execute(comp_table.insert().values(**comp_payload))
-                new_company_id = int(res.inserted_primary_key[0])
-                id_maps["companies"][src_cid] = new_company_id
-                target_cid = new_company_id
-
-                # Dossier physique cible préparé
-                target_dir = Path(_db_mod.DATA_DIR) / "dossiers" / f"dossier_{target_cid}"
-                target_ged_dir = target_dir / "ged"
-                if target_dir.exists():
-                    shutil.rmtree(target_dir)
-                target_ged_dir.mkdir(parents=True, exist_ok=True)
-
-                # Copie des pièces GED depuis l'archive vers `dossiers/dossier_<target_cid>/ged/`
-                arc_ged_dir = dossier_arc_dir / "ged"
-                restored_ged_files = 0
-                if arc_ged_dir.is_dir():
-                    for f in arc_ged_dir.rglob("*"):
-                        if f.is_file():
-                            rel = f.relative_to(arc_ged_dir)
-                            dst = target_ged_dir / rel
-                            dst.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(f, dst)
-                            restored_ged_files += 1
-
-                # 2. Insertion des autres tables dans l'ordre topologique
-                for spec in DOSSIER_TABLES_SPEC[1:]:
-                    rows = tables_data.get(spec.name) or []
-                    if not rows:
-                        continue
-                    table = Base.metadata.tables[spec.name]
-                    has_pk_id = "id" in table.c
-
-                    for raw_row in rows:
-                        row = dict(raw_row)
-                        old_id = row.get("id")
-                        archive_ged_rel = row.pop("_archive_ged_rel", None)
-
-                        payload: Dict[str, Any] = {}
-                        for col in table.columns:
-                            cname = col.name
-                            if cname == "id":
-                                continue
-                            if cname not in row:
-                                continue
-                            val = row[cname]
-
-                            if cname == "company_id":
-                                val = target_cid if val is not None else None
-                            elif cname in spec.fk_map and val is not None:
-                                ref_table = spec.fk_map[cname]
-                                mapped = id_maps.get(ref_table, {}).get(int(val))
-                                if mapped is None and col.nullable:
-                                    val = None
-                                elif mapped is not None:
-                                    val = mapped
-                                elif spec.name == "crm_opportunity_history" and cname in (
-                                    "stage_before_id",
-                                    "stage_after_id",
-                                ):
-                                    val = int(val)
-                            elif cname in spec.user_cols and val is not None:
-                                if int(val) not in valid_user_ids:
-                                    if not col.nullable:
-                                        payload = None  # type: ignore[assignment]
-                                        break
-                                    val = None
-
-                            payload[cname] = _deserialize_value(col, val)
-
-                        if payload is None:
+                    # 2. Insertion des autres tables dans l'ordre topologique
+                    for spec in DOSSIER_TABLES_SPEC[1:]:
+                        rows = tables_data.get(spec.name) or []
+                        if spec.name in ("accounts", "journals", "third_parties"):
+                            rows = _without_duplicates(spec.name, rows)
+                        if not rows:
                             continue
+                        table = Base.metadata.tables[spec.name]
+                        has_pk_id = "id" in table.c
+                        keep_ids = has_pk_id and _free_ids(db, table, rows)
 
-                        if spec.name == "ged_documents":
-                            if archive_ged_rel:
-                                rel_clean = archive_ged_rel[4:] if archive_ged_rel.startswith("ged/") else archive_ged_rel
-                                candidate_dst = (target_ged_dir / rel_clean).resolve()
-                                if candidate_dst.is_relative_to(target_ged_dir.resolve()):
-                                    payload["file_path"] = str(candidate_dst)
-                            else:
-                                # Repli : pointer vers le nom de fichier dans le nouveau dossier GED
-                                old_name = Path(str(payload.get("file_path") or "")).name
-                                if old_name:
-                                    payload["file_path"] = str((target_ged_dir / old_name).resolve())
+                        for raw_row in rows:
+                            row = dict(raw_row)
+                            old_id = row.get("id")
+                            archive_ged_rel = row.pop("_archive_ged_rel", None)
 
-                        ins = db.execute(table.insert().values(**payload))
-                        if has_pk_id and old_id is not None:
-                            new_id = int(ins.inserted_primary_key[0])
-                            id_maps[spec.name][int(old_id)] = new_id
+                            payload: Dict[str, Any] = {}
+                            for col in table.columns:
+                                cname = col.name
+                                if cname == "id":
+                                    if keep_ids:
+                                        payload["id"] = int(old_id)
+                                    continue
+                                if cname not in row:
+                                    continue
+                                val = row[cname]
 
+                                if cname == "company_id":
+                                    val = target_cid if val is not None else None
+                                elif cname in spec.fk_map and val is not None:
+                                    ref_table = spec.fk_map[cname]
+                                    mapped = id_maps.get(ref_table, {}).get(int(val))
+                                    if mapped is None and col.nullable:
+                                        val = None
+                                    elif mapped is not None:
+                                        val = mapped
+                                    elif spec.name == "crm_opportunity_history" and cname in (
+                                        "stage_before_id",
+                                        "stage_after_id",
+                                    ):
+                                        val = int(val)
+                                elif cname in spec.user_cols and val is not None:
+                                    if int(val) not in valid_user_ids:
+                                        if not col.nullable:
+                                            payload = None  # type: ignore[assignment]
+                                            break
+                                        val = None
+
+                                payload[cname] = _deserialize_value(col, val)
+
+                            if payload is None:
+                                continue
+
+                            if spec.name == "ged_documents":
+                                if archive_ged_rel:
+                                    rel_clean = archive_ged_rel[4:] if archive_ged_rel.startswith("ged/") else archive_ged_rel
+                                    candidate_dst = (target_ged_dir / rel_clean).resolve()
+                                    if candidate_dst.is_relative_to(target_ged_dir.resolve()):
+                                        payload["file_path"] = str(candidate_dst)
+                                else:
+                                    # Repli : pointer vers le nom de fichier dans le nouveau dossier GED
+                                    old_name = Path(str(payload.get("file_path") or "")).name
+                                    if old_name:
+                                        payload["file_path"] = str((target_ged_dir / old_name).resolve())
+
+                            ins = db.execute(table.insert().values(**payload))
+                            if has_pk_id and old_id is not None:
+                                new_id = int(ins.inserted_primary_key[0])
+                                id_maps[spec.name][int(old_id)] = new_id
+
+
+                    # 3. Piste d'audit : empreintes adaptées si les identifiants ont changé, puis trace de la restauration
+                    db.expire_all()
+                    entry_ids, year_ids = id_maps["journal_entries"], id_maps["fiscal_years"]
+                    if target_cid != src_cid or any(o != n for ids in (entry_ids, year_ids) for o, n in ids.items()):
+                        rebase_restored_chain(db, target_cid, src_cid, entry_ids, year_ids)
+                    sign_existing_chain(db, target_cid)
+                    append_audit_block(
+                        db,
+                        company_id=target_cid,
+                        event_type=EVENT_RESTORE,
+                        reference=f"DOSSIER-{src_siren}",
+                        payload={"sauvegarde_du": manifest.get("created_at"), "dossier_d_origine": src_cid, "piste_remplacee": replaced_chain},
+                    )
                 db.commit()
                 restored_dossiers.append(
                     {

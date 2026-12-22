@@ -3,9 +3,11 @@ import logging
 import os
 import threading
 import time
+from pathlib import Path
 
 from ..database import BACKUPS_DIR, SessionLocal
 from ..models import Company
+from .backup_vault import VaultError, check_backup, copy_latest_if_due
 
 logger = logging.getLogger("zlcompta.sauvegarde")
 
@@ -16,20 +18,39 @@ _CHECK_EVERY_SECONDS = 900
 _thread: threading.Thread | None = None
 
 
+def _latest() -> Path | None:
+    return max(BACKUPS_DIR.glob(f"{AUTO_BACKUP_PREFIX}-*.zip"), key=lambda p: p.stat().st_mtime, default=None)
+
+
 def backup_if_due() -> str | None:
     """Crée la sauvegarde du jour si la dernière a plus de 24 heures. Rien à faire sur une base vide."""
     from ..routers.system import _rotate_backups, create_local_snapshot
 
-    latest = max((p.stat().st_mtime for p in BACKUPS_DIR.glob(f"{AUTO_BACKUP_PREFIX}-*.zip")), default=0)
-    if time.time() - latest < AUTO_BACKUP_EVERY_SECONDS:
+    latest = _latest()
+    if latest is not None and time.time() - latest.stat().st_mtime < AUTO_BACKUP_EVERY_SECONDS:
         return None
     with SessionLocal() as db:
         if db.query(Company.id).first() is None:
             return None
     info = create_local_snapshot(prefix=AUTO_BACKUP_PREFIX)
+    try:
+        check_backup(Path(info["path"]))
+    except Exception:
+        # Gardée sous un autre nom : elle ne compte pas comme sauvegarde du jour et la rotation garde les bonnes
+        Path(info["path"]).rename(Path(info["path"]).with_suffix(".abimee"))
+        raise
     _rotate_backups()
     logger.info("Sauvegarde automatique : %s", info["filename"])
     return info["filename"]
+
+
+def run_once() -> None:
+    backup_if_due()
+    try:
+        if copy_latest_if_due(_latest()):
+            logger.info("Sauvegarde copiée, chiffrée, dans le dossier externe")
+    except VaultError as exc:
+        logger.warning("Copie externe : %s", exc)  # affiché aussi dans l'écran Sauvegarde
 
 
 def start_auto_backup() -> None:
@@ -40,7 +61,7 @@ def start_auto_backup() -> None:
     def loop() -> None:
         while True:
             try:
-                backup_if_due()
+                run_once()
             except Exception:
                 logger.exception("Échec de la sauvegarde automatique")
             time.sleep(_CHECK_EVERY_SECONDS)
