@@ -17,6 +17,7 @@ import pytest  # noqa: E402  (après le choix du dossier de données)
 @pytest.fixture(scope="module", autouse=True)
 def fresh_database():
     """Base neuve pour chaque fichier de tests : leur ordre n'a plus d'importance."""
+    import app.models  # noqa: F401  (déclare les tables, même si le fichier de tests est lancé seul)
     from app.database import DB_PATH, Base, engine
 
     engine.dispose()
