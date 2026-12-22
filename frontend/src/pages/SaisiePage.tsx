@@ -547,6 +547,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
       {/* Mode 3: Éditeur d'écriture libre & Extourne */}
       {editorState && (
         <EcritureEditorModal
+          key={`${editorState.entry?.id ?? ''}-${editorState.duplicateFrom?.id ?? ''}`}
           company={company}
           fy={fy}
           accounts={accounts}
@@ -556,6 +557,11 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
           duplicateFrom={editorState.duplicateFrom}
           onClose={() => setEditorState(null)}
           onSaved={loadAll}
+          onDuplicate={(entry) => setEditorState({ duplicateFrom: entry })}
+          onDelete={(entry) => {
+            setEditorState(null)
+            setDeleteTarget(entry)
+          }}
         />
       )}
 

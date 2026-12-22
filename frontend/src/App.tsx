@@ -119,13 +119,22 @@ export function App({ session }: { session: ServerSession | null }) {
       setAnomalies(null)
       return
     }
-    anomaliesFor.current = { key: `${cid}-${fid}`, writes: writesCount(), at: Date.now() }
+    const request = { key: `${cid}-${fid}`, writes: writesCount(), at: Date.now() }
+    anomaliesFor.current = request
     setAnomaliesLoading(true)
     api
       .getCompanyAnomalies(cid, fid)
-      .then((res) => setAnomalies(res))
-      .catch(() => {})
-      .finally(() => setAnomaliesLoading(false))
+      .then((res) => {
+        // Une réponse en retard ne doit pas remplacer celle du dossier ouvert entre-temps
+        if (anomaliesFor.current === request) setAnomalies(res)
+      })
+      .catch(() => {
+        // Échec : le contrôle sera redemandé au prochain changement de page
+        if (anomaliesFor.current === request) request.at = 0
+      })
+      .finally(() => {
+        if (anomaliesFor.current === request) setAnomaliesLoading(false)
+      })
   }
 
   // Le contrôle relit tout le dossier : on ne le refait en changeant de page que si quelque chose a été

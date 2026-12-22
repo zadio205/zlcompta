@@ -25,7 +25,7 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
     anomalies_count: 0,
   })
   const [gl, setGl] = useState<any[] | null>(null)
-  const [expanded, setExpanded] = useState<string[]>([])
+  const [glVisible, setGlVisible] = useState<Record<string, number>>({})
   const [auxData, setAuxData] = useState<any>(null)
   const [accounts, setAccounts] = useState<Account[]>([])
   const [search, setSearch] = useState('')
@@ -52,7 +52,7 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
 
   useEffect(() => {
     setGl(null)
-    setExpanded([])
+    setGlVisible({})
     setSelectedLines([])
     load()
   }, [company.id, fy.id])
@@ -309,7 +309,8 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
             .map((acc) => {
               const movs = onlyUnmatchedGl ? acc.movements.filter((m: any) => !m.ecriture_let) : acc.movements
               if (onlyUnmatchedGl && movs.length === 0) return null
-              const shown = expanded.includes(acc.account_num) ? movs : movs.slice(0, GL_ROWS)
+              const visible = glVisible[acc.account_num] || GL_ROWS
+              const shown = movs.slice(0, visible)
               return (
                 <div
                   key={acc.account_num}
@@ -401,10 +402,10 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
                   {shown.length < movs.length && (
                     <button
                       type="button"
-                      onClick={() => setExpanded((prev) => [...prev, acc.account_num])}
+                      onClick={() => setGlVisible((prev) => ({ ...prev, [acc.account_num]: visible + GL_ROWS }))}
                       className="w-full px-4 py-2 text-xs font-semibold text-pistache-800 dark:text-pistache-300 border-t border-[#eef3e8] dark:border-forest-800 hover:bg-[#fafcf8] cursor-pointer"
                     >
-                      Afficher les {movs.length - shown.length} mouvements suivants
+                      Afficher la suite ({shown.length} sur {movs.length})
                     </button>
                   )}
                 </div>

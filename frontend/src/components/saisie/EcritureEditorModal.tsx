@@ -48,6 +48,8 @@ interface Props {
   duplicateFrom?: JournalEntry | null
   onClose: () => void
   onSaved: () => Promise<void> | void
+  onDuplicate: (entry: JournalEntry) => void
+  onDelete: (entry: JournalEntry) => void
 }
 
 export const EcritureEditorModal: React.FC<Props> = ({
@@ -60,6 +62,8 @@ export const EcritureEditorModal: React.FC<Props> = ({
   duplicateFrom = null,
   onClose,
   onSaved,
+  onDuplicate,
+  onDelete,
 }) => {
   const source = entry || duplicateFrom
   const isEditing = Boolean(entry)
@@ -533,6 +537,30 @@ export const EcritureEditorModal: React.FC<Props> = ({
             </div>
           )}
         </div>
+
+        {/* Sur téléphone, la liste n'a pas de colonne d'actions : elles sont ici */}
+        {entry && (
+          <div className="md:hidden px-5 py-2.5 border-t border-[#e6ece0] dark:border-forest-800 flex items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDuplicate(entry)}
+              className="px-3 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 font-semibold cursor-pointer"
+            >
+              Dupliquer
+            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onDelete(entry)}
+                className="px-3 py-1.5 rounded-xl border border-red-200 text-red-600 font-semibold cursor-pointer"
+              >
+                Supprimer
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Footer */}
         <div className="px-5 py-3 bg-[#fafcf8] dark:bg-forest-950 border-t border-[#e6ece0] dark:border-forest-800 flex items-center justify-between gap-2">
