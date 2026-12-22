@@ -1404,91 +1404,9 @@ export const api = {
     use_ai_for_ocr?: boolean
     accept_external?: boolean
   }) => request<any>('/ai/config', { method: 'PUT', body: JSON.stringify(data) }),
-  discoverAiModels: async (data: { provider_type?: string; base_url?: string; api_key?: string }) => {
-    const res = await request<any>('/ai/models/discover', { method: 'POST', body: JSON.stringify(data) })
-    if (res?.connected && Array.isArray(res?.models) && res.models.length > 0) {
-      return res
-    }
-
-    // Secours direct navigateur pour les serveurs locaux (Ollama / LM Studio / vLLM) si le backend est isolé par proxy/sandbox
-    const ptype = data.provider_type || 'ollama'
-    if (ptype === 'ollama' || ptype === 'lmstudio' || ptype === 'local_openai') {
-      const rawUrl = (
-        data.base_url ||
-        (ptype === 'ollama'
-          ? 'http://127.0.0.1:11434'
-          : ptype === 'lmstudio'
-            ? 'http://127.0.0.1:1234/v1'
-            : 'http://127.0.0.1:8080/v1')
-      ).replace(/\/+$/, '')
-      const rootUrl = rawUrl.endsWith('/v1') ? rawUrl.slice(0, -3) : rawUrl
-      const t0 = performance.now()
-      const found: Array<{ id: string; label: string }> = []
-
-      try {
-        if (ptype === 'ollama') {
-          for (const ep of [`${rootUrl}/api/tags`, 'http://localhost:11434/api/tags']) {
-            try {
-              const r = await fetch(ep)
-              if (!r.ok) continue
-              const json = await r.json()
-              for (const m of json?.models || []) {
-                const mid = String(m?.name || m?.model || '').trim()
-                if (!mid) continue
-                const sz = typeof m?.size === 'number' && m.size > 0 ? ` (${(m.size / 1024 ** 3).toFixed(1)} Go)` : ''
-                found.push({ id: mid, label: `${mid}${sz}` })
-              }
-              if (found.length > 0) break
-            } catch {
-              // essaie endpoint suivant
-            }
-          }
-        } else {
-          const endpoints =
-            ptype === 'lmstudio'
-              ? [`${rootUrl}/api/v0/models`, `${rootUrl}/v1/models`, `${rawUrl}/models`]
-              : [`${rawUrl}/models`, `${rootUrl}/v1/models`]
-          const seen = new Set<string>()
-          for (const ep of endpoints) {
-            try {
-              const r = await fetch(ep, {
-                headers: data.api_key ? { Authorization: `Bearer ${data.api_key}` } : undefined,
-              })
-              if (!r.ok) continue
-              const json = await r.json()
-              for (const m of json?.data || []) {
-                const mid = String(m?.id || '').trim()
-                if (!mid || seen.has(mid)) continue
-                if (String(m?.type || '').toLowerCase() === 'embeddings') continue
-                seen.add(mid)
-                const tag = String(m?.state || '').toLowerCase() === 'loaded' ? ' • chargé' : ''
-                found.push({ id: mid, label: `${mid}${tag}` })
-              }
-              if (found.length > 0) break
-            } catch {
-              // essaie endpoint suivant
-            }
-          }
-        }
-      } catch {
-        // ignore
-      }
-
-      if (found.length > 0) {
-        found.sort((a, b) => a.id.localeCompare(b.id))
-        const latency = Math.round(performance.now() - t0)
-        return {
-          connected: true,
-          source: 'BROWSER_LOCAL',
-          latency_ms: latency,
-          models: found,
-          message: `${found.length} modèle(s) local/locaux détecté(s) automatiquement (${latency} ms) ✓`,
-        }
-      }
-    }
-
-    return res
-  },
+  // Le moteur cherche lui-même les modèles, y compris locaux : le navigateur n'a pas le droit de les joindre
+  discoverAiModels: (data: { provider_type?: string; base_url?: string; api_key?: string }) =>
+    request<any>('/ai/models/discover', { method: 'POST', body: JSON.stringify(data) }),
   aiChat: (data: {
     company_id?: number | null
     fiscal_year_id?: number | null

@@ -134,6 +134,8 @@ try {
   })
 
   await step('IA en ligne : l’accord est demandé, et non coché d’avance', async () => {
+    // Comme sur un poste sans IA locale, même si celui qui lance le test en a une
+    await page.route('**/api/ai/models/discover', (r) => r.fulfill({ json: { connected: false, models: [], message: 'Aucune IA locale' } }))
     await page.reload({ waitUntil: 'networkidle' })
     await page.getByTitle("Ouvrir l'Agent IA multi-modules (Cloud & Local)").click()
     await page.getByRole('button', { name: /Fournisseurs|Configuration|Modèle/ }).first().click()
