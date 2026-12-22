@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,28 +10,26 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.exc import StatementError
+from starlette.concurrency import run_in_threadpool
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
 from .access import LocalAccessMiddleware, dev_origin_regex
 from .actor import set_current_actor
 from .auth.context import is_server_mode
 from .auth.middleware import ServerAuthMiddleware
 from .auth.service import prepare_first_start
-from .database import (
-    Base,
-    NotANumber,
-    SessionLocal,
-    clear_unreadable_amounts,
-    create_validated_num_index,
-    engine,
-    release_missing_entry_links,
-)
+from .database import NotANumber, SessionLocal
+from .limits import BodyLimitMiddleware
+from .migrations import SCHEMA_VERSION, open_database
 from .routers import accounting, ai_agent, assets_tax_pdf, auth, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite, veille
 from .seed import seed_database
 from .services.auto_backup import start_auto_backup
-from .services.data_checkup import remove_empty_duplicates
+from .services.dossier_lifecycle import archived_refusal
 from .services.ged_ocr import relink_moved_documents
 from .services.storage import migrate_ged_to_dossier_layout
 from .services.veille.scheduler import start_scheduler, stop_scheduler
+
+logger = logging.getLogger("zlcompta")
 
 
 def _should_seed_demo() -> bool:
@@ -55,96 +54,9 @@ def _resolve_static_dir() -> Path | None:
     return None
 
 
-def _run_lightweight_migrations():
-    """Ajoute les colonnes récentes sur les bases SQLite déjà existantes sans perte de données."""
-    from sqlalchemy import text
-
-    with engine.connect() as conn:
-        cols = [row[1] for row in conn.execute(text("PRAGMA table_info(local_users)")).fetchall()]
-        if cols and "avatar_url" not in cols:
-            conn.execute(text("ALTER TABLE local_users ADD COLUMN avatar_url TEXT DEFAULT ''"))
-            conn.commit()
-        credential_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(user_credentials)")).fetchall()]
-        if credential_cols and "all_dossiers" not in credential_cols:
-            # Les comptes créés avant les droits par dossier voyaient tout : ils gardent cet accès
-            conn.execute(text("ALTER TABLE user_credentials ADD COLUMN all_dossiers BOOLEAN NOT NULL DEFAULT 1"))
-            conn.commit()
-        entry_line_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(entry_lines)")).fetchall()]
-        if entry_line_cols:
-            conn.execute(text("UPDATE entry_lines SET ecriture_let = '' WHERE ecriture_let IS NULL"))
-            conn.execute(text("UPDATE entry_lines SET comp_aux_num = '' WHERE comp_aux_num IS NULL"))
-            conn.execute(text("UPDATE entry_lines SET comp_aux_lib = '' WHERE comp_aux_lib IS NULL"))
-            conn.execute(text("UPDATE entry_lines SET idevise = '' WHERE idevise IS NULL"))
-            conn.commit()
-        for table, col_name, col_def in (
-            ("journal_entries", "origin_num", "VARCHAR(60) DEFAULT ''"),
-            ("journal_entries", "origin_valid_date", "DATE"),
-            ("bank_transactions", "bank_account", "VARCHAR(20) DEFAULT '512000'"),
-        ):
-            existing = [row[1] for row in conn.execute(text(f"PRAGMA table_info({table})")).fetchall()]
-            if existing and col_name not in existing:
-                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"))
-        conn.commit()
-        loan_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(loans)")).fetchall()]
-        if loan_cols:
-            for col_name, col_def in (
-                ("account_bank", "VARCHAR(20) DEFAULT '512000'"),
-                ("account_icne", "VARCHAR(20) DEFAULT '168840'"),
-                ("journal_code", "VARCHAR(10) DEFAULT 'BQ'"),
-                ("icne_journal_code", "VARCHAR(10) DEFAULT 'OD'"),
-                ("custom_schedule_json", "TEXT DEFAULT ''"),
-            ):
-                if col_name not in loan_cols:
-                    conn.execute(text(f"ALTER TABLE loans ADD COLUMN {col_name} {col_def}"))
-            conn.commit()
-        leasing_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(leasing_contracts)")).fetchall()]
-        if leasing_cols:
-            for col_name, col_def in (
-                ("account_tva", "VARCHAR(20) DEFAULT '445660'"),
-                ("account_counterparty", "VARCHAR(20) DEFAULT '401000'"),
-                ("account_deposit", "VARCHAR(20) DEFAULT '275000'"),
-                ("account_option_asset", "VARCHAR(20) DEFAULT '218200'"),
-                ("tva_rate", "FLOAT DEFAULT 20.0"),
-                ("journal_code", "VARCHAR(10) DEFAULT 'AC'"),
-                ("custom_schedule_json", "TEXT DEFAULT ''"),
-            ):
-                if col_name not in leasing_cols:
-                    conn.execute(text(f"ALTER TABLE leasing_contracts ADD COLUMN {col_name} {col_def}"))
-            conn.commit()
-        bank_conn_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(bank_connections)")).fetchall()]
-        if bank_conn_cols:
-            for col_name, col_def in (
-                ("account_num", "VARCHAR(20) DEFAULT '512000'"),
-                ("config_client_secret", "VARCHAR(200) DEFAULT ''"),
-                ("access_token", "TEXT DEFAULT ''"),
-                ("powens_account_id", "VARCHAR(80) DEFAULT ''"),
-                ("redirect_uri", "VARCHAR(300) DEFAULT ''"),
-            ):
-                if col_name not in bank_conn_cols:
-                    conn.execute(text(f"ALTER TABLE bank_connections ADD COLUMN {col_name} {col_def}"))
-            conn.commit()
-
-
-        if [row[1] for row in conn.execute(text("PRAGMA table_info(bank_connections)")).fetchall()]:
-            # L'ancien secret par défaut est public (dépôt ouvert) : chaque connexion reçoit le sien
-            conn.execute(
-                text(
-                    "UPDATE bank_connections SET webhook_secret = lower(hex(randomblob(32))) "
-                    "WHERE webhook_secret IS NULL OR webhook_secret IN ('', 'zlcompta-local-hmac-secret')"
-                )
-            )
-            conn.commit()
-        create_validated_num_index(conn)
-        release_missing_entry_links(conn)
-        clear_unreadable_amounts(conn)
-    with SessionLocal() as db:
-        remove_empty_duplicates(db)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    _run_lightweight_migrations()
+    open_database()
     db = SessionLocal()
     try:
         seed_database(db, seed_demo=_should_seed_demo())
@@ -164,7 +76,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="ZLCompta API — Suite Comptable & Fiscale Française Nouvelle Génération",
-    version="0.0.2",
+    version=system.APP_VERSION,
     description="PCG 2025 (ANC 2022-06), Millésimes 2024-2026, EDI-TDFC/TVA/PAIEMENT EDIFACT D00B, FEC 18 colonnes, Audit Benford, PAF SHA-256, Continuous Accounting, Dual-Ledger IFRS, Carbone/CARE & Factur-X.",
     lifespan=lifespan,
 )
@@ -181,17 +93,41 @@ async def refuse_invalid_request(_request: Request, exc: RequestValidationError)
 async def refuse_unreadable_amount(_request: Request, exc: StatementError):
     if isinstance(exc.orig, NotANumber):
         return JSONResponse(status_code=400, content={"detail": str(exc.orig)})
+    if isinstance(exc, OperationalError) and "locked" in str(exc.orig).lower():
+        # Un autre poste enregistre depuis plus longtemps que l'attente permise : rien n'a été écrit, on peut recommencer
+        return JSONResponse(
+            status_code=503,
+            headers={"Retry-After": "5"},
+            content={"detail": "Une opération longue est en cours sur un autre poste. Rien n'a été enregistré : réessayez dans quelques secondes."},
+        )
+    if isinstance(exc, IntegrityError):
+        reason = str(exc.orig)
+        if reason.startswith("UNIQUE"):
+            return JSONResponse(status_code=409, content={"detail": "Cet élément existe déjà. Rien n'a été enregistré."})
+        if not reason.startswith(("FOREIGN KEY", "NOT NULL", "CHECK")):  # message d'une protection de la base
+            return JSONResponse(status_code=409, content={"detail": f"Refusé : {reason}."})
     raise exc
+
+
+app.add_middleware(BodyLimitMiddleware)
+
+
+def _archived_refusal(method: str, path: str) -> str | None:
+    if method in ("GET", "HEAD", "OPTIONS") or not path.startswith("/api/companies/"):
+        return None
+    with SessionLocal() as db:
+        return archived_refusal(db, method, path)
 
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     set_current_actor(request.headers.get("X-ZL-Actor"), request.headers.get("X-ZL-Role"))
-    response = await call_next(request)
+    refusal = await run_in_threadpool(_archived_refusal, request.method, request.url.path)
+    response = JSONResponse(status_code=409, content={"detail": refusal}) if refusal else await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
-    if is_server_mode():
-        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
     return response
 
 
@@ -234,14 +170,40 @@ app.include_router(veille.router)
 
 @app.get("/api/health")
 def health():
+    """Répond « ok » seulement si la base se lit et correspond à cette version."""
+    try:
+        with SessionLocal() as db:
+            version = db.execute(text("PRAGMA user_version")).scalar()
+            db.execute(text("SELECT id FROM companies LIMIT 1")).first()
+    except Exception:
+        logger.exception("Base de données illisible")
+        return JSONResponse(status_code=503, content={"status": "error", "app": "ZLCompta", "detail": "Base de données illisible."})
+    if version != SCHEMA_VERSION:
+        return JSONResponse(status_code=503, content={"status": "error", "app": "ZLCompta", "detail": "Base de données d'une autre version."})
     return {
         "status": "ok",
         "app": "ZLCompta",
-        "version": "0.0.2",
+        "version": system.APP_VERSION,
         "environment": os.environ.get("ZLCOMPTA_ENV", "development"),
         "standard": "PCG 2025 (ANC 2022-06)",
     }
 
+
+# La page ne charge que ses propres scripts : un nom de tiers ou une pièce piégée ne peut rien exécuter.
+# Autres adresses : polices, et annuaires publics des entreprises utilisés pour préremplir un dossier.
+_PAGE_POLICY = "; ".join((
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
+    "img-src 'self' data: blob:",
+    "connect-src 'self' blob: https://recherche-entreprises.api.gouv.fr https://data.economie.gouv.fr",
+    "frame-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'self'",
+))
 
 _STATIC_DIR = _resolve_static_dir()
 if _STATIC_DIR is not None:
@@ -254,9 +216,9 @@ if _STATIC_DIR is not None:
         if full_path.startswith("api/") or full_path == "api":
             raise HTTPException(status_code=404, detail="Endpoint introuvable")
         candidate = (_STATIC_DIR / full_path).resolve()
-        if full_path and str(candidate).startswith(str(_STATIC_DIR.resolve())) and candidate.is_file():
+        if full_path and candidate.is_relative_to(_STATIC_DIR.resolve()) and candidate.is_file():
             return FileResponse(candidate)
         return FileResponse(
             _STATIC_DIR / "index.html",
-            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Content-Security-Policy": _PAGE_POLICY},
         )

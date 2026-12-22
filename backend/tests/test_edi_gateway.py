@@ -97,7 +97,7 @@ def test_liasse_builder_all_four_regimes_2026():
         {"account_num": "281830", "debit": 0.0, "credit": 8000.0},
         {"account_num": "512000", "debit": 57000.0, "credit": 0.0},
     ]
-    dec_bnc = EdiDeclarant(siren="812345678", name="Dr Alice Martin (BNC)", rof="BNC1")
+    dec_bnc = EdiDeclarant(siren="812345676", name="Dr Alice Martin (BNC)", rof="BNC1")
     pivot_bnc, rep_bnc = builder.build_with_report(
         balance=bal_bnc,
         millesime=2026,

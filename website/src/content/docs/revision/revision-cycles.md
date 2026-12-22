@@ -39,7 +39,7 @@ Les écritures de fin d'exercice. Voir aussi [Clôture continue & Cash](../../go
 
 Choisissez la période (mois, trimestre ou exercice) et l'exigibilité : **débits** ou **encaissements**. Sur les encaissements, la TVA est due à la date du règlement lettré avec la facture ; un avertissement signale les encaissements qui ne sont lettrés avec aucune facture. Les taux de La Réunion, de la Guadeloupe et de la Martinique sont reconnus.
 
-Le **cadrage de TVA** compare, taux par taux, la TVA théorique calculée sur les comptes de produits (classe 7) avec la TVA collectée, et le reste à déclarer sur la CA3. Un écart à justifier est signalé ; ZLCompta peut générer l'OD de régularisation. Les périodes déclarées peuvent être verrouillées.
+Le **cadrage de TVA** compare, taux par taux, la TVA théorique calculée sur les comptes de produits (classe 7) avec la TVA collectée, et le reste à déclarer sur la CA3. Un écart à justifier est signalé ; ZLCompta peut générer l'OD de régularisation. Les périodes déclarées peuvent être verrouillées : factures, règlements et comptes de TVA n'y changent plus. Les écritures d'inventaire (amortissements, provisions, charges constatées d'avance...), la validation des brouillards et la clôture restent possibles.
 
 ## Imports & Lettrage
 

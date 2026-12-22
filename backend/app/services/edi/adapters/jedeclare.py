@@ -6,11 +6,18 @@ Adaptateur WebService `jedeclare.com` (`JeDeclareAdapter`) :
 """
 import base64
 import hashlib
-import uuid
 from datetime import datetime, timezone
 from typing import Optional
 import httpx
-from .base import EdiAckRecord, EdiAdapterTransportError, EdiProviderAdapter, EdiSendResponse
+from .base import (
+    ACK_STATUS,
+    EdiAckRecord,
+    EdiAdapterTransportError,
+    EdiProviderAdapter,
+    EdiSendResponse,
+    post_deposit,
+    read_acknowledgement,
+)
 
 
 class JeDeclareAdapter(EdiProviderAdapter):
@@ -48,9 +55,9 @@ class JeDeclareAdapter(EdiProviderAdapter):
                 raise EdiAdapterTransportError(
                     "Identifiant et mot de passe jedeclare.com obligatoires en mode PRODUCTION."
                 )
-            try:
+            def send() -> httpx.Response:
                 with httpx.Client(timeout=30.0) as client:
-                    resp = client.post(
+                    return client.post(
                         f"{self.endpoint_url}/edificas/{flow_u.lower()}/deposit",
                         headers=self._auth_headers(),
                         files={"file": (filename, edi_content.encode("utf-8"), "application/edifact")},
@@ -60,17 +67,13 @@ class JeDeclareAdapter(EdiProviderAdapter):
                             "partner_number": self.partner_number,
                         },
                     )
-                    resp.raise_for_status()
-                    body = resp.json()
-            except httpx.HTTPError as exc:
-                raise EdiAdapterTransportError(f"Erreur WebService jedeclare.com : {exc}") from exc
 
-            tracking_id = str(body.get("tracking_id") or body.get("id_depot") or f"JDC-{uuid.uuid4().hex[:10].upper()}")
+            tracking_id, body = post_deposit("jedeclare.com", send, ("tracking_id", "id_depot"))
             ack = EdiAckRecord(
                 ack_type="ADS",
                 status="ENVOYE_ADS",
-                code=str(body.get("code", "ADS-200")),
-                message=str(body.get("message", f"Dépôt jedeclare.com enregistré ({filename}) — ADS émis.")),
+                code=str(body.get("code") or ""),
+                message=str(body.get("message", f"Dépôt jedeclare.com enregistré ({filename}).")),
                 timestamp=str(body.get("timestamp", now_iso)),
                 dgfip_ref=body.get("dgfip_ref"),
             )
@@ -111,27 +114,20 @@ class JeDeclareAdapter(EdiProviderAdapter):
         now_iso = datetime.now(timezone.utc).isoformat()
 
         if self.environment == "PRODUCTION":
-            try:
+            def fetch() -> httpx.Response:
                 with httpx.Client(timeout=20.0) as client:
-                    resp = client.get(
-                        f"{self.endpoint_url}/edificas/cr/{external_tracking_id}",
-                        headers=self._auth_headers(),
-                    )
-                    resp.raise_for_status()
-                    body = resp.json()
-            except httpx.HTTPError as exc:
-                raise EdiAdapterTransportError(f"Erreur polling CR jedeclare.com : {exc}") from exc
+                    return client.get(f"{self.endpoint_url}/edificas/cr/{external_tracking_id}", headers=self._auth_headers())
 
-            ack_type = str(body.get("ack_type", "ADS")).upper()
-            status_map = {"ACS": "ACCEPTE_ACS", "ARS": "REJETE_ARS", "ADS": "ENVOYE_ADS"}
+            body = read_acknowledgement("jedeclare.com", fetch)
+            ack_type = body["ack_type"]
             return EdiAckRecord(
                 ack_type=ack_type,
-                status=status_map.get(ack_type, "ENVOYE_ADS"),
-                code=str(body.get("code", f"{ack_type}-JDC")),
+                status=ACK_STATUS[ack_type],
+                code=str(body.get("code") or ""),
                 message=str(body.get("message", "Compte rendu récupéré depuis jedeclare.com.")),
                 timestamp=str(body.get("timestamp", now_iso)),
                 dgfip_ref=body.get("dgfip_ref"),
-                rejection_reasons=list(body.get("rejection_reasons", [])),
+                rejection_reasons=list(body.get("rejection_reasons") or []),
             )
 
         # Mode SANDBOX local

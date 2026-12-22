@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -29,9 +29,13 @@ from sqlalchemy.orm import Session
 from .. import database as _db_mod
 from ..auth.context import is_server_mode
 from ..auth.service import reinstate_accounts, snapshot_accounts
-from ..database import Base, get_db
+from ..database import get_db
+from ..migrations import SCHEMA_VERSION, open_database
 from ..models import Company, GedDocument, JournalEntry
 from ..seed import ensure_default_users, seed_demo_companies
+from ..services import backup_vault
+from ..services.auto_backup import AUTO_BACKUP_PREFIX
+from ..services.paf import adopt_foreign_chains
 from ..services.data_checkup import run_checkup
 from ..services.dossier_backup import (
     build_dossiers_backup_zip,
@@ -48,7 +52,17 @@ from ..services.storage import (
     migrate_ged_to_dossier_layout,
 )
 
-APP_VERSION = "0.0.2"
+
+def _app_version() -> str:
+    """Numéro inscrit par le script de construction à côté des données livrées ; sinon, celui du code source."""
+    bundled = os.environ.get("ZLCOMPTA_BUNDLED_DATA_DIR", "")
+    for path in (Path(bundled) / "VERSION", Path(bundled).parent / "VERSION") if bundled else ():
+        if path.is_file():
+            return path.read_text(encoding="ascii").strip()
+    return "0.0.2"
+
+
+APP_VERSION = _app_version()
 
 router = APIRouter(prefix="/api/system", tags=["Système & Sauvegardes"])
 
@@ -256,6 +270,11 @@ def _validate_sqlite_file(db_file: Path) -> None:
             row[0]
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table';").fetchall()
         }
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise HTTPException(
+                status_code=400, detail="Cette sauvegarde vient d'une version plus récente de ZLCompta : installez-la avant de restaurer."
+            )
         required = {"companies", "fiscal_years", "accounts", "journal_entries"}
         missing = required - tables
         if missing:
@@ -346,6 +365,7 @@ def system_info(db: Session = Depends(get_db)):
         "backups_count": len(backups),
         "last_backup": backups[0] if backups else None,
         "backups": backups[:20],
+        "external_backup": backup_vault.status(),
         "dossiers": dossiers,
     }
 
@@ -406,6 +426,42 @@ def list_backups():
 def create_local_backup():
     info = create_local_snapshot(prefix="zlcompta-manuel")
     return {"status": "ok", "backup": info, "backups": _list_local_backups()[:20]}
+
+
+def _copy_out_now() -> dict:
+    info = create_local_snapshot(prefix=AUTO_BACKUP_PREFIX)
+    _rotate_backups()
+    return backup_vault.copy_out(Path(info["path"]))
+
+
+class ExternalBackupReq(BaseModel):
+    folder: str
+    passphrase: Optional[str] = None
+
+
+@router.put("/backup/external")
+def configure_external_backup(req: ExternalBackupReq):
+    """Règle le dossier de copie et y dépose aussitôt une première sauvegarde chiffrée, relue après écriture."""
+    try:
+        backup_vault.configure(req.folder, req.passphrase)
+        return _copy_out_now()
+    except backup_vault.VaultError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/backup/external/run")
+def run_external_backup():
+    try:
+        return _copy_out_now()
+    except backup_vault.VaultError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/backup/external")
+def disable_external_backup():
+    """Arrête les copies. Celles déjà faites ne sont pas effacées."""
+    backup_vault.disable()
+    return backup_vault.status()
 
 
 @router.get("/backup/dossiers/download")
@@ -509,12 +565,27 @@ def download_backup(format: Literal["zip", "db"] = Query(default="zip")):
     )
 
 
+def _open_vault(raw: bytes, passphrase: str) -> bytes:
+    if not passphrase:
+        raise HTTPException(status_code=400, detail="Sauvegarde chiffrée : saisissez la phrase de passe choisie lors du réglage.")
+    with tempfile.TemporaryDirectory(prefix="zlcompta_dechiffre_") as tmp:
+        source, target = Path(tmp) / "s.zlbak", Path(tmp) / "s.zip"
+        source.write_bytes(raw)
+        try:
+            backup_vault.decrypt_file(source, target, passphrase)
+        except backup_vault.VaultError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return target.read_bytes()
+
+
 @router.post("/backup/restore")
-async def restore_backup(file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def restore_backup(file: UploadFile = File(...), passphrase: str = Form(default=""), db: Session = Depends(get_db)):
     filename = (file.filename or "").lower()
     raw = await file.read()
     if not raw:
         raise HTTPException(status_code=400, detail="Fichier de sauvegarde vide.")
+    if backup_vault.is_vault(raw):
+        raw, filename = _open_vault(raw, passphrase), "sauvegarde.zip"
 
     # Auto-détection d'une archive sélective par dossier(s) (scope == "dossiers")
     if filename.endswith(".zip") or zipfile.is_zipfile(io.BytesIO(raw)):
@@ -535,10 +606,8 @@ async def restore_backup(file: UploadFile = File(...), db: Session = Depends(get
                         )
                         result["safety_backup"] = safety_backup["filename"] if safety_backup else None
                         return result
-        except HTTPException:
-            raise
-        except Exception:
-            pass
+        except (zipfile.BadZipFile, ValueError, KeyError):
+            pass  # pas une archive par dossier : la suite dit ce qui ne va pas
 
     data_dir = _data_dir()
     db_path = _db_path()
@@ -619,14 +688,12 @@ async def restore_backup(file: UploadFile = File(...), db: Session = Depends(get
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, dst)
 
-        from ..main import _run_lightweight_migrations
-
-        Base.metadata.create_all(bind=_db_mod.engine)
-        _run_lightweight_migrations()  # la sauvegarde peut venir d'une version plus ancienne
+        open_database()  # la sauvegarde peut venir d'une version plus ancienne
         fresh_db = _db_mod.SessionLocal()
         try:
             ensure_default_users(fresh_db)
             relink_moved_documents(fresh_db)  # ou d'un autre poste
+            adopt_foreign_chains(fresh_db)
             migrate_ged_to_dossier_layout(fresh_db)
             companies_count = fresh_db.query(Company).count()
         finally:
@@ -658,7 +725,7 @@ def reset_database_clean():
             shutil.rmtree(sub_dir)
         sub_dir.mkdir(parents=True, exist_ok=True)
 
-    Base.metadata.create_all(bind=_db_mod.engine)
+    open_database()
     db = _db_mod.SessionLocal()
     try:
         ensure_default_users(db)

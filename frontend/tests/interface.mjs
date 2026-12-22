@@ -1,0 +1,181 @@
+// Test de l'interface réelle : application construite, servie par son serveur, dans un vrai navigateur.
+// Base jetable, données de démonstration. Tout écran en erreur, toute requête refusée ou bloquée fait échouer le test.
+// Usage : npm run build && node tests/interface.mjs   (Playwright local, ou indiqué par NODE_PATH)
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const { chromium } = await import('playwright').catch(() => createRequire(import.meta.url)('playwright'))
+const root = join(dirname(fileURLToPath(import.meta.url)), '../..')
+const venv = join(root, 'backend/.venv/bin/python')
+const python = process.env.PYTHON || (existsSync(venv) ? venv : 'python')
+const port = process.env.PORT || '18473'
+const base = `http://127.0.0.1:${port}`
+const data = mkdtempSync(join(tmpdir(), 'zlcompta_ui_'))
+
+const server = spawn(python, ['server_entry.py'], {
+  cwd: join(root, 'backend'),
+  env: {
+    ...process.env,
+    ZLCOMPTA_PORT: port,
+    ZLCOMPTA_DATA_DIR: data,
+    ZLCOMPTA_STATIC_DIR: process.env.DIST || join(root, 'frontend/dist'),
+  },
+  stdio: ['ignore', 'ignore', 'inherit'],
+})
+let browser
+const problems = []
+
+async function step(name, action) {
+  const before = problems.length
+  try {
+    await action()
+    assert.deepEqual(problems.slice(before), [], 'erreurs relevées dans la page')
+    console.log(`  ✓ ${name}`)
+  } catch (e) {
+    process.exitCode = 1
+    console.error(`  ✗ ${name}\n    ${String(e.message).split('\n').slice(0, 12).join('\n    ')}`)
+  }
+}
+
+try {
+  for (let i = 0; ; i++) {
+    if (await fetch(`${base}/api/health`).then((r) => r.ok, () => false)) break
+    assert(i < 120, 'le serveur ne répond pas')
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  assert.equal((await fetch(`${base}/api/system/seed-demo`, { method: 'POST' })).status, 200)
+
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined })
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'fr-FR' })
+  page.setDefaultTimeout(8000)
+  let pending = 0
+  page.on('request', () => pending++)
+  for (const end of ['requestfinished', 'requestfailed']) page.on(end, () => pending--)
+  // « networkidle » n'attend plus rien une fois la page chargée : on suit les requêtes
+  const settle = async () => {
+    for (let quiet = 0, i = 0; quiet < 6; i++) {
+      assert(i < 200, 'la page charge sans fin')
+      quiet = pending > 0 ? 0 : quiet + 1
+      await page.waitForTimeout(50)
+    }
+  }
+  page.on('pageerror', (e) => problems.push(`erreur : ${e.message}`))
+  page.on('console', (m) => m.type() === 'error' && !/Failed to load resource/.test(m.text()) && problems.push(`console : ${m.text().slice(0, 300)}`))
+  page.on('response', (r) => r.status() >= 400 && problems.push(`${r.status()} ${r.request().method()} ${r.url()}`))
+  page.on('dialog', (d) => d.accept())
+  // L'application ne doit rien charger depuis Internet
+  page.on('request', (r) => /^https?:/.test(r.url()) && !r.url().startsWith(base) && problems.push(`requête extérieure : ${r.url()}`))
+
+  const open = async (label) => {
+    await page.getByRole('button', { name: label, exact: true }).first().click()
+    await settle()
+  }
+  const main = page.locator('main')
+  await page.goto(base, { waitUntil: 'networkidle' })
+
+  // L'exercice le plus récent de la démonstration est vide : on ouvre celui qui contient des écritures
+  const openYear = async () => {
+    const year = page.getByLabel('Exercice', { exact: true })
+    await year.selectOption(await year.locator('option', { hasText: '2025' }).first().getAttribute('value'))
+    await settle()
+  }
+  await openYear()
+
+  const screens = [
+    'Portefeuille Cabinet', 'Cockpit Financier', 'Fiche Client (Dossier)', 'CRM Cabinet & Pipeline', 'Tiers, Factures & Âgée',
+    'Saisie & Journaux', 'OCR Factures & GED', 'Banque & Règles', 'Balance N/N-1 & Grand Livre', 'Immobilisations & 5 PDF',
+    'Emprunts, Analytique & Budget', 'Révision, TVA & Cut-Off', 'Bilan, CR, Clôture & FEC', 'Liasse, Plaquette & EDI',
+    'Factur-X PDF/A-3', 'NDF/IK, Devises, Conso & LAB', 'Benford & Chaîne PAF', 'Clôture Continue & Cash', 'Carbone & Bilan CARE',
+    'Veille réglementaire',
+  ]
+  for (const label of screens) {
+    await step(`Écran « ${label} »`, async () => {
+      await open(label)
+      assert((await main.innerText()).trim().length > 80, 'écran vide')
+    })
+  }
+
+  await step('Journal : recherche, filtre et ouverture d’une écriture', async () => {
+    await open('Saisie & Journaux')
+    const rows = main.locator('tbody tr')
+    const count = await rows.count()
+    assert(count > 1, 'journal vide')
+    const search = main.getByPlaceholder('Pièce, libellé, compte, montant…')
+    await search.fill('zzz introuvable')
+    await main.getByText('Aucune écriture ne correspond aux filtres sélectionnés.').waitFor()
+    await search.fill('')
+    await page.waitForFunction((n) => document.querySelectorAll('main tbody tr').length === n, count)
+    await rows.first().click()
+    await page.locator('.fixed th:visible, .fixed label:visible').first().waitFor()
+  })
+
+  await step('Saisie en mode pièce : les écritures du mois s’affichent', async () => {
+    await page.reload({ waitUntil: 'networkidle' })
+    await openYear()
+    await open('Saisie & Journaux')
+    const answer = page.waitForResponse((r) => r.url().includes('/entries/page') && r.url().includes('limit=5000'))
+    await main.getByRole('button', { name: 'Saisie pièce' }).click()
+    assert.equal((await answer).status(), 200)
+    await page.reload({ waitUntil: 'networkidle' })
+  })
+
+  await step('Grand livre : lecture et recherche', async () => {
+    await openYear()
+    await open('Balance N/N-1 & Grand Livre')
+    await main.getByRole('button', { name: 'Grand Livre & Lettrage' }).click()
+    await main.getByText('Solde :').first().waitFor()
+    await main.locator('input[type=text], input[type=search], input:not([type])').first().fill('zzz introuvable')
+    await main.getByText('Aucun mouvement ne correspond.').waitFor()
+  })
+
+  await step('IA en ligne : l’accord est demandé, et non coché d’avance', async () => {
+    // Comme sur un poste sans IA locale, même si celui qui lance le test en a une
+    await page.route('**/api/ai/models/discover', (r) => r.fulfill({ json: { connected: false, models: [], message: 'Aucune IA locale' } }))
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.getByTitle("Ouvrir l'Agent IA multi-modules (Cloud & Local)").click()
+    await page.getByRole('button', { name: /Fournisseurs|Configuration|Modèle/ }).first().click()
+    await page.locator('input[value^="http"]').first().fill('https://ia.exemple.test/v1')
+    const agreement = page.getByLabel(/J’accepte d’envoyer des données à ia\.exemple\.test/)
+    assert.equal(await agreement.isChecked(), false)
+    await page.locator('input[value^="http"]').first().fill('http://127.0.0.1:11434')
+    await agreement.waitFor({ state: 'detached' })
+    await page.reload({ waitUntil: 'networkidle' })
+  })
+
+  await step('Dossier : archiver, consulter, supprimer', async () => {
+    await open('Portefeuille Cabinet')
+    const line = main.locator('table tbody tr').last()
+    const siren = (await line.innerText()).match(/\b\d{9}\b/)[0]
+    await line.getByRole('button', { name: 'Archiver' }).click()
+    const archived = main.locator('section', { hasText: 'Dossiers archivés (1)' })
+    await archived.getByRole('button', { name: 'Consulter' }).click()
+    await main.getByText('consultation seule').waitFor()
+    await open('Portefeuille Cabinet')
+    await archived.getByRole('button', { name: 'Supprimer…' }).click()
+    const confirm = archived.getByRole('button', { name: 'Supprimer définitivement' })
+    assert(await confirm.isDisabled())
+    await archived.getByRole('textbox').fill(siren)
+    await archived.getByRole('checkbox').check()
+    await confirm.click()
+    await main.getByRole('status').waitFor()
+    assert(!(await fetch(`${base}/api/companies`).then((r) => r.json())).some((c) => c.siren === siren), 'dossier toujours présent')
+  })
+
+  await step('Petit écran : la page ne déborde pas', async () => {
+    await page.setViewportSize({ width: 375, height: 800 })
+    await page.reload({ waitUntil: 'networkidle' })
+    const [content, shown] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth])
+    assert(content <= shown + 1, `largeur ${content} pour ${shown}`)
+  })
+} finally {
+  await browser?.close()
+  server.kill()
+  await new Promise((r) => (server.exitCode !== null ? r() : server.once('exit', r)))
+  rmSync(data, { recursive: true, force: true })
+}
+console.log(process.exitCode ? 'Interface : des vérifications ont échoué.' : 'Interface : tout est vérifié.')

@@ -12,9 +12,10 @@ import {
   Search,
 } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
-import { Account, Company, FiscalYear, Journal, JournalEntry } from '../../types'
+import { Account, Company, FiscalYear, Journal, JournalEntry, UsualAccounts } from '../../types'
 import { FRENCH_TVA_RATES } from '../../utils/tvaRates'
 import { GedFilePreview } from '../GedFilePreview'
+import { createMissingAccounts } from './missingAccounts'
 import { ZlLogo } from '../ZlLogo'
 
 interface ThirdPartyLite {
@@ -51,7 +52,9 @@ interface Props {
   fy: FiscalYear
   accounts: Account[]
   journals: Journal[]
-  entries: JournalEntry[]
+  usual: UsualAccounts
+  /** Change à chaque enregistrement : les écritures du mois sont alors relues */
+  version: number
   thirdParties: ThirdPartyLite[]
   gedDocs: any[]
   initJournal?: string
@@ -93,7 +96,8 @@ export const SaisiePieceModal: React.FC<Props> = ({
   fy,
   accounts,
   journals,
-  entries,
+  usual,
+  version,
   thirdParties,
   gedDocs,
   initJournal,
@@ -169,13 +173,22 @@ export const SaisiePieceModal: React.FC<Props> = ({
   const isAchat = jr.code === 'AC' || jr.journal_type === 'ACHAT'
   const isVente = jr.code === 'VE' || jr.code === 'VT' || jr.journal_type === 'VENTE'
 
-  const monthEntries = useMemo(
-    () =>
-      entries
-        .filter((e) => e.journal_code === j && e.ecriture_date.slice(0, 7) === ym)
-        .sort((a, b) => a.ecriture_date.localeCompare(b.ecriture_date) || a.id - b.id),
-    [entries, j, ym]
-  )
+  const [monthEntries, setMonthEntries] = useState<JournalEntry[]>([])
+  const [byJournal, setByJournal] = useState<Record<string, number>>({})
+  useEffect(() => {
+    let stale = false
+    api
+      .getEntriesPage(company.id, fy.id, { journal_code: j, month: ym, limit: 5000 })
+      .then((res) => {
+        if (stale) return
+        setMonthEntries([...res.entries].reverse())
+        setByJournal(res.by_journal)
+      })
+      .catch((e: any) => !stale && setMsg({ kind: 'err', text: e.message }))
+    return () => {
+      stale = true
+    }
+  }, [company.id, fy.id, j, ym, version])
 
   const docsByEntryId = useMemo(() => {
     const m = new Map<number, any>()
@@ -210,10 +223,9 @@ export const SaisiePieceModal: React.FC<Props> = ({
   }, [gedTodo, gedSearch])
 
   const pieceAuto = useMemo(() => {
-    const sameJ = entries.filter((e) => e.journal_code === j)
-    const seq = sameJ.length + 1
+    const seq = (byJournal[j] || 0) + 1
     return `${j}-${ym.slice(0, 4)}-${String(seq).padStart(4, '0')}`
-  }, [entries, j, ym])
+  }, [byJournal, j, ym])
   const effectivePiece = pieceRef.trim() || pieceAuto
 
   const totCur = useMemo(
@@ -327,15 +339,7 @@ export const SaisiePieceModal: React.FC<Props> = ({
     return out.slice(0, 8)
   }
 
-  const findHabitualAccount = (auxCode: string) => {
-    for (const e of entries) {
-      if (e.lines.some((l) => (l.comp_aux_num || '').toUpperCase() === auxCode.toUpperCase())) {
-        const hit = e.lines.find((l) => /^[267]/.test(l.account_num))
-        if (hit) return hit.account_num
-      }
-    }
-    return ''
-  }
+  const findHabitualAccount = (auxCode: string) => usual[auxCode.toUpperCase()]?.[0]?.account_num || ''
 
   const nextBlank = (ls: PLigne[]): Cur => {
     const db = round2(ls.reduce((s, l) => s + l.debit, 0))
@@ -373,22 +377,10 @@ export const SaisiePieceModal: React.FC<Props> = ({
     setLastFailedLines(null)
     setBusy(true)
     try {
-      // Auto-create any unknown PCG account cleanly with accurate category
-      const missingAccounts = Array.from(new Set(ls.map((l) => l.account_num).filter((c) => !planMap.has(c))))
-      const inferCategory = (accNum: string) => {
-        if (accNum.startsWith('6')) return 'CHARGE'
-        if (accNum.startsWith('7')) return 'PRODUIT'
-        if (accNum.startsWith('1')) return 'PASSIF'
-        if (accNum.startsWith('2') || accNum.startsWith('3') || accNum.startsWith('5')) return 'ACTIF'
-        if (accNum.startsWith('41') || accNum.startsWith('4456') || accNum.startsWith('486')) return 'ACTIF'
-        return 'PASSIF'
-      }
-      for (const accNum of missingAccounts) {
-        await api.createAccount(company.id, {
-          number: accNum,
-          label: `Compte ${accNum}`,
-          category: inferCategory(accNum),
-        })
+      if (!(await createMissingAccounts(company.id, accounts, ls.map((l) => l.account_num)))) {
+        setLastFailedLines(ls)
+        setMsg({ kind: 'err', text: 'Corrigez le numéro du compte absent du plan comptable.' })
+        return
       }
 
       const created = await api.createEntry(company.id, {

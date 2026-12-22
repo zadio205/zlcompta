@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { KeyRound, Loader2, LogIn, ShieldCheck } from 'lucide-react'
 import { api, AUTH_REQUIRED_EVENT } from '../api/client'
 import { AuthStatus, LocalUser } from '../types'
+import { rememberRights } from '../utils/rights'
 import { ZlLogo } from './ZlLogo'
 
 export const SOURCE_URL = 'https://github.com/zadio205/zlcompta'
@@ -86,7 +87,10 @@ export const AuthGate: React.FC<{ children: (session: ServerSession | null) => R
     () =>
       api
         .getAuthStatus()
-        .then(setStatus)
+        .then((next) => {
+          rememberRights(next)
+          setStatus(next)
+        })
         // L'application affiche elle-même l'erreur si le moteur est injoignable.
         .catch(() => setStatus((prev) => prev || { server_mode: false, setup_required: false, user: null })),
     []

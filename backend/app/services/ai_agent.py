@@ -191,6 +191,19 @@ def get_or_create_ai_config(db: Session) -> AiProviderConfig:
     return cfg
 
 
+def external_host(base_url: str, model: str = "") -> str:
+    """Adresse qui recevra les données si elles quittent ce poste, sinon vide."""
+    if _is_local_url(base_url):
+        # Les modèles « cloud » d'Ollama passent par le logiciel local, mais tournent chez Ollama
+        return "ollama.com" if model.lower().endswith(("-cloud", ":cloud")) else ""
+    return (urlparse(base_url).hostname or base_url).lower()
+
+
+def _missing_consent(cfg: AiProviderConfig, base_url: str, model: str) -> str:
+    host = external_host(base_url, model)
+    return host if host and host != (cfg.consent_host or "") else ""
+
+
 def serialize_ai_config(cfg: AiProviderConfig) -> dict:
     pinfo = PROVIDERS_BY_ID.get(cfg.provider_type, AI_PROVIDERS_CATALOG[0])
     has_key = bool(cfg.api_key_encrypted and decrypt_secret(cfg.api_key_encrypted))
@@ -205,6 +218,9 @@ def serialize_ai_config(cfg: AiProviderConfig) -> dict:
         "model_name": cfg.model_name or (pinfo["fallback_models"][0] if pinfo["fallback_models"] else ""),
         "temperature": float(cfg.temperature if cfg.temperature is not None else 0.2),
         "use_ai_for_ocr": bool(cfg.use_ai_for_ocr),
+        "external_host": external_host(cfg.base_url or pinfo["default_base_url"], cfg.model_name or ""),
+        "consent_missing": bool(_missing_consent(cfg, cfg.base_url or pinfo["default_base_url"], cfg.model_name or "")),
+        "consent_at": cfg.consent_at.isoformat() if cfg.consent_at else None,
         "updated_at": cfg.updated_at.isoformat() if cfg.updated_at else None,
     }
 
@@ -218,6 +234,7 @@ def save_ai_config(
     model_name: str = "",
     temperature: float = 0.2,
     use_ai_for_ocr: bool = False,
+    accept_external: bool = False,
 ) -> dict:
     pinfo = PROVIDERS_BY_ID.get(provider_type, AI_PROVIDERS_CATALOG[0])
     cfg = get_or_create_ai_config(db)
@@ -233,6 +250,11 @@ def save_ai_config(
         cfg.model_name = pinfo["fallback_models"][0]
     cfg.temperature = max(0.0, min(1.5, float(temperature)))
     cfg.use_ai_for_ocr = bool(use_ai_for_ocr)
+    host = external_host(cfg.base_url, cfg.model_name)
+    if host and accept_external:
+        cfg.consent_host, cfg.consent_at = host, datetime.utcnow()
+    elif host != cfg.consent_host:
+        cfg.consent_host, cfg.consent_at = "", None
     cfg.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(cfg)
@@ -1411,6 +1433,7 @@ def _execute_agent_tool(
                 source="AGENT_IA",
                 lines=lines,
             ),
+            create_missing_accounts=False,
         )
         saved_lines = db.query(EntryLine).filter(EntryLine.entry_id == entry.id).order_by(EntryLine.id.asc()).all()
         formatted_lines = [
@@ -2178,8 +2201,13 @@ def run_ai_agent_turn(
     hist = history or []
 
     # Si clé API requise mais absente, bascule proprement en mode autonome local avec les vrais outils
-    if pinfo["requires_api_key"] and not api_key:
-        fallback_reason = f"clé API {pinfo['name']} non renseignée"
+    refused_host = _missing_consent(cfg, base_url, model)
+    if refused_host or (pinfo["requires_api_key"] and not api_key):
+        fallback_reason = (
+            f"envoi de données à {refused_host} non autorisé dans la configuration IA"
+            if refused_host
+            else f"clé API {pinfo['name']} non renseignée"
+        )
         logger.warning("Agent IA fallback (%s): %s", cfg.provider_type, fallback_reason)
         reply, trace, ui_acts = _run_builtin_deterministic_agent(db, company, fy, user_message)
         return {
@@ -2266,6 +2294,8 @@ def refine_invoice_ocr_with_ai(db: Session, raw_text: str, base_parsed: dict) ->
         return None
     base_url = (cfg.base_url or pinfo["default_base_url"]).strip().rstrip("/")
     model = (cfg.model_name or pinfo["fallback_models"][0]).strip()
+    if _missing_consent(cfg, base_url, model):
+        return None
     # un modèle local (Ollama, LM Studio…) met souvent 20 à 60 s sur un ordinateur grand public
     ocr_timeout = 15.0 if pinfo["requires_api_key"] else 90.0
 

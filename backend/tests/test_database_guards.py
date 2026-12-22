@@ -25,6 +25,7 @@ from app.services.data_checkup import remove_empty_duplicates
 from app.services.revision import _default_guide_items
 from app.services.paf import verify_audit_chain
 
+from helpers import mark_as_older_version
 from helpers import entry_payload, new_company
 
 
@@ -94,15 +95,13 @@ def test_interrupted_closing_changes_nothing(client, dossier, monkeypatch):
     cid, fy = dossier
     for _ in range(4):
         create(client, cid, fy)
-    real, calls = closing.validate_entry, []
+    real = closing.validate_all_open_entries
 
-    def fails_on_third(*args, **kwargs):
-        calls.append(1)
-        if len(calls) == 3:
-            raise RuntimeError("coupure")
-        return real(*args, **kwargs)
+    def fails_once_validated(*args, **kwargs):
+        assert real(*args, **kwargs) == 4
+        raise RuntimeError("coupure")
 
-    monkeypatch.setattr(closing, "validate_entry", fails_on_third)
+    monkeypatch.setattr(closing, "validate_all_open_entries", fails_once_validated)
     with SessionLocal() as db, pytest.raises(RuntimeError):
         closing.close_fiscal_year_and_open_next(db, cid, fy)
     with SessionLocal() as db:
@@ -138,6 +137,7 @@ def test_deleting_an_entry_frees_what_was_attached_to_it(client, dossier):
 def test_links_broken_by_an_older_version_are_freed_at_startup(client, dossier):
     cid, _fy = dossier
     move = bank_move(cid, reconciled=True, linked_entry_id=987654)
+    mark_as_older_version()
     with TestClient(app):
         pass
     with SessionLocal() as db:

@@ -20,13 +20,14 @@ import shutil
 import sys
 import subprocess
 import tempfile
-import xml.etree.ElementTree as ET
 import unicodedata
 from datetime import date
 from pathlib import Path
 from typing import Optional
 
 from pypdf import PdfReader
+
+from .cii import InvalidInvoice, parse_cii
 
 _FRENCH_MONTHS = {
     "janvier": "01",
@@ -117,79 +118,39 @@ def get_ocr_engine_status() -> dict:
 
 
 def _parse_facturx_xml_bytes(xml_bytes: bytes) -> Optional[dict]:
-    """Parse un flux XML Factur-X / ZUGFeRD (CII) en dictionnaire structuré."""
+    """Lit un XML Factur-X / ZUGFeRD (CII) pour l'écran de contrôle : ce qui manque reste vide, l'utilisateur complète."""
     try:
-        root = ET.fromstring(xml_bytes)
-
-        def _find_text(tags: tuple[str, ...]) -> str:
-            for el in root.iter():
-                local = el.tag.split("}")[-1]
-                if local in tags and el.text and el.text.strip():
-                    return el.text.strip()
-            return ""
-
-        inv_num = _find_text(("ID",))
-        type_code = _find_text(("TypeCode",))
-        is_credit_note = type_code == "381"
-        ht_str = _find_text(("TaxBasisTotalAmount", "LineTotalAmount"))
-        tva_str = _find_text(("TaxTotalAmount",))
-        ttc_str = _find_text(("GrandTotalAmount", "DuePayableAmount"))
-        supplier = ""
-        siren = ""
-        buyer_name = ""
-        buyer_siren = ""
-        for el in root.iter():
-            local = el.tag.split("}")[-1]
-            if local == "SellerTradeParty":
-                for sub in el.iter():
-                    sl = sub.tag.split("}")[-1]
-                    if sl == "Name" and sub.text and not supplier:
-                        supplier = sub.text.strip()
-                    elif sl == "ID" and sub.text:
-                        digits = re.sub(r"\D", "", sub.text)
-                        if len(digits) in (9, 14) and not siren:
-                            siren = digits[:9]
-            elif local == "BuyerTradeParty":
-                for sub in el.iter():
-                    sl = sub.tag.split("}")[-1]
-                    if sl == "Name" and sub.text and not buyer_name:
-                        buyer_name = sub.text.strip()
-                    elif sl == "ID" and sub.text:
-                        digits = re.sub(r"\D", "", sub.text)
-                        if len(digits) in (9, 14) and not buyer_siren:
-                            buyer_siren = digits[:9]
-        if not (ttc_str or ht_str):
-            return None
-        ht = abs(round(float(ht_str.replace(",", ".")), 2)) if ht_str else 0.0
-        tva = abs(round(float(tva_str.replace(",", ".")), 2)) if tva_str else 0.0
-        ttc = abs(round(float(ttc_str.replace(",", ".")), 2)) if ttc_str else round(ht + tva, 2)
-        rate = round((tva / ht) * 100.0, 2) if ht > 0 and tva >= 0 else 20.0
-        raw_dt = _find_text(("DateTimeString",))
-        issue_date = (
-            f"{raw_dt[0:4]}-{raw_dt[4:6]}-{raw_dt[6:8]}"
-            if len(raw_dt) == 8 and raw_dt.isdigit()
-            else str(date.today())
-        )
-        return {
-            "ocr_engine": "facturx_xml",
-            "ocr_confidence": 1.0,
-            "invoice_number": inv_num or f"FX-{date.today().strftime('%Y%m%d')}",
-            "siren": siren,
-            "issuer_name": supplier or "Fournisseur Factur-X",
-            "issuer_siren": siren,
-            "buyer_name": buyer_name,
-            "buyer_siren": buyer_siren,
-            "supplier_name": supplier or "Fournisseur Factur-X",
-            "issue_date": issue_date,
-            "amount_ht": ht,
-            "amount_tva": tva,
-            "amount_ttc": ttc,
-            "tva_rate": rate,
-            "is_credit_note": is_credit_note,
-            "raw_excerpt": f"[Factur-X XML] {supplier} — {'Avoir' if is_credit_note else 'Facture'} {inv_num} — TTC {ttc:.2f} €",
-        }
-    except Exception:
+        inv = parse_cii(xml_bytes)
+    except InvalidInvoice:
         return None
+    if inv.amount_ttc is None and inv.amount_ht is None:
+        return None
+    ht, tva = abs(inv.amount_ht or 0), abs(inv.amount_tva or 0)
+    ttc = abs(inv.amount_ttc) if inv.amount_ttc is not None else ht + tva
+    rates = {t.rate for t in inv.taxes if t.rate is not None}
+    if len(rates) == 1:
+        rate = float(next(iter(rates)))
+    else:
+        rate = round(float(tva / ht * 100), 2) if ht else 0.0
+    kind = "Avoir" if inv.is_credit_note else "Facture"
+    return {
+        "ocr_engine": "facturx_xml",
+        "ocr_confidence": 1.0,
+        "invoice_number": inv.number,
+        "siren": inv.seller.siren,
+        "issuer_name": inv.seller.name or "Fournisseur à préciser",
+        "issuer_siren": inv.seller.siren,
+        "buyer_name": inv.buyer.name,
+        "buyer_siren": inv.buyer.siren,
+        "supplier_name": inv.seller.name or "Fournisseur à préciser",
+        "issue_date": str(inv.issue_date or date.today()),
+        "amount_ht": float(ht),
+        "amount_tva": float(tva),
+        "amount_ttc": float(ttc),
+        "tva_rate": rate,
+        "is_credit_note": inv.is_credit_note,
+        "raw_excerpt": f"[Factur-X XML] {inv.seller.name} — {kind} {inv.number} — TTC {ttc:.2f} €",
+    }
 
 
 def _extract_facturx_xml_from_pdf(file_bytes: bytes) -> Optional[dict]:

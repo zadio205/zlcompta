@@ -14,11 +14,12 @@ import sys
 
 
 def _token_cmd(args) -> int:
-    from ..database import Base, SessionLocal, engine
+    from ..database import SessionLocal
+    from ..migrations import open_database
     from ..models import McpAccessToken
     from .security import create_personal_token, revoke_token
 
-    Base.metadata.create_all(bind=engine)
+    open_database()
     with SessionLocal() as db:
         if args.action == "create":
             companies = [int(x) for x in args.companies.split(",")] if args.companies else None

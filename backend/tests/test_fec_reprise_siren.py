@@ -23,10 +23,10 @@ SAMPLE_FEC = "\n".join(
 def test_insee_siren_auto_fill_and_fec_reprise_with_piece_ref_documents():
     with TestClient(app) as client:
         # 1. Lookup INSEE par SIREN : jamais de fausses données inventées hors-ligne, et parsing exact API officielle
-        insee_res = client.get("/api/v3/insee/lookup?q=987654321")
+        insee_res = client.get("/api/v3/insee/lookup?q=987654324")
         assert insee_res.status_code == 200
         idata = insee_res.json()
-        assert idata["siren"] == "987654321"
+        assert idata["siren"] == "987654324"
         assert idata["tva_intracom"].startswith("FR")
         if not idata.get("found"):
             assert "name" not in idata  # Jamais de fausse raison sociale inventée
@@ -64,11 +64,11 @@ def test_insee_siren_auto_fill_and_fec_reprise_with_piece_ref_documents():
         # 2. Prévisualisation FEC : détection SIREN dans le nom DGFiP + PieceRef
         prev_res = client.post(
             "/api/companies/fec-preview",
-            files={"file": ("987654321FEC20251231.txt", SAMPLE_FEC, "text/plain")},
+            files={"file": ("987654324FEC20251231.txt", SAMPLE_FEC, "text/plain")},
         )
         assert prev_res.status_code == 200
         prev = prev_res.json()
-        assert prev["detected_siren"] == "987654321"
+        assert prev["detected_siren"] == "987654324"
         assert prev["millesime"] == 2025
         assert prev["entries_count"] == 2
         assert prev["lines_count"] == 6
@@ -92,7 +92,7 @@ def test_insee_siren_auto_fill_and_fec_reprise_with_piece_ref_documents():
                 "tax_system": "IS",
             },
             files=[
-                ("fec_file", ("987654321FEC20251231.txt", SAMPLE_FEC, "text/plain")),
+                ("fec_file", ("987654324FEC20251231.txt", SAMPLE_FEC, "text/plain")),
                 ("documents", ("FA-2025-101.pdf", b"%PDF-1.4 fake invoice pdf", "application/pdf")),
                 ("documents", ("NON-CONCORDANT-999.pdf", b"%PDF-1.4 no match", "application/pdf")),
                 ("documents", ("pieces_justificatives.zip", zip_bytes, "application/zip")),
@@ -101,7 +101,7 @@ def test_insee_siren_auto_fill_and_fec_reprise_with_piece_ref_documents():
         assert reprise_res.status_code == 200, reprise_res.text
         rep = reprise_res.json()
         assert rep["company_created"] is True
-        assert rep["company"]["siren"] == "987654321"
+        assert rep["company"]["siren"] == "987654324"
         assert rep["company"]["name"] == "SAS Reprise Test FEC"
         assert rep["millesime"] == 2025
 

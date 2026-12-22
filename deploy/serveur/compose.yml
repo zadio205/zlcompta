@@ -11,6 +11,20 @@ services:
     environment:
       # Noms et adresses IP que les collaborateurs tapent dans leur navigateur, séparés par des virgules.
       ZLCOMPTA_SERVER_NAMES: ${ZLCOMPTA_SERVER_NAMES:-}
+      # Taille maximale d'un envoi de fichier, en Mo.
+      ZLCOMPTA_MAX_UPLOAD_MB: ${ZLCOMPTA_MAX_UPLOAD_MB:-500}
+    healthcheck:
+      # Certificat auto-signé : seule la réponse compte ici, l'appel ne sort pas du conteneur.
+      test: ["CMD", "python", "-c", "import ssl, urllib.request as u; u.urlopen('https://127.0.0.1:8443/api/health', timeout=5, context=ssl._create_unverified_context())"]
+      interval: 60s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     volumes:
       # Toute la comptabilité est dans ce dossier du serveur : c'est lui qu'il faut sauvegarder.
       - zlcompta-data:/data

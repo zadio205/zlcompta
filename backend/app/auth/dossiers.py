@@ -16,13 +16,13 @@ from fastapi import HTTPException
 from sqlalchemy import event, inspect, or_, select
 from sqlalchemy.orm import Session, with_loader_criteria
 
-from ..models import Base, Company, CrmOpportunity, CrmOpportunityHistory, DossierAccess, EntryLine, JournalEntry
+from ..models import Base, Company, CrmOpportunity, CrmOpportunityHistory, DossierAccess, DossierDeletion, EntryLine, JournalEntry
 from .context import current_user
 
 _UNFILTERED = "zlc_tous_les_dossiers"
 _REFUSED = "Ce dossier ne vous est pas attribué. Demandez l'accès à l'expert-comptable."
 # Droits et comptes : lus par le serveur, jamais par dossier
-_EXCLUDED = {DossierAccess}
+_EXCLUDED = {DossierAccess, DossierDeletion}
 
 
 def allowed_dossiers() -> Optional[set[int]]:

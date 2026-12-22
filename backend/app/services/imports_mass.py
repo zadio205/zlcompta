@@ -26,6 +26,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session, lazyload, selectinload
 
 from ..auth.dossiers import refuse_hidden_siren
+from ..auth.context import may_validate
 from ..database import DATA_DIR, take_write_lock
 from ..millesimes import get_millesime
 from ..models import (
@@ -43,7 +44,8 @@ from ..models import (
 )
 from ..pcg_data import DEFAULT_JOURNALS, PCG_2025_ACCOUNTS
 from ..schemas import JournalEntryCreate
-from .accounting import PCG_2025_START, create_journal_entry, release_lettrage, validate_entry
+from .company_rules import check_siren
+from .accounting import infer_account_meta, PCG_2025_START, create_journal_entry, release_lettrage, validate_entry
 from .crm_billing import lookup_siren_insee
 from .paf import append_audit_block
 from .storage import get_dossier_ged_dir
@@ -110,21 +112,6 @@ def _parse_fec_amount(raw: str) -> float:
 def _normalize_piece_key(raw: str) -> str:
     """Clé canonique pour comparer un PieceRef du FEC au nom d'un document (sans extension)."""
     return re.sub(r"\s+", " ", (raw or "").strip()).lower()
-
-
-def _infer_account_meta(account_num: str) -> Tuple[int, str]:
-    digits = "".join(ch for ch in account_num if ch.isdigit())
-    cls = int(digits[0]) if digits and digits[0].isdigit() else 4
-    cat_map = {
-        1: "CAPITAUX",
-        2: "IMMOBILISATIONS",
-        3: "STOCKS",
-        4: "TIERS",
-        5: "TRESORERIE",
-        6: "CHARGES",
-        7: "PRODUITS",
-    }
-    return cls, cat_map.get(cls, "AUTRE")
 
 
 def _infer_journal_type(jcode: str, jlib: str = "") -> str:
@@ -708,7 +695,7 @@ def _ensure_fec_master_data(db: Session, company_id: int, parsed: dict) -> dict:
     accounts_created = 0
     for acc_num, acc_lib in parsed["accounts"].items():
         if acc_num not in existing_accounts:
-            cls, cat = _infer_account_meta(acc_num)
+            cls, cat = infer_account_meta(acc_num)
             db.add(
                 Account(
                     company_id=company_id,
@@ -978,7 +965,7 @@ def import_fec_file(
                     line_obj.ecriture_let = src_row["ecriture_let"][:15]
                     line_obj.date_let = src_row["date_let"] or e_date
             db.flush()
-            if keep_validated and valid_dates:
+            if keep_validated and valid_dates and may_validate():
                 validate_entry(db, company_id, entry.id)
                 validated_entries += 1
 
@@ -1119,6 +1106,7 @@ def reprise_dossier_from_fec(
     if existing:
         company = existing
     else:
+        check_siren(clean_siren)
         insee = lookup_siren_insee(clean_siren)
         final_name = (name or insee.get("name") or f"Dossier SIREN {clean_siren}").strip()
         final_lf = (legal_form or insee.get("legal_form") or "SAS").strip()

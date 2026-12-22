@@ -16,7 +16,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy.orm import Session
-from ..millesimes import compute_is_french, get_millesime, list_millesimes, load_modular_schemas
+from ..millesimes import get_millesime, list_millesimes, load_modular_schemas
 from ..models import Company, EdiTransmission, FiscalYear, FixedAsset
 from .accounting import compute_financial_statements, compute_trial_balance
 from .cabinet import accountant_display_name, company_associates, company_legal_context
@@ -109,8 +109,9 @@ def _compute_form_data_map(
     reint = float(adj.get("reintegrations_fiscales", 0.0))
     ded = float(adj.get("deductions_fiscales", 0.0))
     def_ant = float(adj.get("deficits_anterieurs", 0.0))
-    res_fisc = round(cr["resultat_net"] + reint - ded - def_ant, 2)
-    is_calc = compute_is_french(res_fisc, eff_millesime, True)
+    def_used = tax_bundle["deficits_imputes"]
+    def_left = round(def_ant - def_used + max(0.0, -tax_bundle["resultat_fiscal"]), 2)
+    res_fisc, is_calc = tax_bundle["resultat_fiscal"], tax_bundle["is_calc"]
     tax_by_code = {f["code"]: f for f in tax_bundle["forms"]}
     rcai = cr.get("resultat_courant_avant_impots", cr.get("resultat_courant", 0.0))
 
@@ -253,17 +254,17 @@ def _compute_form_data_map(
                 {"code": "WS", "label": "Perte comptable de l'exercice", "value": abs(min(0.0, cr["resultat_net"])), "cols": [_eur(abs(min(0.0, cr["resultat_net"])))]},
                 {"code": "WQ", "label": "Total des réintégrations extracomptables (TVS, amendes, etc.)", "value": reint, "cols": [_eur(reint)]},
                 {"code": "XG", "label": "Total des déductions extracomptables", "value": ded, "cols": [_eur(ded)]},
-                {"code": "XL", "label": "Déficits antérieurs imputés", "value": def_ant, "cols": [_eur(def_ant)]},
+                {"code": "XL", "label": "Déficits antérieurs imputés", "value": def_used, "cols": [_eur(def_used)]},
                 {"code": "XN", "label": "RÉSULTAT FISCAL — BÉNÉFICE IMPOSABLE (ou Déficit XO)", "value": res_fisc, "is_total": True, "cols": [_eur(res_fisc)]},
             ],
         },
         "2058-B-SD": {
-            "summary_value": f"Déficits imputés {_eur(def_ant)}",
+            "summary_value": f"Déficits imputés {_eur(def_used)}",
             "columns": ["Case", "Déficits & provisions non déductibles (2058-B-SD)", "Montant (€)"],
             "rows": [
                 {"code": "YJ", "label": "Déficits restant à reporter au titre de l'exercice précédent", "value": def_ant, "cols": [_eur(def_ant)]},
-                {"code": "YL", "label": "Déficits imputés sur l'exercice", "value": def_ant, "cols": [_eur(def_ant)]},
-                {"code": "YN", "label": "Déficits reportables à la clôture", "value": 0.0, "cols": ["0 €"]},
+                {"code": "YL", "label": "Déficits imputés sur l'exercice", "value": def_used, "cols": [_eur(def_used)]},
+                {"code": "YN", "label": "Déficits reportables à la clôture", "value": def_left, "cols": [_eur(def_left)]},
             ],
         },
         "2058-C-SD": {

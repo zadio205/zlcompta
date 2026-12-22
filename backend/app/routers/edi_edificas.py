@@ -22,14 +22,20 @@ from ..auth.context import current_user
 from ..database import get_db
 from ..models import Company, EdiConfiguration, EdiSoftwareProfile, EdiTransmission
 from ..schemas import ApiModel
-from ..services.edi.adapters import EdiAdapterTransportError, resolve_edi_adapter
+from ..services.edi.adapters import EdiAdapterTransportError, EdiDepositUnconfirmed, resolve_edi_adapter
 from ..services.edi.autack import parse_edi_return_interchange
 from ..services.edi.crypto import encrypt_secret
 from ..services.edi.edificas_builder import (
     EdificasBuilderService,
     load_edificas_tva_2027_spec,
 )
-from ..services.edi.transmission_status import transmission_flags, transmission_kind
+from ..services.edi.transmission_status import (
+    STATUS_UNCONFIRMED,
+    has_provisional_attestation,
+    is_test_file,
+    transmission_flags,
+    transmission_kind,
+)
 from ..services.edi.validator import EdiValidatorService
 from ..services.paf import append_audit_block
 
@@ -529,6 +535,13 @@ def api_send_edificas(
         filename = built["filename"]
         edi_content = built["content"]
 
+    if cfg is not None and cfg.environment == "PRODUCTION" and has_provisional_attestation(edi_content) and not is_test_file(edi_content):
+        raise HTTPException(
+            status_code=422,
+            detail="Envoi réel impossible : le numéro d'attestation EDIFICAS est provisoire (EN-COURS). Renseignez le numéro officiel "
+            "dans la configuration EDI, ou activez l'indicateur de test. Rien n'a été envoyé.",
+        )
+
     try:
         adapter = resolve_edi_adapter(cfg, partner_override=req.partner_override)
         send_res = adapter.send_edi_file(
@@ -539,6 +552,21 @@ def api_send_edificas(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    except EdiDepositUnconfirmed as exc:
+        # Garder la trace de l'essai : le fichier est peut-être arrivé, le renvoyer sans vérifier déclarerait deux fois
+        tx.status = STATUS_UNCONFIRMED
+        tx.dgfip_message = str(exc)
+        tx.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        append_audit_block(
+            db=db,
+            company_id=req.company_id,
+            event_type="EDI_EDIFICAS_UNCONFIRMED",
+            reference=filename,
+            payload={"transmission_id": tx.id, "flow_type": flow_u, "edi_sha256": tx.edi_sha256, "status": tx.status, "motif": str(exc)},
+            actor_name=current_actor_name(x_zl_actor),
+        )
+        db.commit()
+        raise HTTPException(status_code=502, detail=str(exc))
     except EdiAdapterTransportError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 

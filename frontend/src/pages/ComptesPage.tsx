@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Download, FileText, Link2, Lock, Plus, Search, Sparkles, Unlink, X } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { GedFilePreview } from '../components/GedFilePreview'
@@ -31,7 +31,9 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
     anomalies_count: 0,
   })
   const [gl, setGl] = useState<any[] | null>(null)
-  const [glVisible, setGlVisible] = useState<Record<string, number>>({})
+  const [glFilters, setGlFilters] = useState('')
+  const glRequest = useRef(0)
+  const seenLines = useRef(new Map<number, { debit: number; credit: number }>())
   const [auxData, setAuxData] = useState<any>(null)
   const [accounts, setAccounts] = useState<Account[]>([])
   const [search, setSearch] = useState('')
@@ -63,20 +65,56 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
     }
   }
 
-  // Le grand livre porte tous les mouvements : il n'est lu qu'à l'ouverture de son onglet.
-  const loadGl = () => api.getGeneralLedger(company.id, fy.id).then(setGl)
+  // Lu à l'ouverture de son onglet, et seulement les premiers mouvements de chaque compte
+  const glOptions = { search: search.trim(), unmatched_only: onlyUnmatchedGl }
+  const remember = (rows: any[]) => {
+    for (const acc of rows) for (const m of acc.movements) seenLines.current.set(m.line_id, { debit: Number(m.debit || 0), credit: Number(m.credit || 0) })
+  }
+
+  const loadGl = async () => {
+    const request = ++glRequest.current
+    try {
+      const rows = await api.getGeneralLedger(company.id, fy.id, { ...glOptions, rows_per_account: GL_ROWS })
+      if (request !== glRequest.current) return
+      remember(rows)
+      setGl(rows)
+    } catch (err: any) {
+      if (request === glRequest.current) setErrMsg(err?.message || 'Erreur lors de la lecture du grand livre.')
+    }
+  }
+
+  const loadMoreGl = async (accountNum: string, rows: number) => {
+    const request = glRequest.current
+    try {
+      const more = await api.getGeneralLedger(company.id, fy.id, { ...glOptions, account_prefix: accountNum, rows_per_account: rows })
+      const account = more.find((a) => a.account_num === accountNum)
+      if (!account || request !== glRequest.current) return
+      remember([account])
+      setGl((prev) => prev && prev.map((a) => (a.account_num === accountNum ? account : a)))
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Erreur lors de la lecture du grand livre.')
+    }
+  }
 
   useEffect(() => {
     setGl(null)
-    setGlVisible({})
+    seenLines.current = new Map()
     setSelectedLines([])
     setErrMsg('')
     load()
   }, [company.id, fy.id])
 
   useEffect(() => {
-    if (tab === 'GL' && gl === null) loadGl()
-  }, [tab, gl])
+    if (tab !== 'GL') return
+    const filters = JSON.stringify(glOptions)
+    if (gl !== null && filters === glFilters) return
+    // La recherche attend la fin de la frappe
+    const timer = window.setTimeout(() => {
+      setGlFilters(filters)
+      void loadGl()
+    }, gl === null ? 0 : 250)
+    return () => window.clearTimeout(timer)
+  }, [tab, gl, search, onlyUnmatchedGl, company.id, fy.id])
 
   const handleLettrage = async () => {
     if (fy.is_closed) return
@@ -166,21 +204,11 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
     setSelectedLines((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
 
-  const lineIndex = useMemo(() => {
-    const map = new Map<number, { debit: number; credit: number }>()
-    for (const acc of gl || []) {
-      for (const m of acc.movements || []) {
-        map.set(m.line_id, { debit: Number(m.debit || 0), credit: Number(m.credit || 0) })
-      }
-    }
-    return map
-  }, [gl])
-
   const selectedTotals = useMemo(() => {
     let debit = 0
     let credit = 0
     for (const id of selectedLines) {
-      const l = lineIndex.get(id)
+      const l = seenLines.current.get(id)
       if (l) {
         debit += l.debit
         credit += l.credit
@@ -191,7 +219,7 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
       credit: Math.round(credit * 100) / 100,
       ecart: Math.round((debit - credit) * 100) / 100,
     }
-  }, [selectedLines, lineIndex])
+  }, [selectedLines])
 
   const filteredBalance = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -249,20 +277,19 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
     setTimeout(() => URL.revokeObjectURL(blobUrl), 5000)
   }
 
-  const handleExportGlCsv = () => {
-    const q = search.trim().toLowerCase()
+  const handleExportGlCsv = async () => {
+    // Le fichier contient tous les mouvements, pas seulement ceux affichés
+    let ledger: any[]
+    try {
+      ledger = await api.getGeneralLedger(company.id, fy.id, glOptions)
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Erreur lors de la lecture du grand livre.')
+      return
+    }
     const headers = ['Compte', 'Libellé compte', 'Date', 'Journal', 'Pièce', 'Libellé', 'Débit', 'Crédit', 'Cumulé', 'Lettrage']
     const rows: string[] = [headers.map(escapeCsvCell).join(';')]
-    for (const acc of gl || []) {
-      const accountMatches = !q || acc.account_num.toLowerCase().includes(q) || acc.account_label.toLowerCase().includes(q)
-      for (const m of acc.movements || []) {
-        if (onlyUnmatchedGl && m.ecriture_let) continue
-        const movMatches =
-          !q ||
-          accountMatches ||
-          String(m.piece_ref || '').toLowerCase().includes(q) ||
-          String(m.line_label || '').toLowerCase().includes(q)
-        if (!movMatches) continue
+    for (const acc of ledger) {
+      for (const m of acc.movements) {
         rows.push(
           [
             acc.account_num,
@@ -603,21 +630,9 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
       {tab === 'GL' && (
         <div className="space-y-4">
           {gl === null && <div className="p-6 text-sm text-[#5c7361]">Lecture du grand livre...</div>}
+          {gl?.length === 0 && <div className="p-6 text-sm text-[#5c7361]">Aucun mouvement ne correspond.</div>}
           {(gl || []).map((acc) => {
-            const q = search.trim().toLowerCase()
-            const accountMatches =
-              !q || acc.account_num.toLowerCase().includes(q) || acc.account_label.toLowerCase().includes(q)
-            const movs = (acc.movements || []).filter((m: any) => {
-              if (onlyUnmatchedGl && m.ecriture_let) return false
-              if (accountMatches) return true
-              return (
-                String(m.piece_ref || '').toLowerCase().includes(q) ||
-                String(m.line_label || '').toLowerCase().includes(q)
-              )
-            })
-            if (movs.length === 0) return null
-            const visible = glVisible[acc.account_num] || GL_ROWS
-            const shown = movs.slice(0, visible)
+            const shown = acc.movements
             return (
               <div
                 key={acc.account_num}
@@ -711,13 +726,13 @@ export const ComptesPage: React.FC<Props> = ({ company, fy }) => {
                     </tbody>
                   </table>
                 </div>
-                {shown.length < movs.length && (
+                {shown.length < acc.movement_count && (
                   <button
                     type="button"
-                    onClick={() => setGlVisible((prev) => ({ ...prev, [acc.account_num]: visible + GL_ROWS }))}
+                    onClick={() => loadMoreGl(acc.account_num, shown.length + GL_ROWS)}
                     className="w-full px-4 py-2 text-xs font-semibold text-pistache-800 dark:text-pistache-300 border-t border-[#eef3e8] dark:border-forest-800 hover:bg-[#fafcf8] cursor-pointer"
                   >
-                    Afficher la suite ({shown.length} sur {movs.length})
+                    Afficher la suite ({shown.length} sur {acc.movement_count})
                   </button>
                 )}
               </div>

@@ -104,6 +104,7 @@ def remove_empty_duplicates(db: Session) -> None:
         db.commit()
         with engine.connect() as conn:
             create_unique_index(conn, index_name, model.__tablename__, ", ".join(keys))
+            conn.commit()
 
 
 def _is_simulated_move(tx: BankTransaction) -> bool:
@@ -247,6 +248,7 @@ def run_checkup(db: Session, *, clean: bool = False, company_id: Optional[int] =
     if clean:
         db.commit()
         create_validated_num_index(db.connection())
+        db.commit()
     return {
         "to_fix_count": sum(1 for d in dossiers for i in d["items"] if i["action"] == "CORRIGER"),
         "to_review_count": sum(1 for d in dossiers for i in d["items"] if i["action"] == "VERIFIER"),

@@ -23,7 +23,7 @@ import {
 } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { SaisieGuideeModal } from '../components/saisie/SaisieGuideeModal'
-import { Account, Company, FiscalYear, JournalEntry, SupplierOcrRule } from '../types'
+import { Account, Company, FiscalYear, SupplierOcrRule, UsualAccounts } from '../types'
 import { FRENCH_TVA_RATES, formatTvaRate, parseTvaRate } from '../utils/tvaRates'
 
 interface Props {
@@ -81,7 +81,7 @@ const norm = (s: string) =>
 export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
   const [viewMode, setViewMode] = useState<'GED' | 'RULES'>('GED')
   const [docs, setDocs] = useState<any[]>([])
-  const [entries, setEntries] = useState<JournalEntry[]>([])
+  const [usual, setUsual] = useState<UsualAccounts>({})
   const [accounts, setAccounts] = useState<Account[]>([])
   const [thirdParties, setThirdParties] = useState<any[]>([])
   const [rules, setRules] = useState<SupplierOcrRule[]>([])
@@ -113,9 +113,9 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
 
   const loadAll = async () => {
     try {
-      const [d, e, a, crm, r, ocr, dirAudit] = await Promise.all([
+      const [d, habits, a, crm, r, ocr, dirAudit] = await Promise.all([
         api.listGed(company.id),
-        api.listEntries(company.id, fy.id),
+        api.getUsualAccounts(company.id, fy.id),
         api.listAccounts(company.id),
         api.getCrm(company.id, fy.id).catch(() => ({ third_parties: [] })),
         api.listSupplierOcrRules(company.id),
@@ -123,7 +123,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
         api.auditGedDirections(company.id).catch(() => null),
       ])
       setDocs(d)
-      setEntries(e)
+      setUsual(habits)
       setAccounts(a)
       setThirdParties(crm.third_parties || [])
       setRules(r)
@@ -1085,7 +1085,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
           company={company}
           fy={fy}
           accounts={accounts}
-          entries={entries}
+          usual={usual}
           thirdParties={thirdParties}
           gedDocs={docs}
           supplierRules={rules}

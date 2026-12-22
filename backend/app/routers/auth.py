@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ..auth.context import ROLE_COLLAB, ROLE_EC, current_user, is_server_mode
+from ..auth.context import ROLE_COLLAB, ROLE_EC, current_user, is_server_mode, may_validate
 from ..auth.service import (
     COOKIE_NAME,
     MIN_PASSWORD_LENGTH,
@@ -24,6 +24,7 @@ from ..auth.service import (
     open_session,
     set_dossiers,
     set_password,
+    set_validation_right,
     setup_required,
     verify_password,
 )
@@ -63,6 +64,7 @@ class AccountCreateReq(BaseModel):
     email: str = ""
     role: str = ROLE_COLLAB
     all_dossiers: bool = False
+    can_validate: bool = False
     company_ids: list[int] = []
 
 
@@ -70,6 +72,7 @@ class AccountUpdateReq(BaseModel):
     role: Optional[str] = None
     is_active: Optional[bool] = None
     all_dossiers: Optional[bool] = None
+    can_validate: Optional[bool] = None
     company_ids: Optional[list[int]] = None
 
 
@@ -112,7 +115,7 @@ def auth_status(db: Session = Depends(get_db)):
         "setup_required": setup_required(db),
         "min_password_length": MIN_PASSWORD_LENGTH,
         "must_change_password": bool(me and me.must_change_password),
-        "user": _user_out(user) if user else None,
+        "user": {**_user_out(user), "can_validate": may_validate()} if user else None,
     }
 
 
@@ -193,6 +196,7 @@ def _account_out(db: Session, u: LocalUser, cred: Optional[UserCredential]) -> d
         "has_password": cred is not None,
         "must_change_password": bool(cred and cred.must_change_password),
         "all_dossiers": u.role == ROLE_EC or bool(cred and cred.all_dossiers),
+        "can_validate": u.role == ROLE_EC or bool(cred and cred.can_validate),
         "company_ids": assigned_dossiers(db, u.id),
         "last_login_at": f"{cred.last_login_at.isoformat()}Z" if cred and cred.last_login_at else None,
     }
@@ -229,6 +233,7 @@ def add_account(payload: AccountCreateReq, db: Session = Depends(get_db)):
         must_change=True,
     )
     set_dossiers(db, user.id, all_dossiers=payload.all_dossiers, company_ids=payload.company_ids)
+    set_validation_right(db, user.id, payload.can_validate)
     db.commit()
     return {**_account_out(db, user, db.get(UserCredential, user.id)), "temporary_password": password}
 
@@ -250,6 +255,8 @@ def update_account(user_id: int, payload: AccountUpdateReq, db: Session = Depend
         close_sessions(db, user.id)
     if payload.all_dossiers is not None or payload.company_ids is not None:
         set_dossiers(db, user.id, all_dossiers=payload.all_dossiers, company_ids=payload.company_ids)
+    if payload.can_validate is not None:
+        set_validation_right(db, user.id, payload.can_validate)
     db.commit()
     return _account_out(db, user, db.get(UserCredential, user.id))
 

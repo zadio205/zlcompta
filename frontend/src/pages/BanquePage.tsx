@@ -63,7 +63,7 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
   const [connRedirectUri, setConnRedirectUri] = useState('')
   const [connAccessToken, setConnAccessToken] = useState('')
   const [connPowensAccountId, setConnPowensAccountId] = useState('')
-  const [connWebhookSecret, setConnWebhookSecret] = useState('zlcompta-local-hmac-secret')
+  const [connWebhookSecret, setConnWebhookSecret] = useState('')
   const [oauthCodes, setOauthCodes] = useState<Record<number, string>>({})
   const [lastImportReport, setLastImportReport] = useState<any | null>(null)
 
@@ -254,7 +254,7 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
     setConnRedirectUri('http://127.0.0.1:5173/')
     setConnAccessToken('')
     setConnPowensAccountId('')
-    setConnWebhookSecret('zlcompta-local-hmac-secret')
+    setConnWebhookSecret('')
     setShowConnModal(true)
   }
 
@@ -272,7 +272,7 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
     setConnRedirectUri(c.redirect_uri || '')
     setConnAccessToken('')
     setConnPowensAccountId(c.powens_account_id || '')
-    setConnWebhookSecret(c.webhook_secret || 'zlcompta-local-hmac-secret')
+    setConnWebhookSecret(c.webhook_secret || '')
     setShowConnModal(true)
   }
 
@@ -1073,7 +1073,7 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
                   </div>
                   <div>
                     <label className="block font-semibold text-[#5c7361] mb-1">Secret HMAC Webhook (BI-Signature)</label>
-                    <input value={connWebhookSecret} onChange={(e) => setConnWebhookSecret(e.target.value)} className="w-full font-mono px-2.5 py-2 rounded-lg border border-[#dce6d2] bg-[#fafbf8]" />
+                    <input value={connWebhookSecret} placeholder="Laissez vide : créé automatiquement" onChange={(e) => setConnWebhookSecret(e.target.value)} className="w-full font-mono px-2.5 py-2 rounded-lg border border-[#dce6d2] bg-[#fafbf8]" />
                   </div>
                 </>
               )}

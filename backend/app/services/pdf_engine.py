@@ -9,12 +9,18 @@ Génère des PDF haute fidélité aux couleurs Vert Pistache / Forêt ZLCompta p
 """
 import io
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import List, Tuple
+from xml.sax.saxutils import escape
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+from .cii import parse_cii, read_sheet
 
 try:
     from facturx import generate_from_binary, get_facturx_xml_from_pdf
@@ -97,36 +103,97 @@ def build_table_pdf(
     return buf.getvalue()
 
 
-def build_facturx_hybrid_pdf(
-    company_name: str,
-    company_siren: str,
-    invoice_number: str,
-    issue_date: str,
-    due_date: str,
-    counterparty_name: str,
-    counterparty_siren: str,
-    operation_category: str,
-    amount_ht: float,
-    tva_rate: float,
-    amount_tva: float,
-    amount_ttc: float,
-    xml_payload: str,
-) -> bytes:
-    """
-    Génère une facture PDF visuelle via ReportLab puis embarque réellement `factur-x.xml` (EN 16931)
-    via la bibliothèque `factur-x` (Akretion) pour produire un vrai PDF/A-3 hybride Factur-X.
-    """
-    visual_pdf = build_table_pdf(
-        title=f"FACTURE ÉLECTRONIQUE FACTUR-X — {invoice_number}",
-        subtitle=f"Date d'émission : {issue_date} • Échéance : {due_date} • Catégorie : {operation_category}",
-        company_header=f"Émetteur : {company_name} (SIREN {company_siren})  |  Destinataire : {counterparty_name} (SIREN {counterparty_siren})",
-        headers=["Désignation", "Base HT", "Taux TVA", "Montant TVA", "Total TTC"],
-        rows=[
-            [f"Facture {invoice_number} ({operation_category})", _eur(amount_ht), f"{tva_rate:.1f} %", _eur(amount_tva), _eur(amount_ttc)],
-            ["TOTAL NET À PAYER", _eur(amount_ht), "", _eur(amount_tva), _eur(amount_ttc)],
-        ],
-        footer_note="Document hybride Factur-X EN 16931 — XML structuré `factur-x.xml` embarqué dans ce PDF.",
+_FONTS = ("Vera", "VeraBd")
+
+
+def _embed_fonts() -> tuple[str, str]:
+    """Polices livrées avec ReportLab et incorporées au PDF : la facture se lit de la même façon partout."""
+    for name in _FONTS:
+        if name not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(TTFont(name, f"{name}.ttf"))
+    return _FONTS
+
+
+def _printed_number(raw, decimals: int = 2) -> str:
+    """« 1 234,50 » ; les décimales au-delà du centime ne s'affichent que si elles existent."""
+    if raw in (None, ""):
+        return ""
+    try:
+        value = Decimal(str(raw))
+    except InvalidOperation:
+        return str(raw)
+    text = f"{value:,.{max(decimals, 4)}f}"
+    whole, fraction = text.split(".")
+    fraction = fraction.rstrip("0").ljust(decimals, "0")
+    return whole.replace(",", "\u00a0") + (f",{fraction}" if fraction else "")
+
+
+def _day(value) -> str:
+    return value.strftime("%d/%m/%Y") if value else ""
+
+
+def build_invoice_pdf(xml_payload: str) -> bytes:
+    """Facture lisible, tirée du XML enregistré : les deux versions disent exactement la même chose."""
+    inv, sheet = parse_cii(xml_payload), read_sheet(xml_payload)
+    regular, bold = _embed_fonts()
+    text = ParagraphStyle("inv", fontName=regular, fontSize=8.5, leading=12, textColor=FOREST)
+    right = ParagraphStyle("inv-r", parent=text, alignment=2)
+    strong = ParagraphStyle("inv-b", parent=text, fontName=bold)
+    strong_right = ParagraphStyle("inv-br", parent=strong, alignment=2)
+    title = ParagraphStyle("inv-t", parent=strong, fontSize=17, leading=22)
+    small = ParagraphStyle("inv-s", parent=text, fontSize=7.5, leading=10.5, textColor=colors.HexColor("#4B5E50"))
+
+    def p(value, style=text):
+        return Paragraph(escape(str(value)), style)
+
+    def money(value) -> str:
+        return f"{_printed_number(value)}\u00a0{'€' if inv.currency in ('', 'EUR') else inv.currency}"
+
+    def party(label: str, name: str, rows: list) -> list:
+        return [p(label, small), p(name, strong), *(p(r) for r in rows)]
+
+    dates = [("Date de facture", _day(inv.issue_date)), ("Livraison ou fin de la prestation", _day(sheet.delivery_date)), ("Échéance", _day(inv.due_date))]
+    head = Table(
+        [[p(f"{'Avoir' if inv.is_credit_note else 'Facture'} {inv.number}", title), [p(f"{label} : {day}", right) for label, day in dates if day]]],
+        colWidths=[95 * mm, 79 * mm],
     )
+    parties = Table([[party("Vendeur", inv.seller.name, sheet.seller), party("Client", inv.buyer.name, sheet.buyer)]], colWidths=[87 * mm, 87 * mm])
+    font = ("FONTNAME", (0, 0), (-1, -1), regular)  # même les cellules sans texte propre : aucune police non incorporée
+    for table in (head, parties):
+        table.setStyle(TableStyle([font, ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
+
+    rows = [[p("Désignation", strong), *(p(h, strong_right) for h in ("Quantité", "Prix unitaire HT", "TVA", "Total HT"))]]
+    for name, quantity, price, rate, total in sheet.lines:
+        rows.append([p(name), p(_printed_number(quantity, 0), right), p(money(price) if price else "", right), p(f"{_printed_number(rate, 0)}\u00a0%" if rate else "", right), p(money(total) if total else "", right)])
+    lines = Table(rows, colWidths=[78 * mm, 20 * mm, 30 * mm, 16 * mm, 30 * mm], repeatRows=1)
+    lines.setStyle(TableStyle([
+        font,
+        ("BACKGROUND", (0, 0), (-1, 0), PISTACHE_LIGHT), ("LINEBELOW", (0, 0), (-1, -1), 0.4, BORDER), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+
+    totals = [["Total HT", money(inv.amount_ht)]]
+    for tax in inv.taxes:
+        rate = f" {_printed_number(tax.rate, 0)}\u00a0%" if tax.rate is not None else ""
+        totals.append([f"TVA{rate} sur {money(tax.basis)}", money(tax.amount)])
+    if not inv.taxes:
+        totals.append(["TVA", money(inv.amount_tva or 0)])
+    totals = [[p(a, right), p(b, right)] for a, b in totals] + [[p("Total TTC", strong_right), p(money(inv.amount_ttc), strong_right)]]
+    total_table = Table(totals, colWidths=[60 * mm, 34 * mm], hAlign="RIGHT")
+    total_table.setStyle(TableStyle([font, ("LINEABOVE", (0, -1), (-1, -1), 1, PISTACHE), ("RIGHTPADDING", (0, 0), (-1, -1), 6)]))
+
+    story = [head, Spacer(1, 6 * mm), parties, Spacer(1, 8 * mm), lines, Spacer(1, 4 * mm), total_table, Spacer(1, 8 * mm)]
+    story += [p(note, small) for note in (*sheet.exemptions, *sheet.notes)]
+    buf = io.BytesIO()
+    margins = {"leftMargin": 18 * mm, "rightMargin": 18 * mm, "topMargin": 18 * mm, "bottomMargin": 16 * mm}
+    SimpleDocTemplate(buf, pagesize=A4, initialFontName=regular, **margins).build(story)
+    return buf.getvalue()
+
+
+def build_facturx_hybrid_pdf(xml_payload: str) -> bytes:
+    """Facture lisible, avec le fichier `factur-x.xml` d'origine joint à l'intérieur."""
+    visual_pdf = build_invoice_pdf(xml_payload)
+    inv = parse_cii(xml_payload)
     if generate_from_binary is None:
         return visual_pdf
 
@@ -136,11 +203,11 @@ def build_facturx_hybrid_pdf(
         xml_bytes,
         flavor="factur-x",
         level="en16931",
-        check_xsd=False,  # Keep flexible for minimal demo CII fields while embedding real EN 16931 XML
+        check_xsd=False,  # déjà contrôlé à la création ; un fichier reçu est rejoint tel quel
         pdf_metadata={
-            "author": company_name,
-            "title": f"Facture Factur-X {invoice_number}",
-            "subject": f"Facture électronique EN 16931 {invoice_number}",
+            "author": inv.seller.name,
+            "title": f"Facture Factur-X {inv.number}",
+            "subject": f"Facture électronique EN 16931 {inv.number}",
             "keywords": "Factur-X, EN 16931, ZLCompta",
         },
     )

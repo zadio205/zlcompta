@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from typing import List, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -63,6 +63,7 @@ class CompanyUpdate(ApiModel):
     city: Optional[str] = None
     postal_code: Optional[str] = None
     capital_social: Optional[float] = None
+    reduced_rate_capital: Optional[bool] = None
     iban: Optional[str] = None
     bic: Optional[str] = None
     rof_is: Optional[str] = None
@@ -111,6 +112,7 @@ class CompanyOut(ApiModel):
     city: str
     postal_code: str
     capital_social: float
+    reduced_rate_capital: bool = True
     iban: str
     bic: str
     rof_is: str = "IS1"
@@ -128,6 +130,7 @@ class CompanyOut(ApiModel):
     mission_fee_annual: float = 0.0
     kyc_status: str = "A_COMPLETER"
     internal_notes: str = ""
+    archived_at: Optional[datetime] = None
     fiscal_years: List[FiscalYearOut] = []
 
     class Config:
@@ -161,7 +164,7 @@ class AccountOut(ApiModel):
 class AccountCreate(ApiModel):
     number: str
     label: str
-    category: str = "CHARGES_EXPLOIT"
+    category: Optional[str] = None  # déduite du numéro si absente
     ifrs_code: Optional[str] = None
     ifrs_label: Optional[str] = None
     co2_factor_kg_per_eur: float = 0.0
@@ -263,6 +266,7 @@ class JournalEntryOut(ApiModel):
     origin_num: Optional[str] = ""
     origin_valid_date: Optional[date] = None
     source: str
+    reversal_of_id: Optional[int] = None
     paf_hash: Optional[str]
     lines: List[EntryLineOut] = []
 
@@ -321,10 +325,21 @@ class FacturXCreateRequest(ApiModel):
     due_date: date
     counterparty_name: str
     counterparty_siren: str = ""
+    # Adresse du tiers : obligatoire sur une vente
+    counterparty_address: str = ""
+    counterparty_postal_code: str = ""
+    counterparty_city: str = ""
+    counterparty_country: str = Field(default="FR", pattern=r"^[A-Z]{2}$")
     operation_category: str = "SERVICES"
+    description: str = ""  # nature précise du bien ou du service ; obligatoire sur une vente
+    quantity: float = Field(default=1.0, gt=0)
+    delivery_date: Optional[date] = None  # vente ou fin de la prestation, si différente de la date de facture
+    late_payment_terms: str = ""  # vide : taux légal par défaut
+    discount_terms: str = ""  # vide : pas d'escompte
     tva_on_debits: bool = False
     amount_ht: float
     tva_rate: float = 20.0
+    tva_exemption_reason: str = ""  # obligatoire sans TVA : article du CGI ou motif
     profile: str = "EN16931"
     e_reporting_required: bool = False
     auto_book: bool = True

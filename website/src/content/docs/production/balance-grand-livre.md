@@ -25,6 +25,8 @@ Sélectionnez des lignes pour les lettrer ou délettrer, ou lancez le **Lettrage
 
 Les comptes tiers en détail et leur ancienneté (non échu, 0–30, 31–60, 61–90, plus de 90 jours).
 
+L'ancienneté se compte en jours de retard sur l'échéance : celle de la facture liée à l'écriture, sinon la date de pièce plus le délai de paiement du tiers (30 jours par défaut). Les règlements, avoirs et à-nouveaux non lettrés gardent leur propre date.
+
 ## Plan comptable
 
 La liste des comptes avec leur libellé PCG 2025, leur statut ANC 2022-06, leur correspondance IFRS et leur facteur CO₂ (utilisé par la [comptabilité carbone](../../gouvernance/carbone-care/)).

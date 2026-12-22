@@ -2,6 +2,13 @@
 *
 !backend
 !frontend
+# Tout le dossier de données est exclu, y compris ce qui y sera ajouté plus tard : seuls les fichiers publics
+# livrés avec le logiciel (barèmes et formulaires fiscaux, clé publique DGFiP) sont repris.
+backend/data/**
+!backend/data/edi/Cle_publique_DGFiP_PEDI.pem
+!backend/data/edi/edificas_tva_2027.json
+!backend/data/millesimes/**
+# Après les exceptions ci-dessus : ces règles l'emportent toujours
 **/__pycache__
 **/.pytest_cache
 **/node_modules
@@ -14,9 +21,4 @@
 **/*.db
 **/*.db-shm
 **/*.db-wal
-backend/data/backups
-backend/data/logs
-backend/data/ged
-backend/data/tls
-backend/data/code-premier-demarrage.txt
 backend/tests

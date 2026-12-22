@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
+from ..access import SIGNED_WEBHOOK
 from .context import current_user_var
 from .dossiers import refuse_foreign_dossier
 from .service import COOKIE_NAME, resolve_session
@@ -91,6 +92,12 @@ class ServerAuthMiddleware:
             await _json(403, "Requête refusée : elle provient d'un autre site.")(scope, receive, send)
             return
 
+        if method == "POST" and SIGNED_WEBHOOK.fullmatch(path):
+            # Le partenaire n'a pas de session : la route vérifie elle-même sa signature. Aucun auteur n'est repris des en-têtes
+            raw = [(k, v) for k, v in scope["headers"] if k not in (b"x-zl-actor", b"x-zl-role", b"cookie")]
+            await self.app({**scope, "headers": raw}, receive, send)
+            return
+
         user = await run_in_threadpool(resolve_session, _session_cookie(headers))
         if path not in PUBLIC_PATHS:
             refusal = self._refusal(user, method, path)
@@ -155,6 +162,13 @@ class ServerAuthMiddleware:
             else:
                 await _json(503, "Des collaborateurs travaillent encore : réessayez dans un instant.")(scope, receive, send)
                 return
-            await self.app(scope, receive, send)
+
+            async def reopen_then_send(message):
+                # Le travail est fini quand part la fin de la réponse : rouvrir avant, sinon la requête suivante est refusée
+                if message["type"] == "http.response.body" and not message.get("more_body"):
+                    self._maintenance = False
+                await send(message)
+
+            await self.app(scope, receive, reopen_then_send)
         finally:
             self._maintenance = False

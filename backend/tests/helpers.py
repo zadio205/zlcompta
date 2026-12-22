@@ -3,10 +3,23 @@ import random
 
 from sqlalchemy import text
 
+from app.services.edi.validator import is_valid_luhn
+
+
+ADDRESS = {"address": "1 rue de la Paix", "postal_code": "75002", "city": "Paris"}
+# Mentions obligatoires d'une facture de vente
+SALE = {"description": "Pose d'une cloison", "counterparty_address": "2 rue du Port", "counterparty_postal_code": "69002", "counterparty_city": "Lyon"}
+
+
+def random_siren() -> str:
+    """SIREN au hasard dont la clé de contrôle est juste."""
+    first = f"{random.randint(10000000, 79999999)}"
+    return next(f"{first}{key}" for key in range(10) if is_valid_luhn(f"{first}{key}"))
+
 
 def new_company(client, **fields) -> dict:
     """Dossier vierge créé par l'API, comme depuis l'interface."""
-    payload = {"name": "Dossier de test", "siren": f"{random.randint(100000000, 799999999)}", "initial_millesime": 2025, **fields}
+    payload = {"name": "Dossier de test", "siren": random_siren(), "initial_millesime": 2025, **ADDRESS, **fields}
     res = client.post("/api/companies", json=payload)
     assert res.status_code == 200, res.text
     return res.json()
@@ -37,9 +50,18 @@ def post_entry(client, cid: int, fy_id: int, day: str, lines: list, **fields) ->
         ],
         **fields,
     }
+    add_accounts(client, cid, *(line[0] for line in lines))
     res = client.post(f"/api/companies/{cid}/entries", json=payload)
     assert res.status_code == 200, res.text
     return res.json()
+
+
+def add_accounts(client, cid: int, *numbers: str) -> None:
+    """Crée les comptes que le plan standard n'a pas, comme l'utilisateur avant sa saisie."""
+    known = {a["number"] for a in client.get(f"/api/companies/{cid}/accounts").json()}
+    for number in dict.fromkeys(numbers):
+        if number not in known:
+            assert client.post(f"/api/companies/{cid}/accounts", json={"number": number, "label": f"Compte {number}"}).status_code == 200
 
 
 def balances(client, cid: int, fy_id: int) -> dict:
@@ -53,3 +75,12 @@ def lift_database_guards(db) -> None:
     names = [n for (n,) in db.execute(text("SELECT name FROM sqlite_master WHERE type = 'trigger'"))]
     for name in names:
         db.execute(text(f"DROP TRIGGER {name}"))
+
+
+def mark_as_older_version(version: int = 0) -> None:
+    """La base se présente comme laissée par une ancienne version : le prochain démarrage la met à jour."""
+    from app.database import engine
+
+    with engine.connect() as conn:
+        conn.exec_driver_sql(f"PRAGMA user_version = {version}")
+        conn.commit()

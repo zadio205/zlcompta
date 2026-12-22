@@ -82,7 +82,8 @@ export function App({ session }: { session: ServerSession | null }) {
           setApiActor(uList[0].full_name, uList[0].role)
         }
         if (list.length > 0) {
-          const target = selectId ? list.find((c) => c.id === selectId) || list[0] : list[0]
+          const first = list.find((c) => !c.archived_at) || list[0]
+          const target = list.find((c) => c.id === selectId) || first
           setSelectedCompany(target)
           // Un simple rafraîchissement ne change pas l'exercice affiché.
           setSelectedFy((prev) => target.fiscal_years.find((f) => f.id === prev?.id) || defaultFiscalYear(target.fiscal_years))
@@ -192,7 +193,7 @@ export function App({ session }: { session: ServerSession | null }) {
 
       <div className="flex-1 flex flex-col min-w-0">
         <TopBar
-          companies={companies}
+          companies={companies.filter((c) => !c.archived_at || c.id === selectedCompany?.id)}
           selectedCompany={selectedCompany}
           selectedFy={selectedFy}
           anomalies={anomalies}
@@ -228,6 +229,11 @@ export function App({ session }: { session: ServerSession | null }) {
             onNameUser={() => setShowProfileSettings(true)}
             onCleaned={() => loadCompanies(selectedCompany?.id)}
           />
+          {selectedCompany?.archived_at && (
+            <p className="mb-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+              <strong>{selectedCompany.name}</strong> est archivé : consultation seule. Il se désarchive depuis le Portefeuille.
+            </p>
+          )}
           <Suspense fallback={<div className="p-6 text-sm text-[#5c7361]">Ouverture de l'écran...</div>}>
             {error ? (
               <div className="p-5 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-sm text-red-700 dark:text-red-300">
@@ -247,6 +253,8 @@ export function App({ session }: { session: ServerSession | null }) {
                       setNewCompanyMode('MANUAL')
                       setShowNewCompany(true)
                     }}
+                    canAdminister={canAdminister}
+                    onReloadCompanies={() => loadCompanies(selectedCompany.id)}
                     onOpenRepriseFec={() => {
                       setNewCompanyMode('FEC')
                       setShowNewCompany(true)

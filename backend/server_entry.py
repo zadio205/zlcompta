@@ -4,7 +4,6 @@ Lancé en sous-processus par l'enveloppe native Swift (WKWebView) sur 127.0.0.1:
 """
 from __future__ import annotations
 
-import logging
 import multiprocessing
 import os
 import signal
@@ -25,17 +24,9 @@ def _configure_logging() -> None:
         log_dir = Path(log_dir_env).expanduser().resolve() / "logs"
     else:
         log_dir = _THIS_DIR / "data" / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = log_dir / "zlcompta-backend.log"
+    from app.log_files import configure_logging
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        handlers=[
-            logging.StreamHandler(sys.stdout),
-            logging.FileHandler(log_file, encoding="utf-8"),
-        ],
-    )
+    configure_logging(log_dir, "zlcompta-backend.log")
 
 
 def _run_mcp(argv: list[str]) -> int:

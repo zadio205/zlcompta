@@ -991,6 +991,7 @@ def generate_tva_od(
                 source="TVA_CA3",
                 lines=lines,
             ),
+            ignore_vat_lock=True,  # solde la TVA déclarée sans la changer
         )
         append_audit_block(
             db=db,

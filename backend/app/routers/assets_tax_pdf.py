@@ -7,6 +7,7 @@ Router consolidé ZLCompta v2 :
 - Factur-X Hybride PDF/A-3 (Téléchargement & Import PDF entrant)
 - Clôture d'exercice réelle, Affectation du résultat & À-Nouveaux N+1
 """
+import re
 from datetime import date
 from typing import Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
@@ -28,7 +29,8 @@ from ..services.assets import (
 from ..services.closing import allocate_result, check_pre_closing, close_fiscal_year_and_open_next
 from ..services.continuous import run_auto_depreciation
 from ..services.edi import compute_liasse_fiscale, compute_tva_declaration
-from ..services.facturx import import_facturx_xml
+from ..services.cii import InvalidInvoice, parse_cii
+from ..services.facturx import import_facturx_xml, import_warnings
 from ..services.pdf_engine import _eur, build_facturx_hybrid_pdf, build_table_pdf, extract_facturx_from_pdf
 from ..services.tax_forms import compute_all_tax_forms, get_or_create_adjustment
 
@@ -475,29 +477,14 @@ def download_statement_pdf(
 # --- Factur-X Hybride PDF/A-3 Réel (Export & Import PDF) ---
 @router.get("/companies/{company_id}/facturx/{invoice_id}/pdf")
 def download_facturx_hybrid_pdf(company_id: int, invoice_id: int, db: Session = Depends(get_db)):
-    company = db.query(Company).filter(Company.id == company_id).first()
     inv = db.query(FacturXInvoice).filter(FacturXInvoice.id == invoice_id, FacturXInvoice.company_id == company_id).first()
     if not inv:
         raise HTTPException(status_code=404, detail="Facture Factur-X introuvable.")
-    pdf_bytes = build_facturx_hybrid_pdf(
-        company_name=company.name,
-        company_siren=company.siren,
-        invoice_number=inv.invoice_number,
-        issue_date=str(inv.issue_date),
-        due_date=str(inv.due_date),
-        counterparty_name=inv.counterparty_name,
-        counterparty_siren=inv.counterparty_siren,
-        operation_category=inv.operation_category,
-        amount_ht=inv.amount_ht,
-        tva_rate=inv.tva_rate,
-        amount_tva=inv.amount_tva,
-        amount_ttc=inv.amount_ttc,
-        xml_payload=inv.xml_payload,
-    )
+    pdf_bytes = build_facturx_hybrid_pdf(inv.xml_payload)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{inv.invoice_number}-facturx.pdf"'},
+        headers={"Content-Disposition": f'attachment; filename="{re.sub(r'[^A-Za-z0-9._-]+', '_', inv.invoice_number)}-facturx.pdf"'},
     )
 
 
@@ -511,14 +498,24 @@ async def import_facturx_pdf(
     pdf_bytes = await file.read()
     try:
         xml_name, xml_str = extract_facturx_from_pdf(pdf_bytes)
+    except Exception as exc:  # la bibliothèque PDF lève des erreurs très diverses sur un fichier abîmé
+        raise HTTPException(status_code=400, detail=f"Aucune facture Factur-X lisible dans ce PDF : {exc}")
+    try:
         inv = import_facturx_xml(
             db,
             company_id,
             FacturXImportXMLRequest(fiscal_year_id=fiscal_year_id, xml_content=xml_str, direction="ENTRANTE", auto_book=True),
         )
-        return {"extracted_xml_filename": xml_name, "id": inv.id, "invoice_number": inv.invoice_number, "amount_ttc": inv.amount_ttc}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Import PDF Factur-X échoué : {exc}")
+    except InvalidInvoice as exc:
+        raise HTTPException(status_code=400, detail=f"Factur-X refusée : {exc}")
+    return {
+        "extracted_xml_filename": xml_name,
+        "id": inv.id,
+        "invoice_number": inv.invoice_number,
+        "amount_ttc": inv.amount_ttc,
+        "linked_entry_id": inv.linked_entry_id,
+        "warnings": import_warnings(parse_cii(inv.xml_payload)),
+    }
 
 
 # --- Clôture d'exercice réelle & À-Nouveaux N+1 ---

@@ -193,7 +193,7 @@ def _quote(client, cid, fy_id, number, party):
 
 def test_invoices_form_a_gapless_series_and_credit_notes_are_booked(client, dossier):
     cid, fy_id = dossier
-    party = client.post(f"/api/companies/{cid}/v3/crm/third-parties", json={"code_aux": "C1", "name": "Dupont"}).json()["id"]
+    party = client.post(f"/api/companies/{cid}/v3/crm/third-parties", json={"code_aux": "C1", "name": "Dupont", "address": "2 rue du Port", "postal_code": "69002", "city": "Lyon"}).json()["id"]
     quotes = [_quote(client, cid, fy_id, n, party) for n in ("DEV-2025-040", "DEV-2025-007")]
     base = f"/api/companies/{cid}/v3/crm/documents"
     invoices = [client.post(f"{base}/{q}/convert").json() for q in quotes]

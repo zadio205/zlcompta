@@ -16,7 +16,7 @@ ACTOR = {"X-ZL-Actor": "Nadia Test", "X-ZL-Role": "EXPERT_COMPTABLE"}
 
 def test_new_company_starts_empty():
     with TestClient(app) as client:
-        c = new_company(client)
+        c = new_company(client, address="", postal_code="", city="")
         fy = c["fiscal_years"][0]["id"]
         profile = client.get(f"/api/companies/{c['id']}").json()
         for field in ("siret", "city", "postal_code", "iban", "bic", "rcs_city", "sie_name"):

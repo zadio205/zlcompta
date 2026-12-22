@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _DEV_ORIGIN = re.compile(r"http://(localhost|127\.0\.0\.1):(517[3-9]|4173)")
 # Appelés par des serveurs partenaires, ils vérifient eux-mêmes une signature
-_SIGNED_WEBHOOK = re.compile(r"/api/(edi/webhook|companies/\d+/banking/webhooks/[a-z]+)/?")
+SIGNED_WEBHOOK = re.compile(r"/api/(edi/webhook|companies/\d+/banking/webhooks/[a-z]+)/?")
 
 
 def _is_dev() -> bool:
@@ -46,7 +46,7 @@ def _hostname(host_header: str) -> str:
 
 
 def refusal_reason(path: str, headers: Headers) -> Optional[str]:
-    if _SIGNED_WEBHOOK.fullmatch(path):
+    if SIGNED_WEBHOOK.fullmatch(path):
         return None
     host = headers.get("host", "")
     if _hostname(host) not in _allowed_hosts():

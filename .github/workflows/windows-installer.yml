@@ -53,6 +53,20 @@ jobs:
           $v = $v.TrimStart("v")
           "version=$v" >> $env:GITHUB_OUTPUT
 
+      # Facultatif : secrets WINDOWS_CERT_BASE64 (fichier .pfx encodé) et WINDOWS_CERT_PASSWORD
+      - name: Certificat de signature
+        shell: pwsh
+        env:
+          CERT: ${{ secrets.WINDOWS_CERT_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          if (-not $env:CERT) { Write-Host "Aucun certificat : installeur non signé"; exit 0 }
+          $pfx = "$env:RUNNER_TEMP\cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT))
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:CERT_PASSWORD -AsPlainText -Force)
+          Remove-Item $pfx
+          "ZLCOMPTA_CERT_SHA1=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+
       - name: Build
         shell: pwsh
         run: ./packaging/windows/build_windows.ps1 -Version "${{ steps.ver.outputs.version }}"

@@ -11,7 +11,7 @@ from datetime import date
 from typing import Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, lazyload, selectinload
-from ..models import Account, Company, EntryLine, FiscalYear, JournalEntry
+from ..models import Account, Company, EntryLine, FiscalYear, JournalEntry, TvaPeriodLock
 
 VAT_RATES = (20.0, 13.0, 10.0, 8.5, 5.5, 2.1, 1.75, 1.05, 0.9, 0.0)
 RATE_LABELS = {
@@ -129,9 +129,9 @@ def is_opening(entry: JournalEntry) -> bool:
     return (entry.journal_code or "").upper() in ("AN", "RAN")
 
 
-def _is_cutoff(entry: JournalEntry) -> bool:
+def _is_cutoff(lines) -> bool:
     """FAE et produits constatés d'avance : le chiffre d'affaires bouge, la TVA n'est pas exigible."""
-    return any(l.account_num.startswith(("418", "487")) for l in entry.lines)
+    return any(l.account_num.startswith(("418", "487")) for l in lines)
 
 
 def _is_taxable_revenue(line: EntryLine) -> bool:
@@ -139,6 +139,38 @@ def _is_taxable_revenue(line: EntryLine) -> bool:
         return True
     # Autres produits (cession d'immobilisation, loyers...) : seulement si la ligne porte un taux
     return line.account_num.startswith(("71", "72", "75", "77")) and float(line.tva_rate or 0.0) > 0
+
+
+# Comptes de tiers et de trésorerie des écritures d'inventaire : charges à payer, produits à recevoir, dépréciations
+_INVENTORY_PARTIES = ("408", "418", "4098", "4198", "518", "59")
+
+
+def is_vat_neutral(lines) -> bool:
+    """
+    Écriture d'inventaire (amortissement, provision, stock, charge ou produit constaté d'avance, impôt...) : ni compte
+    de TVA déclarée, ni vente imposable, ni facture, ni règlement. Elle ne change pas une déclaration déjà déposée.
+    """
+    for l in lines:
+        num = l.account_num
+        if num.startswith(("4452", "4455", "4456", "4457")):
+            return False
+        if num.startswith(("40", "41", "5")) and not num.startswith(_INVENTORY_PARTIES):
+            return False
+    return _is_cutoff(lines) or not any(_is_taxable_revenue(l) for l in lines)
+
+
+def find_vat_lock(db: Session, company_id: int, fiscal_year_id: int, day: date) -> Optional[TvaPeriodLock]:
+    """Période de TVA déclarée et verrouillée qui contient cette date."""
+    return (
+        db.query(TvaPeriodLock)
+        .filter(
+            TvaPeriodLock.company_id == company_id,
+            TvaPeriodLock.fiscal_year_id == fiscal_year_id,
+            TvaPeriodLock.start_date <= day,
+            TvaPeriodLock.end_date >= day,
+        )
+        .first()
+    )
 
 
 def _rate_from_label(text: str) -> Optional[float]:
@@ -372,7 +404,7 @@ def compute_vat(
                 if rate:
                     intra["base"] -= net * 100.0 / rate
                     buckets[rate]["base"] -= net * 100.0 / rate
-        if opening or _is_cutoff(entry):
+        if opening or _is_cutoff(entry.lines):
             continue
         if exig == "DEBITS":
             add_sale(entry, 1.0)

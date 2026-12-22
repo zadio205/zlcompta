@@ -26,6 +26,7 @@ class CurrentUser:
     must_change_password: bool = False
     # Dossiers autorisés, None sans restriction. Un dossier créé pendant la requête y est ajouté.
     dossiers: Optional[set[int]] = None
+    can_validate: bool = False
 
     @property
     def is_admin(self) -> bool:
@@ -44,3 +45,14 @@ def require_expert_comptable(action: str) -> None:
     user = current_user()
     if user is not None and not user.is_admin:
         raise HTTPException(status_code=403, detail=f"{action} : action réservée à l'expert-comptable.")
+
+
+def may_validate() -> bool:
+    """Valider une écriture est définitif : l'expert-comptable en donne le droit compte par compte."""
+    user = current_user()
+    return user is None or user.is_admin or user.can_validate
+
+
+def require_validation_right(action: str) -> None:
+    if not may_validate():
+        raise HTTPException(status_code=403, detail=f"{action} : votre compte n'a pas ce droit. L'expert-comptable peut vous le donner.")

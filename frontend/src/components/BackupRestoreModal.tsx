@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../api/client'
+import { ExternalBackupCard } from './ExternalBackupCard'
 
 interface DossierStorageItem {
   id: number
@@ -100,9 +101,11 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
   const [selectionInitialized, setSelectionInitialized] = useState(false)
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null)
+  const [passphrase, setPassphrase] = useState('')
   const [confirmReset, setConfirmReset] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
+  const encryptedRestore = !!pendingRestoreFile?.name.toLowerCase().endsWith('.zlbak')
   const dossiers: DossierStorageItem[] = info?.dossiers || []
 
   const refreshInfo = async () => {
@@ -186,7 +189,8 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     setBusy('restore')
     setBanner(null)
     try {
-      const res = await api.restoreBackup(pendingRestoreFile)
+      const res = await api.restoreBackup(pendingRestoreFile, passphrase)
+      setPassphrase('')
       setPendingRestoreFile(null)
       if (res.scope === 'dossiers') {
         const firstRestored = res.restored_dossiers?.[0]?.id
@@ -493,7 +497,8 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
               <p className="text-xs text-[#5c7361] dark:text-slate-400">
                 L'archive complète (.zip) inclut la base comptable SQLite, tous les dossiers{' '}
                 <code className="font-mono text-[11px]">dossiers/dossier_&lt;id&gt;/</code> et vos millésimes fiscaux
-                personnalisés.
+                personnalisés. Elle contient aussi la clé qui déchiffre vos identifiants bancaires et EDI :{' '}
+                <strong>ce fichier n’est pas chiffré</strong>, rangez-le dans un endroit protégé.
               </p>
               <div className="flex flex-wrap gap-2">
                 <a
@@ -525,6 +530,8 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
             </div>
           )}
 
+          {info && <ExternalBackupCard status={info.external_backup} onChanged={refreshInfo} />}
+
           {/* Restauration (auto-détection dossier(s) vs cabinet complet) */}
           <div className="rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 space-y-3">
             <div className="flex items-center gap-2">
@@ -539,7 +546,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".zip,.db,.sqlite,.sqlite3"
+              accept=".zip,.db,.sqlite,.sqlite3,.zlbak"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0] || null
@@ -555,7 +562,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-dashed border-pistache-400 dark:border-pistache-600 bg-pistache-50/50 dark:bg-pistache-500/10 text-[#14291a] dark:text-pistache-300 hover:bg-pistache-100/60 transition cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
-                Choisir un fichier de sauvegarde (.zip ou .db)
+                Choisir un fichier de sauvegarde (.zip, .db ou .zlbak)
               </button>
             ) : (
               <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3.5 space-y-2.5">
@@ -565,10 +572,22 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                   {fmtSize(pendingRestoreFile.size)}) va être analysé et restauré (dossiers ciblés uniquement s’il
                   s’agit d’une archive par dossier, ou cabinet complet sinon).
                 </div>
+                {encryptedRestore && (
+                  <label className="block text-xs text-amber-900 dark:text-amber-200 space-y-1">
+                    <span>Phrase de passe de la copie chiffrée</span>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={passphrase}
+                      onChange={(e) => setPassphrase(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-forest-800"
+                    />
+                  </label>
+                )}
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={busy !== null}
+                    disabled={busy !== null || (encryptedRestore && !passphrase)}
                     onClick={handleConfirmRestore}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 cursor-pointer disabled:opacity-50"
                   >
@@ -578,7 +597,10 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                   <button
                     type="button"
                     disabled={busy !== null}
-                    onClick={() => setPendingRestoreFile(null)}
+                    onClick={() => {
+                      setPendingRestoreFile(null)
+                      setPassphrase('')
+                    }}
                     className="px-3 py-1.5 rounded-lg text-xs font-medium text-[#445949] dark:text-slate-300 hover:bg-white/70 cursor-pointer"
                   >
                     Annuler

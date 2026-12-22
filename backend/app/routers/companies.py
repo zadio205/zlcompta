@@ -4,6 +4,7 @@ from typing import List
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
+from ..auth.context import require_expert_comptable
 from ..auth.dossiers import refuse_hidden_siren
 from ..database import get_db
 from ..millesimes import get_millesime, list_millesimes as get_all_millesimes
@@ -24,7 +25,9 @@ from ..models import (
     ThirdParty,
 )
 from ..pcg_data import DEFAULT_JOURNALS, PCG_2025_ACCOUNTS
-from ..schemas import CompanyCreate, CompanyOut, CompanyUpdate, FiscalYearCreate, FiscalYearOut
+from ..schemas import ApiModel, CompanyCreate, CompanyOut, CompanyUpdate, FiscalYearCreate, FiscalYearOut
+from ..services.company_rules import check_fiscal_year, check_siren
+from ..services.dossier_lifecycle import delete_dossier, set_archived
 from ..services.edi.transmission_status import transmission_kind, transmission_label
 from ..services.imports_mass import preview_fec_bytes, reprise_dossier_from_fec
 from ..services.paf import append_audit_block
@@ -148,7 +151,7 @@ def get_cabinet_portfolio(db: Session = Depends(get_db)):
     """Vue Portefeuille Cabinet multi-dossiers (à la MyUnisoft / Pennylane)."""
     from ..services.accounting import compute_financial_statements
 
-    companies = db.query(Company).order_by(Company.id.asc()).all()
+    companies = db.query(Company).filter(Company.archived_at.is_(None)).order_by(Company.id.asc()).all()
     items = []
     totals = {
         "companies_count": len(companies),
@@ -344,6 +347,29 @@ async def create_or_reprise_company_from_fec(
     }
 
 
+@router.post("/{company_id}/archive", response_model=CompanyOut)
+def archive_company(company_id: int, db: Session = Depends(get_db)):
+    require_expert_comptable("Archivage d'un dossier")
+    return set_archived(db, company_id, True)
+
+
+@router.post("/{company_id}/unarchive", response_model=CompanyOut)
+def unarchive_company(company_id: int, db: Session = Depends(get_db)):
+    require_expert_comptable("Désarchivage d'un dossier")
+    return set_archived(db, company_id, False)
+
+
+class DossierDeletionReq(ApiModel):
+    confirm_siren: str
+    accept_retention: bool = False
+
+
+@router.delete("/{company_id}")
+def delete_company(company_id: int, payload: DossierDeletionReq, db: Session = Depends(get_db)):
+    require_expert_comptable("Suppression d'un dossier")
+    return delete_dossier(db, company_id, payload.confirm_siren, payload.accept_retention)
+
+
 @router.get("/{company_id}")
 def get_company_profile(company_id: int, db: Session = Depends(get_db)):
     company = db.query(Company).filter(Company.id == company_id).first()
@@ -361,8 +387,8 @@ def update_company_profile(company_id: int, payload: CompanyUpdate, db: Session 
     updates = payload.model_dump(exclude_unset=True)
     if "siren" in updates and updates["siren"] is not None:
         clean_siren = "".join(ch for ch in updates["siren"] if ch.isdigit())
-        if len(clean_siren) != 9:
-            raise HTTPException(status_code=400, detail="Le SIREN doit contenir exactement 9 chiffres.")
+        if clean_siren != company.siren:
+            clean_siren = check_siren(clean_siren)
         refuse_hidden_siren(db, clean_siren)
         conflict = db.query(Company).filter(Company.siren == clean_siren, Company.id != company_id).first()
         if conflict:
@@ -410,6 +436,7 @@ def update_company_profile(company_id: int, payload: CompanyUpdate, db: Session 
 
 @router.post("", response_model=CompanyOut)
 def create_company(payload: CompanyCreate, db: Session = Depends(get_db)):
+    payload.siren = check_siren(payload.siren)
     refuse_hidden_siren(db, payload.siren)
     existing = db.query(Company).filter(Company.siren == payload.siren).first()
     if existing:
@@ -634,8 +661,7 @@ def create_fiscal_year(company_id: int, payload: FiscalYearCreate, db: Session =
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Dossier introuvable.")
-    if payload.end_date <= payload.start_date:
-        raise HTTPException(status_code=400, detail="La fin de l'exercice doit suivre son début.")
+    check_fiscal_year(payload.start_date, payload.end_date, payload.millesime)
     overlap = (
         db.query(FiscalYear)
         .filter(FiscalYear.company_id == company_id, FiscalYear.start_date <= payload.end_date, FiscalYear.end_date >= payload.start_date)

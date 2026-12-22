@@ -13,7 +13,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.orm import relationship
-from .database import Base, FiniteFloat, LineAmount
+from .database import Base, EncryptedText, FiniteFloat, LineAmount
 
 
 class LocalUser(Base):
@@ -39,6 +39,8 @@ class UserCredential(Base):
     last_login_at = Column(DateTime, nullable=True)
     # Faux : le collaborateur ne voit que les dossiers de `dossier_access`. Sans effet pour un expert-comptable.
     all_dossiers = Column(Boolean, default=False, nullable=False)
+    # Valider des écritures et verrouiller la TVA. Un expert-comptable en a toujours le droit
+    can_validate = Column(Boolean, default=False, nullable=False, server_default="0")
 
 
 class DossierAccess(Base):
@@ -82,6 +84,8 @@ class Company(Base):
     city = Column(String(100), default="")
     postal_code = Column(String(10), default="")
     capital_social = Column(FiniteFloat, default=0.0)
+    # Capital libéré et détenu à 75 % au moins par des personnes physiques : condition du taux réduit d'IS
+    reduced_rate_capital = Column(Boolean, default=True, nullable=False, server_default="1")
     iban = Column(String(34), default="")
     bic = Column(String(11), default="")
     rof_is = Column(String(15), default="IS1")
@@ -99,6 +103,7 @@ class Company(Base):
     mission_fee_annual = Column(FiniteFloat, default=0.0)
     kyc_status = Column(String(30), default="A_COMPLETER")  # A_COMPLETER, EN_COURS, VALIDE
     internal_notes = Column(Text, default="")
+    archived_at = Column(DateTime, nullable=True)  # lecture seule, masqué des listes
     created_at = Column(DateTime, default=datetime.utcnow)
 
     fiscal_years = relationship("FiscalYear", back_populates="company", cascade="all, delete-orphan")
@@ -112,6 +117,19 @@ class Company(Base):
     bank_connections = relationship("BankConnection", back_populates="company", cascade="all, delete-orphan")
     bank_transactions = relationship("BankTransaction", back_populates="company", cascade="all, delete-orphan")
     bank_rules = relationship("BankRule", back_populates="company", cascade="all, delete-orphan")
+
+
+class DossierDeletion(Base):
+    """Registre des dossiers supprimés : la preuve de la suppression, sans les données supprimées."""
+    __tablename__ = "dossier_deletions"
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column("former_company_id", Integer, nullable=False)
+    siren = Column(String(9), nullable=False)
+    deleted_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    deleted_by = Column(String(150), default="")
+    last_audit_hash = Column(String(64), default="")
+    archive_name = Column(String(200), default="")
 
 
 class FiscalYear(Base):
@@ -133,6 +151,7 @@ class FiscalYear(Base):
 
 class Account(Base):
     __tablename__ = "accounts"
+    __table_args__ = (Index("uq_accounts_number", "company_id", "number", unique=True),)
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
@@ -152,6 +171,7 @@ class Account(Base):
 
 class Journal(Base):
     __tablename__ = "journals"
+    __table_args__ = (Index("uq_journals_code", "company_id", "code", unique=True),)
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
@@ -174,6 +194,7 @@ class JournalEntry(Base):
             unique=True,
             sqlite_where=text("status = 'VALIDE'"),
         ),
+        Index("uq_journal_entries_reversal", "reversal_of_id", unique=True, sqlite_where=text("reversal_of_id IS NOT NULL")),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -193,6 +214,8 @@ class JournalEntry(Base):
     # Reprise d'un FEC : numéro et date de validation donnés par l'ancien logiciel
     origin_num = Column(String(60), default="")
     origin_valid_date = Column(Date, nullable=True)
+    # Écriture que celle-ci contre-passe : une écriture ne s'extourne qu'une fois
+    reversal_of_id = Column(Integer, nullable=True)
     paf_hash = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -260,11 +283,11 @@ class BankConnection(Base):
     account_num = Column(String(20), default="512000")
     config_domain = Column(String(150), default="")  # Powens domain or jedeclare login@jedeclare.com
     config_client_id = Column(String(150), default="")
-    config_client_secret = Column(String(200), default="")
-    access_token = Column(Text, default="")
+    config_client_secret = Column(EncryptedText, default="")
+    access_token = Column(EncryptedText, default="")
     powens_account_id = Column(String(80), default="")
     redirect_uri = Column(String(300), default="")
-    webhook_secret = Column(String(150), default=lambda: secrets.token_urlsafe(32))
+    webhook_secret = Column(EncryptedText, default=lambda: secrets.token_urlsafe(32))
     status = Column(String(30), default="DISCONNECTED")  # CONNECTED, SCA_REQUIRED, DISCONNECTED
     last_sync_at = Column(DateTime, nullable=True)
     bank_balance = Column(FiniteFloat, default=0.0)
@@ -349,7 +372,7 @@ class FacturXInvoice(Base):
     amount_tva = Column(FiniteFloat, nullable=False)
     amount_ttc = Column(FiniteFloat, nullable=False)
     profile = Column(String(30), default="EN16931")
-    lifecycle_status = Column(String(30), default="DEPOSEE")
+    lifecycle_status = Column(String(30), default="EMISE")
     e_reporting_required = Column(Boolean, default=False)
     xml_payload = Column(Text, nullable=False)
     linked_entry_id = Column(Integer, nullable=True)
@@ -410,6 +433,20 @@ class AuditChainBlock(Base):
     block_hash = Column(String(64), nullable=False)
 
     company = relationship("Company", back_populates="audit_blocks")
+
+
+class AuditChainHead(Base):
+    """Repère signé de la fin de chaque piste d'audit : retirer ou réécrire des blocs ne passe plus inaperçu."""
+
+    __tablename__ = "audit_chain_heads"
+
+    company_id = Column(Integer, ForeignKey("companies.id"), primary_key=True)
+    blocks_count = Column(Integer, nullable=False)
+    last_hash = Column(String(64), nullable=False)
+    # Rupture constatée en ajoutant un bloc : elle reste signalée pour toujours
+    incident = Column(Text, default="", nullable=False)
+    key_id = Column(String(16), nullable=False)
+    signature = Column(String(64), nullable=False)
 
 
 class CareCapitalItem(Base):
@@ -539,6 +576,7 @@ class BudgetLine(Base):
 
 class ThirdParty(Base):
     __tablename__ = "third_parties"
+    __table_args__ = (Index("uq_third_parties_code", "company_id", "party_type", "code_aux", unique=True),)
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
@@ -947,6 +985,9 @@ class AiProviderConfig(Base):
     model_name = Column(String(150), default="llama3.2")
     temperature = Column(FiniteFloat, default=0.2)
     use_ai_for_ocr = Column(Boolean, default=False)
+    # Service en ligne auquel l'utilisateur a accepté d'envoyer des données ; en changer redemande l'accord
+    consent_host = Column(String(200), default="")
+    consent_at = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
 
 

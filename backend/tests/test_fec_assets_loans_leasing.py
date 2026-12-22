@@ -41,7 +41,7 @@ def test_fec_post_import_detection_and_one_click_creation():
         # 1. Prévisualisation FEC : vérifier post_import_hints
         prev = client.post(
             "/api/companies/fec-preview",
-            files={"file": ("333444555FEC20251231.txt", fec_bytes, "text/plain")},
+            files={"file": ("333444552FEC20251231.txt", fec_bytes, "text/plain")},
         )
         assert prev.status_code == 200, prev.text
         hints = prev.json()["post_import_hints"]
@@ -52,8 +52,8 @@ def test_fec_post_import_detection_and_one_click_creation():
         # 2. Reprise complète de dossier depuis ce FEC
         rep = client.post(
             "/api/companies/reprise-fec",
-            data={"attach_documents": "false", "name": "SAS Reprise Immo Emp CB", "siren": "333444555"},
-            files={"fec_file": ("333444555FEC20251231.txt", fec_bytes, "text/plain")},
+            data={"attach_documents": "false", "name": "SAS Reprise Immo Emp CB", "siren": "333444552"},
+            files={"fec_file": ("333444552FEC20251231.txt", fec_bytes, "text/plain")},
         )
         assert rep.status_code == 200, rep.text
         cid = rep.json()["company"]["id"]
@@ -118,8 +118,8 @@ def test_assets_csv_and_xlsx_import_and_leasing_annexe_note8():
             "/api/companies",
             json={
                 "name": "SAS Import CSV XLSX & CB",
-                "siren": "444555666",
-                "siret": "44455566600015",
+                "siren": "444555668",
+                "siret": "44455566800015",
                 "legal_form": "SAS",
                 "tax_regime": "REEL_NORMAL",
                 "tax_system": "IS",

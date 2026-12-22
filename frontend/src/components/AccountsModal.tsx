@@ -9,7 +9,7 @@ const ROLES = [
 ]
 const inputClass =
   'w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs focus:outline-none focus:ring-2 focus:ring-pistache-500'
-const EMPTY = { username: '', full_name: '', email: '', role: 'COLLABORATEUR', all_dossiers: false, company_ids: [] as number[] }
+const EMPTY = { username: '', full_name: '', email: '', role: 'COLLABORATEUR', all_dossiers: false, company_ids: [] as number[], can_validate: false }
 
 interface Access {
   all_dossiers: boolean
@@ -170,6 +170,18 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
                       ))}
                     </select>
                   )}
+                  {a.role === 'COLLABORATEUR' && a.has_password && (
+                    <label className="flex items-center gap-1.5 mt-1 cursor-pointer" title="Peut valider les écritures et verrouiller la TVA">
+                      <input
+                        type="checkbox"
+                        aria-label={`Droit de valider de ${a.full_name}`}
+                        checked={!!a.can_validate}
+                        disabled={busy}
+                        onChange={(e) => run(() => api.updateAccountServer(a.id, { can_validate: e.target.checked }))}
+                      />
+                      Peut valider
+                    </label>
+                  )}
                 </td>
                 <td>
                   {a.role !== 'COLLABORATEUR' ? (
@@ -264,6 +276,10 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
             <div className="space-y-1.5">
               <div className="font-semibold text-[#445949] dark:text-slate-300">Dossiers visibles</div>
               <DossierPicker companies={companies} value={form} onChange={({ all_dossiers, company_ids }) => setForm({ ...form, all_dossiers, company_ids })} />
+              <label className="flex items-center gap-2 font-semibold cursor-pointer pt-1">
+                <input type="checkbox" checked={form.can_validate} onChange={(e) => setForm({ ...form, can_validate: e.target.checked })} />
+                Peut valider les écritures et verrouiller la TVA
+              </label>
             </div>
           )}
           <button type="submit" disabled={busy} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl font-semibold bg-pistache-600 hover:bg-pistache-700 text-white cursor-pointer disabled:opacity-50">

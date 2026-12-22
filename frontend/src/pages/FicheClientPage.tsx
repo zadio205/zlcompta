@@ -57,6 +57,7 @@ export const FicheClientPage: React.FC<Props> = ({ company, fy, onReloadCompanie
         postal_code: p.postal_code || '',
         city: p.city || '',
         capital_social: p.capital_social ?? 0,
+        reduced_rate_capital: p.reduced_rate_capital !== false,
         iban: p.iban || '',
         bic: p.bic || '',
         rof_is: p.rof_is || 'IS1',
@@ -508,6 +509,17 @@ export const FicheClientPage: React.FC<Props> = ({ company, fy, onReloadCompanie
                   <option value="IS">Impôt sur les Sociétés (IS — 2065-SD)</option>
                   <option value="IR">Impôt sur le Revenu (IR — BIC / BNC / SCI)</option>
                 </select>
+                {draft.tax_system === 'IS' && (
+                  <label className="flex items-start gap-1.5 mt-1.5 text-[11px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={draft.reduced_rate_capital}
+                      onChange={(e) => setDraft({ ...draft, reduced_rate_capital: e.target.checked })}
+                    />
+                    Capital libéré et détenu à 75 % au moins par des personnes physiques (condition du taux réduit de 15 %)
+                  </label>
+                )}
               </div>
             </div>
 

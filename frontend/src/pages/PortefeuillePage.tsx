@@ -11,6 +11,7 @@ import {
   Search,
 } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
+import { ArchivedDossiers } from '../components/ArchivedDossiers'
 import { Company, PageId } from '../types'
 
 interface Props {
@@ -19,6 +20,8 @@ interface Props {
   onOpenDossier: (company: Company, targetPage?: PageId) => void
   onOpenNewCompany: () => void
   onOpenRepriseFec?: () => void
+  canAdminister: boolean
+  onReloadCompanies: () => void
 }
 
 export const PortefeuillePage: React.FC<Props> = ({
@@ -27,6 +30,8 @@ export const PortefeuillePage: React.FC<Props> = ({
   onOpenDossier,
   onOpenNewCompany,
   onOpenRepriseFec,
+  canAdminister,
+  onReloadCompanies,
 }) => {
   const [data, setData] = useState<any>(null)
   const [search, setSearch] = useState('')
@@ -34,7 +39,17 @@ export const PortefeuillePage: React.FC<Props> = ({
 
   useEffect(() => {
     api.getCabinetPortfolio().then(setData).catch(() => {})
-  }, [companies.length])
+  }, [companies])
+
+  const archive = async (companyId: number, name: string) => {
+    if (!window.confirm(`Archiver « ${name} » ? Le dossier passe en lecture seule et quitte les listes. Vous pourrez le désarchiver.`)) return
+    try {
+      await api.setCompanyArchived(companyId, true)
+      onReloadCompanies()
+    } catch (e: any) {
+      window.alert(e.message)
+    }
+  }
 
   if (!data) {
     return <div className="p-6 text-sm text-[#5c7361]">Chargement du portefeuille cabinet...</div>
@@ -265,6 +280,15 @@ export const PortefeuillePage: React.FC<Props> = ({
                         >
                           Réviser
                         </button>
+                        {canAdminister && (
+                          <button
+                            type="button"
+                            onClick={() => archive(d.company_id, d.name)}
+                            className="px-2.5 py-1 rounded-lg border border-[#dfe8d5] text-[11px] font-semibold hover:bg-[#f4f7f0] cursor-pointer"
+                          >
+                            Archiver
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openById(d.company_id, 'dashboard')}
@@ -281,6 +305,13 @@ export const PortefeuillePage: React.FC<Props> = ({
           </table>
         </div>
       </div>
+
+      <ArchivedDossiers
+        companies={companies.filter((c) => c.archived_at)}
+        canAdminister={canAdminister}
+        onOpen={(c) => onOpenDossier(c, 'dashboard')}
+        onChanged={onReloadCompanies}
+      />
     </div>
   )
 }

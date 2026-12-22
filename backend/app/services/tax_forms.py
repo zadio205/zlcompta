@@ -2,23 +2,18 @@
 Moteur de Calcul du Catalogue Complet des Formulaires Fiscaux DGFiP (Millésimes 2024, 2025, 2026) :
 - 2571-SD (Acomptes IS), 2572-SD (Relevé de solde IS + CSB 3,3% + CEBGE), 2573-SD (Remboursement créances CIR/RAD)
 - 2069-RCI-SD (Récapitulatif crédits d'impôt), 2069-A-SD (CIR / CII LF 2025), 2069-M-FC-SD (Mécénat)
-- 1329-AC & 1329-DEF (CVAE barèmes exacts 2024/2025+47,4%/2026 gelé)
+- 1329-AC & 1329-DEF (CVAE, voir tax_rules.py)
 - 2501-SD & 2502-SD (Taxe sur les salaires seuils 2024/2025/2026 + décote)
 - 2067-SD (Relevé des frais généraux)
 - Tableaux annexes liasse 2054, 2055, 2056, 2057, 2058-A/B/C, 2059-A
 """
 from sqlalchemy.orm import Session
 from ..database import get_or_create
-from ..millesimes import compute_corporate_tax_is
 from ..models import Company, FiscalYear, TaxFormAdjustment
 from .accounting import compute_financial_statements
+from ..millesimes import get_millesime
 from .assets import get_assets_full_overview
-
-TS_THRESHOLDS = {
-    2024: (8985.0, 17936.0, 23616.0),
-    2025: (9147.0, 18258.0, 24041.0),
-    2026: (9229.0, 18423.0, 24256.0),
-}
+from .tax_rules import corporate_tax, cvae, social_contribution, sponsorship_reduction, year_share
 
 
 def get_or_create_adjustment(db: Session, company_id: int, fiscal_year_id: int) -> TaxFormAdjustment:
@@ -44,6 +39,8 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int) -> 
     actif = stmts["bilan"]["actif"]
     passif = stmts["bilan"]["passif"]
     ca = cr["chiffre_affaires"]
+    share = year_share(fy.start_date, fy.end_date)
+    small_owner = company.reduced_rate_capital is not False
 
     # 1. 2058-A & 2058-B : Résultat fiscal
     benef_compta = cr["resultat_net"]
@@ -65,13 +62,13 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int) -> 
     # 3. 2069-M-FC-SD (Mécénat art. 238 bis CGI)
     plafond_mecenat = round(max(20000.0, ca * 0.005), 2)
     dons_retenus = min(adj.dons_mecenat, plafond_mecenat)
-    reduction_mecenat = round(dons_retenus * 0.60, 2)
+    reduction_mecenat = sponsorship_reduction(adj.dons_mecenat, ca)
     total_credits_2069_rci = round(total_cir_cii + reduction_mecenat, 2)
 
     # 4. 2572-SD (Relevé de solde IS + Contrib. sociale 3,3% + CEBGE 2025/2026)
-    is_calc = compute_corporate_tax_is(xn_resultat_fiscal, m)
+    is_calc = corporate_tax(xn_resultat_fiscal, m, turnover=ca, share=share, small_owner=small_owner)
     is_brut = is_calc["total_is"]
-    csb_33 = round(0.033 * max(0.0, is_brut - 763000.0), 2) if ca >= 7_630_000 else 0.0
+    csb_33 = social_contribution(is_brut, turnover=ca, share=share, small_owner=small_owner)
     cebge_threshold = 1_500_000_000.0 if m >= 2026 else 1_000_000_000.0
     cebge = round(is_brut * (0.412 if ca >= 3_000_000_000 else 0.206), 2) if (m >= 2025 and ca >= cebge_threshold) else 0.0
     is_total_du = round(is_brut + csb_33 + cebge, 2)
@@ -88,32 +85,16 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int) -> 
     remboursement_rad = round(min(1_000_000.0, adj.carry_back_rad), 2)
     total_2573 = round(remboursement_cir + remboursement_rad, 2)
 
-    # 7. 1329-AC & 1329-DEF (CVAE barèmes exacts 2024 / 2025+47,4% / 2026 gelé)
+    # 7. 1329-AC & 1329-DEF (CVAE)
     va = max(0.0, sig["valeur_ajoutee"])
-    if ca <= 500_000:
-        cvae_rate = 0.0
-    elif ca <= 3_000_000:
-        base_r = 0.00063 if m == 2025 else 0.00094
-        cvae_rate = base_r * ((ca - 500_000) / 2_500_000)
-    elif ca <= 10_000_000:
-        cvae_rate = (0.00063 + 0.00113 * ((ca - 3_000_000) / 7_000_000)) if m == 2025 else (0.00094 + 0.00169 * ((ca - 3_000_000) / 7_000_000))
-    elif ca <= 50_000_000:
-        cvae_rate = (0.00175 + 0.00013 * ((ca - 10_000_000) / 40_000_000)) if m == 2025 else (0.00263 + 0.00019 * ((ca - 10_000_000) / 40_000_000))
-    else:
-        cvae_rate = 0.0019 if m == 2025 else 0.0028
-
-    cvae_brute = round(va * cvae_rate, 2)
-    degrevement = 188.0 if (ca > 500_000 and ca < 2_000_000) else 0.0
-    cvae_nette = max(0.0, round(cvae_brute - degrevement, 2))
-    if cvae_nette <= 63.0:
-        cvae_nette = 0.0
-    contrib_compl_2025 = round(cvae_nette * 0.474, 2) if m == 2025 else 0.0
-    cvae_totale = round(cvae_nette + contrib_compl_2025, 2)
+    cvae_calc = cvae(va, m, turnover=ca, share=share)
+    cvae_totale = cvae_calc["total"]
     acompte_1329_ac = round(cvae_totale * 0.5, 2) if cvae_totale > 1500.0 else 0.0
 
     # 8. 2501-SD & 2502-SD (Taxe sur les salaires — simulation sur masse salariale 641)
     salaires_bruts = cr["charges_personnel"] * 0.70  # approx part brute 641
-    t1, t2, _ = TS_THRESHOLDS.get(m, TS_THRESHOLDS[2026])
+    ts_brackets = get_millesime(m)["ts_brackets"]
+    t1, t2 = ts_brackets["t1_max"], ts_brackets["t2_max"]
     eff = max(1, adj.effectif_moyen)
     sal_moy = salaires_bruts / eff
     ts_par_sal = (
@@ -223,9 +204,9 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int) -> 
             "lines": [
                 {"code": "CA", "label": "Chiffre d'affaires de référence (seuil 500 k€)", "value": ca},
                 {"code": "VA", "label": "Valeur Ajoutée fiscale (2059-E)", "value": va},
-                {"code": "CVAE-B", "label": f"CVAE brute (taux effectif {cvae_rate*100:.3f} %)", "value": cvae_brute},
-                {"code": "DEGR", "label": "Dégrèvement PME (CA < 2 M€ : 188 €)", "value": -degrevement},
-                {"code": "COMPL", "label": "Contribution complémentaire 2025 (47,4 %)", "value": contrib_compl_2025},
+                {"code": "CVAE-B", "label": f"CVAE brute (taux effectif {cvae_calc['rate']:.2f} %)", "value": cvae_calc["gross"]},
+                {"code": "DEGR", "label": "Dégrèvement PME (CA < 2 M€)", "value": -cvae_calc["relief"]},
+                {"code": "COMPL", "label": "Contribution complémentaire 2025 (47,4 %)", "value": cvae_calc["extra"]},
                 {"code": "AC-50", "label": "Acompte 1329-AC unitaire (50 % si > 1 500 €)", "value": acompte_1329_ac},
                 {"code": "TOTAL", "label": "CVAE NETTE TOTALE DUE", "value": cvae_totale},
             ],
@@ -293,4 +274,7 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int) -> 
             "cadeaux_clients": adj.cadeaux_clients,
         },
         "forms": forms,
+        "resultat_fiscal": xn_resultat_fiscal,
+        "deficits_imputes": xl_deficits_imputes,
+        "is_calc": is_calc,
     }

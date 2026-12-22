@@ -23,6 +23,18 @@ $Venv = "$Root\backend\.venv-win"
 New-Item -ItemType Directory -Force -Path $Build, $Dist | Out-Null
 
 function Step($n, $msg) { Write-Host "==> [$n/6] $msg" -ForegroundColor Green }
+# Signature facultative : ZLCOMPTA_CERT_SHA1 = empreinte d'un certificat de signature installé dans Windows (magasin, clé USB…)
+$Signtool = $null
+if ($env:ZLCOMPTA_CERT_SHA1) {
+  $Signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+    Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+  if (-not $Signtool) { throw "signtool.exe introuvable : installez le SDK Windows" }
+}
+function Sign([string[]]$Files) {
+  if (-not $Signtool) { return }
+  & $Signtool sign /sha1 $env:ZLCOMPTA_CERT_SHA1 /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $Files; Check "Signature"
+  & $Signtool verify /pa $Files; Check "Vérification de la signature"
+}
 function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what a échoué (code $LASTEXITCODE)" } }
 
 Step 1 "Build production du frontend React/Vite..."
@@ -64,6 +76,7 @@ if (Test-Path "$Root\backend\data\edi") {
   Copy-Item -Recurse -Force "$Root\backend\data\edi\*" "$App\bundled_data\edi\"
 }
 Set-Content -Path "$App\VERSION" -Value $Version -Encoding ascii -NoNewline
+Sign "$App\ZLCompta.exe", "$App\zlcompta-backend.exe"
 
 Step 5 "Test de fumée du moteur..."
 $env:ZLCOMPTA_DATA_DIR = "$Build\smoke-data"
@@ -105,6 +118,7 @@ Push-Location $Win
 Pop-Location
 
 $Setup = "$Dist\ZLCompta-$Version-Windows-x64-Setup.exe"
+Sign $Setup
 $Hash = (Get-FileHash -Algorithm SHA256 $Setup).Hash.ToLower()
 Set-Content -Path "$Setup.sha256" -Value "$Hash  $(Split-Path $Setup -Leaf)" -Encoding ascii
 Write-Host ""

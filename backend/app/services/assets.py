@@ -142,20 +142,27 @@ def build_asset_multiyear_plan(asset: FixedAsset, closing_month: int = 12) -> Li
     return plan
 
 
-def _qualify_2059a(tax_system: str, held_days: int, pv_mv: float, cumul_amort: float) -> dict:
-    """Qualification fiscale CGI art. 39 duodecies (tableau 2059-A) : IS vs IR/BIC."""
-    if (tax_system or "IS").upper() == "IS":
-        return {
-            "qualification_2059a": "COURT_TERME",
-            "pv_court_terme": round(pv_mv, 2),
-            "pv_long_terme": 0.0,
-        }
-    if held_days < 730 or pv_mv <= 0:
-        return {
-            "qualification_2059a": "COURT_TERME",
-            "pv_court_terme": round(pv_mv, 2),
-            "pv_long_terme": 0.0,
-        }
+def _held_two_years(acquired: date, sold: date) -> bool:
+    try:
+        return sold >= acquired.replace(year=acquired.year + 2)
+    except ValueError:  # acquis un 29 février
+        return sold >= date(acquired.year + 2, 3, 1)
+
+
+def _qualify_2059a(tax_system: str, asset: FixedAsset, pv_mv: float, cumul_amort: float) -> dict:
+    """
+    Qualification fiscale (tableau 2059-A). À l'IS, le résultat de cession est au taux normal, présenté à court terme.
+    À l'IR, CGI art. 39 duodecies : au moins deux ans de détention pour le long terme ; la plus-value d'un bien
+    amortissable reste à court terme à hauteur des amortissements (2 b), et sa moins-value l'est toujours (4 b).
+    La moins-value d'un bien non amortissable détenu au moins deux ans est à long terme (4 a et 5).
+    """
+    short = {"qualification_2059a": "COURT_TERME", "pv_court_terme": round(pv_mv, 2), "pv_long_terme": 0.0}
+    if (tax_system or "IS").upper() == "IS" or not _held_two_years(asset.acquisition_date, asset.disposal_date):
+        return short
+    if pv_mv < 0:
+        if not is_non_depreciable_account(asset.asset_account, asset.method):
+            return short
+        return {"qualification_2059a": "LONG_TERME", "pv_court_terme": 0.0, "pv_long_terme": round(pv_mv, 2)}
     ct = round(min(pv_mv, max(0.0, cumul_amort)), 2)
     lt = round(max(0.0, pv_mv - ct), 2)
     if ct > 0 and lt > 0:
@@ -385,7 +392,7 @@ def get_assets_full_overview(db: Session, company_id: int, fiscal_year_id: int) 
         if a.acquisition_date > fy.end_date or disposed_before:
             if disposed_before and a.disposal_date:
                 pv_mv = round(float(a.disposal_price or 0.0) - max(0.0, a.acquisition_value - amounts["cumul"]), 2)
-                q = _qualify_2059a(tax_system, (a.disposal_date - a.acquisition_date).days, pv_mv, amounts["cumul"])
+                q = _qualify_2059a(tax_system, a, pv_mv, amounts["cumul"])
                 disposals_rows.append({
                     "id": a.id,
                     "name": a.name,
@@ -440,7 +447,7 @@ def get_assets_full_overview(db: Session, company_id: int, fiscal_year_id: int) 
 
         if vals["disposed_in_fy"] and a.disposal_date:
             pv_mv = round(float(a.disposal_price or 0.0) - vnc, 2)
-            q = _qualify_2059a(tax_system, (a.disposal_date - a.acquisition_date).days, pv_mv, cumul_eco)
+            q = _qualify_2059a(tax_system, a, pv_mv, cumul_eco)
             disposals_rows.append({
                 "id": a.id,
                 "name": a.name,
@@ -702,7 +709,7 @@ def dispose_fixed_asset(
     )
 
     pv_mv = round(disposal_price - vnc, 2)
-    q = _qualify_2059a(company.tax_system if company else "IS", (disposal_date - asset.acquisition_date).days, pv_mv, cumul)
+    q = _qualify_2059a(company.tax_system if company else "IS", asset, pv_mv, cumul)
 
     append_audit_block(
         db,

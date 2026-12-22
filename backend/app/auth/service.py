@@ -159,6 +159,7 @@ def resolve_session(token: Optional[str]) -> Optional[CurrentUser]:
             role=user.role,
             session_id=sess.id,
             must_change_password=bool(cred.must_change_password),
+            can_validate=bool(cred.can_validate),
             dossiers=None if user.role == ROLE_EC or cred.all_dossiers else set(assigned_dossiers(db, user.id)),
         )
         if now - sess.last_seen_at > LAST_SEEN_REFRESH:
@@ -222,6 +223,13 @@ def set_password(db: Session, user_id: int, password: str, must_change: bool) ->
 def assigned_dossiers(db: Session, user_id: int) -> list[int]:
     rows = db.query(DossierAccess.company_id).filter(DossierAccess.user_id == user_id).order_by(DossierAccess.company_id)
     return [r[0] for r in rows]
+
+
+def set_validation_right(db: Session, user_id: int, allowed: bool) -> None:
+    cred = db.get(UserCredential, user_id)
+    if cred is None:
+        raise HTTPException(status_code=400, detail="Donnez d'abord un mot de passe à ce compte.")
+    cred.can_validate = allowed
 
 
 def set_dossiers(db: Session, user_id: int, *, all_dossiers: Optional[bool], company_ids: Optional[list[int]]) -> None:
@@ -299,6 +307,7 @@ def snapshot_accounts() -> list[dict]:
                 "password_hash": c.password_hash,
                 "must_change_password": c.must_change_password,
                 "all_dossiers": c.all_dossiers,
+                "can_validate": c.can_validate,
             }
             for u, c in rows
         ]
@@ -324,6 +333,7 @@ def reinstate_accounts(accounts: list[dict]) -> None:
                 cred.password_hash = acc["password_hash"]
                 cred.must_change_password = acc["must_change_password"]
                 cred.all_dossiers = acc["all_dossiers"]
+                cred.can_validate = acc["can_validate"]
                 db.add(cred)
         db.commit()
     prepare_first_start()

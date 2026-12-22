@@ -25,7 +25,7 @@ def test_defaults_summary_and_clone_from_existing_company_template():
         assert defaults_res.status_code == 200
         dsum = defaults_res.json()
         assert dsum["pcg_version"] == "PCG 2025 (ANC 2022-06)"
-        assert dsum["accounts_count"] == len(PCG_2025_ACCOUNTS) == 85
+        assert dsum["accounts_count"] == len(PCG_2025_ACCOUNTS)
         assert dsum["journals_count"] == len(DEFAULT_JOURNALS) == 5
         assert [j["code"] for j in dsum["journals"]] == ["AC", "VE", "BQ", "OD", "AN"]
 
@@ -34,8 +34,8 @@ def test_defaults_summary_and_clone_from_existing_company_template():
             "/api/companies",
             json={
                 "name": "SAS Modèle Cabinet",
-                "siren": "811223344",
-                "siret": "81122334400018",
+                "siren": "811223346",
+                "siret": "81122334600018",
                 "legal_form": "SAS",
                 "tax_regime": "REEL_NORMAL",
                 "tax_system": "IS",
@@ -48,12 +48,12 @@ def test_defaults_summary_and_clone_from_existing_company_template():
         src_id = src_company["id"]
         src_fy_id = src_company["fiscal_years"][0]["id"]
 
-        assert len(client.get(f"/api/companies/{src_id}/accounts").json()) == 85
+        assert len(client.get(f"/api/companies/{src_id}/accounts").json()) == len(PCG_2025_ACCOUNTS)
         assert sorted(j["code"] for j in client.get(f"/api/companies/{src_id}/journals").json()) == ["AC", "AN", "BQ", "OD", "VE"]
         assert client.get(f"/api/companies/{src_id}/entries?fiscal_year_id={src_fy_id}").json() == []
 
         # 3. Enrichissement du dossier source avec éléments personnalisés et une écriture
-        target_siren = "822334455"
+        target_siren = "822334454"
         with SessionLocal() as db:
             # Compte général personnalisé
             db.add(
@@ -96,7 +96,7 @@ def test_defaults_summary_and_clone_from_existing_company_template():
             db.add(
                 SupplierOcrRule(
                     company_id=src_id,
-                    siren="444555666",
+                    siren="444555668",
                     supplier_name="Fournisseur Papier SAS",
                     default_account_num="606400",
                     default_journal_code="AC",
@@ -124,7 +124,7 @@ def test_defaults_summary_and_clone_from_existing_company_template():
                     party_type="FOURNISSEUR",
                     code_aux="FPAP",
                     name="Fournisseur Papier SAS",
-                    siren="444555666",
+                    siren="444555668",
                     payment_terms_days=30,
                     payment_method="VIREMENT",
                 )
@@ -171,7 +171,7 @@ def test_defaults_summary_and_clone_from_existing_company_template():
         tsum_res = client.get(f"/api/companies/{src_id}/template-summary")
         assert tsum_res.status_code == 200, tsum_res.text
         tsum = tsum_res.json()
-        assert tsum["general_accounts_count"] == 86
+        assert tsum["general_accounts_count"] == len(PCG_2025_ACCOUNTS) + 1
         assert tsum["auxiliary_accounts_count"] == 1
         assert tsum["journals_count"] == 6
         assert [j["code"] for j in tsum["journals"]] == ["AC", "VE", "BQ", "OD", "AN", "CA"]
@@ -210,7 +210,7 @@ def test_defaults_summary_and_clone_from_existing_company_template():
 
         c1_accounts = client.get(f"/api/companies/{c1_id}/accounts").json()
         c1_nums = {a["number"] for a in c1_accounts}
-        assert len(c1_accounts) == 86
+        assert len(c1_accounts) == len(PCG_2025_ACCOUNTS) + 1
         assert "606999" in c1_nums
         assert "401CUSTOM" not in c1_nums
 
@@ -225,10 +225,10 @@ def test_defaults_summary_and_clone_from_existing_company_template():
             b_rules = db.query(BankRule).filter(BankRule.company_id == c1_id).all()
             assert len(b_rules) == 1 and b_rules[0].keyword == "ORANGE PRO"
 
-            # Règle OCR du futur SIREN exclue, celle du fournisseur 444555666 copiée avec usage_count=1
+            # Règle OCR du futur SIREN exclue, celle du fournisseur 444555668 copiée avec usage_count=1
             o_rules = db.query(SupplierOcrRule).filter(SupplierOcrRule.company_id == c1_id).all()
             assert len(o_rules) == 1
-            assert o_rules[0].siren == "444555666"
+            assert o_rules[0].siren == "444555668"
             assert o_rules[0].usage_count == 1
 
             rev = db.query(CompanyRevisionSetting).filter(CompanyRevisionSetting.company_id == c1_id).first()
@@ -239,8 +239,8 @@ def test_defaults_summary_and_clone_from_existing_company_template():
             "/api/companies",
             json={
                 "name": "SAS Clone Avec Tiers",
-                "siren": "833445566",
-                "siret": "83344556600019",
+                "siren": "833445562",
+                "siret": "83344556200019",
                 "legal_form": "SAS",
                 "tax_regime": "REEL_NORMAL",
                 "tax_system": "IS",
@@ -260,7 +260,7 @@ def test_defaults_summary_and_clone_from_existing_company_template():
 
         c2_accounts = client.get(f"/api/companies/{c2_id}/accounts").json()
         c2_nums = {a["number"] for a in c2_accounts}
-        assert len(c2_accounts) == 85  # Repli PCG 2025 par défaut
+        assert len(c2_accounts) == len(PCG_2025_ACCOUNTS)  # Repli PCG 2025 par défaut
         assert "606999" not in c2_nums
         assert sorted(j["code"] for j in client.get(f"/api/companies/{c2_id}/journals").json()) == ["AC", "AN", "BQ", "OD", "VE"]
 
@@ -276,8 +276,8 @@ def test_defaults_summary_and_clone_from_existing_company_template():
             "/api/companies",
             json={
                 "name": "SAS Modèle Inexistant",
-                "siren": "844556677",
-                "siret": "84455667700014",
+                "siren": "844556670",
+                "siret": "84455667000014",
                 "template_company_id": 999999,
             },
         )

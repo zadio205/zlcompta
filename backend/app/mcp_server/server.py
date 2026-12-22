@@ -11,7 +11,8 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from ..database import Base, SessionLocal, engine
+from ..database import SessionLocal
+from ..migrations import open_database
 from .oauth import ZlcOAuthProvider
 from .security import ALL_SCOPES, Principal, find_active_token, parse_company_ids, set_stdio_principal
 from .tools import register_prompts, register_tools
@@ -43,7 +44,7 @@ def _transport_security(url: str) -> TransportSecuritySettings:
 
 
 def _init_db() -> None:
-    Base.metadata.create_all(bind=engine)
+    open_database()
 
 
 def build_http_server(url: Optional[str] = None) -> tuple[MCPServer, ZlcOAuthProvider]:

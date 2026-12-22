@@ -105,6 +105,227 @@ PCG_2025_ACCOUNTS = [
     ("791000", "[SUPPRIMÉ PCG 2025] Transferts de charges d'exploitation", 7, "AUTRES_PRODUITS_EXPLOIT", "DEPRECATED_PCG_2025", "REV-LEGACY", "Legacy Expense Transfers", 0.0, 0.0),
 ]
 
+# Autres comptes du plan comptable général, sans correspondance IFRS ni facteur carbone propres
+_OTHER_ACCOUNTS = """
+104100|Primes d'émission
+105000|Écarts de réévaluation
+106300|Réserves statutaires ou contractuelles
+106400|Réserves réglementées
+108000|Compte de l'exploitant
+109000|Actionnaires : capital souscrit non appelé
+131000|Subventions d'investissement
+139000|Subventions d'investissement inscrites au compte de résultat
+142000|Provisions réglementées relatives aux immobilisations
+151000|Provisions pour risques
+151200|Provisions pour garanties données aux clients
+153000|Provisions pour pensions et obligations similaires
+155000|Provisions pour impôts
+157000|Provisions pour charges à répartir sur plusieurs exercices
+158000|Autres provisions pour charges
+165000|Dépôts et cautionnements reçus
+166000|Participation des salariés aux résultats
+167000|Emprunts et dettes assortis de conditions particulières
+168000|Autres emprunts et dettes assimilées
+201000|Frais d'établissement
+203000|Frais de développement
+206000|Droit au bail
+207000|Fonds commercial
+208000|Autres immobilisations incorporelles
+211000|Terrains
+212000|Agencements et aménagements de terrains
+213000|Constructions
+213500|Installations générales, agencements des constructions
+215000|Installations techniques, matériel et outillage industriels
+215500|Outillage industriel
+218100|Installations générales, agencements, aménagements divers
+231000|Immobilisations corporelles en cours
+232000|Immobilisations incorporelles en cours
+238000|Avances et acomptes versés sur commandes d'immobilisations
+261000|Titres de participation
+267000|Créances rattachées à des participations
+271000|Titres immobilisés (droit de propriété)
+274000|Prêts
+280100|Amortissements des frais d'établissement
+280700|Amortissements du fonds commercial
+281300|Amortissements des constructions
+281500|Amortissements des installations techniques, matériel et outillage
+281550|Amortissements de l'outillage industriel
+281810|Amortissements des installations générales et agencements divers
+290700|Dépréciations du fonds commercial
+291000|Dépréciations des immobilisations corporelles
+296000|Dépréciations des participations
+310000|Matières premières et fournitures
+320000|Autres approvisionnements
+330000|En-cours de production de biens
+340000|En-cours de production de services
+350000|Stocks de produits
+391000|Dépréciations des matières premières
+395000|Dépréciations des stocks de produits
+397000|Dépréciations des stocks de marchandises
+403000|Fournisseurs - Effets à payer
+404000|Fournisseurs d'immobilisations
+408400|Fournisseurs d'immobilisations - Factures non parvenues
+409100|Fournisseurs - Avances et acomptes versés sur commandes
+409800|Rabais, remises, ristournes à obtenir
+413000|Clients - Effets à recevoir
+416000|Clients douteux ou litigieux
+419100|Clients - Avances et acomptes reçus sur commandes
+419800|Rabais, remises, ristournes à accorder
+422000|Comité social et économique
+424000|Participation des salariés aux résultats
+425000|Personnel - Avances et acomptes
+427000|Personnel - Oppositions
+428200|Dettes provisionnées pour congés à payer
+428600|Personnel - Autres charges à payer
+438200|Charges sociales sur congés à payer
+438600|Organismes sociaux - Autres charges à payer
+441000|État - Subventions à recevoir
+445200|TVA due intracommunautaire
+445662|TVA déductible intracommunautaire
+445800|TVA à régulariser ou en attente
+447000|Autres impôts, taxes et versements assimilés
+448600|État - Charges à payer
+448700|État - Produits à recevoir
+451000|Groupe
+456100|Associés - Comptes d'apport en société
+462000|Créances sur cessions d'immobilisations
+465000|Dettes sur acquisitions de valeurs mobilières
+467000|Autres comptes débiteurs ou créditeurs
+468600|Charges à payer
+468700|Produits à recevoir
+471000|Compte d'attente
+481000|Charges à répartir sur plusieurs exercices
+491000|Dépréciations des comptes de clients
+496000|Dépréciations des comptes de débiteurs divers
+503000|Actions
+508000|Autres valeurs mobilières de placement
+511200|Chèques à encaisser
+511500|Cartes bancaires à l'encaissement
+519000|Concours bancaires courants
+580000|Virements internes
+590000|Dépréciations des valeurs mobilières de placement
+602000|Achats stockés - Autres approvisionnements
+603100|Variation des stocks de matières premières
+603200|Variation des stocks des autres approvisionnements
+603700|Variation des stocks de marchandises
+604000|Achats d'études et prestations de services
+605000|Achats de matériel, équipements et travaux
+606000|Achats non stockés de matières et fournitures
+606800|Autres matières et fournitures
+609000|Rabais, remises et ristournes obtenus sur achats
+611000|Sous-traitance générale
+612000|Redevances de crédit-bail
+612200|Crédit-bail mobilier
+612500|Crédit-bail immobilier
+613000|Locations
+613500|Locations mobilières
+614000|Charges locatives et de copropriété
+615200|Entretien et réparations sur biens immobiliers
+615500|Entretien et réparations sur biens mobiliers
+615600|Maintenance
+617000|Études et recherches
+618000|Divers (documentation, colloques)
+618100|Documentation générale
+618500|Frais de colloques, séminaires, conférences
+621000|Personnel extérieur à l'entreprise
+622000|Rémunérations d'intermédiaires et honoraires
+622200|Commissions sur ventes
+622700|Frais d'actes et de contentieux
+623400|Cadeaux à la clientèle
+624000|Transports de biens et transports collectifs du personnel
+625000|Déplacements, missions et réceptions
+625700|Réceptions
+628000|Services extérieurs divers
+628100|Cotisations professionnelles
+631000|Impôts et taxes sur rémunérations (administration des impôts)
+633000|Impôts et taxes sur rémunérations (autres organismes)
+633300|Contribution à la formation professionnelle
+635000|Autres impôts et taxes
+635120|Taxes foncières
+635140|Taxe sur les véhicules
+637000|Autres impôts et taxes (autres organismes)
+641200|Congés payés
+641300|Primes et gratifications
+644000|Rémunération du travail de l'exploitant
+645100|Cotisations à l'URSSAF
+645300|Cotisations aux caisses de retraite
+646000|Cotisations sociales personnelles de l'exploitant
+647000|Autres charges sociales
+648000|Autres charges de personnel
+651000|Redevances pour concessions, brevets, licences, logiciels
+653000|Rémunérations des administrateurs et gérants
+654000|Pertes sur créances irrécouvrables
+658000|Pénalités et autres charges de gestion courante
+661000|Charges d'intérêts
+665000|Escomptes accordés
+667000|Charges nettes sur cessions de valeurs mobilières
+668000|Autres charges financières
+678000|Autres charges exceptionnelles
+681000|Dotations aux amortissements, dépréciations et provisions - Exploitation
+681500|Dotations aux provisions d'exploitation
+681600|Dotations aux dépréciations des immobilisations
+681730|Dotations aux dépréciations des stocks
+681740|Dotations aux dépréciations des créances
+686000|Dotations financières aux amortissements, dépréciations et provisions
+686500|Dotations aux provisions financières
+687500|Dotations aux provisions exceptionnelles
+691000|Participation des salariés aux résultats
+698000|Intégration fiscale
+699000|Produits - Reports en arrière des déficits
+702000|Ventes de produits intermédiaires
+703000|Ventes de produits résiduels
+704000|Travaux
+705000|Études
+708300|Locations diverses
+708500|Ports et frais accessoires facturés
+709000|Rabais, remises et ristournes accordés
+713000|Variation des stocks (en-cours de production, produits)
+713500|Variation des stocks de produits
+721000|Production immobilisée - Immobilisations incorporelles
+722000|Production immobilisée - Immobilisations corporelles
+747000|Quote-part des subventions d'investissement virée au résultat
+751000|Redevances pour concessions, brevets, licences, logiciels
+752000|Revenus des immeubles non affectés aux activités professionnelles
+754000|Indemnités d'assurance
+758000|Produits divers de gestion courante
+761000|Produits de participations
+762000|Produits des autres immobilisations financières
+763000|Revenus des autres créances
+765000|Escomptes obtenus
+767000|Produits nets sur cessions de valeurs mobilières
+768000|Autres produits financiers
+778000|Autres produits exceptionnels
+781000|Reprises sur amortissements, dépréciations et provisions - Exploitation
+781500|Reprises sur provisions d'exploitation
+781730|Reprises sur dépréciations des stocks
+781740|Reprises sur dépréciations des créances
+786000|Reprises sur dépréciations et provisions financières
+787500|Reprises sur provisions exceptionnelles
+"""
+_CATEGORY_BY_PREFIX = {
+    "10": "CAPITAUX_PROPRES", "13": "CAPITAUX_PROPRES", "14": "PROVISIONS", "15": "PROVISIONS", "1": "DETTES_FINANCIERES",
+    "20": "IMMO_INCORP", "232": "IMMO_INCORP", "26": "IMMO_FIN", "27": "IMMO_FIN", "28": "AMORT_IMMO", "29": "AMORT_IMMO", "2": "IMMO_CORP",
+    "3": "STOCKS", "409": "CREANCES_EXPLOIT", "40": "DETTES_EXPLOIT", "419": "DETTES_EXPLOIT", "41": "CREANCES_EXPLOIT", "49": "CREANCES_EXPLOIT",
+    "42": "DETTES_SOCIALES", "43": "DETTES_SOCIALES", "441": "CREANCES_FISCALES", "445662": "CREANCES_FISCALES", "4487": "CREANCES_FISCALES",
+    "44": "DETTES_FISCALES", "45": "DETTES_FINANCIERES", "481": "REGULARISATION_ACTIF", "4": "TIERS", "5": "TRESORERIE",
+    "63": "IMPOTS_TAXES", "64": "CHARGES_PERSONNEL", "66": "CHARGES_FINANCIERES", "686": "CHARGES_FINANCIERES", "67": "CHARGES_EXCEPTIONNELLES",
+    "687": "CHARGES_EXCEPTIONNELLES", "68": "DOTATIONS_AMORT", "691": "CHARGES_PERSONNEL", "69": "IMPOT_BENEFICES", "6": "CHARGES_EXPLOIT",
+    "70": "CHIFFRE_AFFAIRES", "76": "PRODUITS_FINANCIERS", "786": "PRODUITS_FINANCIERS", "77": "PRODUITS_EXCEPTIONNELS",
+    "787": "PRODUITS_EXCEPTIONNELS", "7": "AUTRES_PRODUITS_EXPLOIT",
+}
+
+
+def _category(number: str) -> str:
+    return next(_CATEGORY_BY_PREFIX[number[:n]] for n in range(6, 0, -1) if number[:n] in _CATEGORY_BY_PREFIX)
+
+
+PCG_2025_ACCOUNTS += [
+    (number, label, int(number[0]), _category(number), "ACTIVE", "", "", 0.0, None)
+    for number, label in (row.split("|") for row in _OTHER_ACCOUNTS.strip().splitlines())
+]
+PCG_2025_ACCOUNTS.sort(key=lambda row: row[0])
+
+
 DEFAULT_JOURNALS = [
     ("AC", "Journal des Achats", "ACHATS"),
     ("VE", "Journal des Ventes", "VENTES"),

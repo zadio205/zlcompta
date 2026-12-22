@@ -12,7 +12,9 @@ import {
 } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
 import { Account, Company, FiscalYear, Journal, JournalEntry } from '../../types'
+import { createMissingAccounts } from './missingAccounts'
 import { GedFilePreview } from '../GedFilePreview'
+import { mayValidate } from '../../utils/rights'
 
 interface FLine {
   account_num: string
@@ -101,7 +103,7 @@ export const EcritureEditorModal: React.FC<Props> = ({
 
   // Extourne state
   const [extDate, setExtDate] = useState(fy.end_date)
-  const [extValider, setExtValider] = useState(true)
+  const [extValider, setExtValider] = useState(mayValidate())
 
   // Attached GED docs
   const [attachDocId, setAttachDocId] = useState('')
@@ -196,6 +198,10 @@ export const EcritureEditorModal: React.FC<Props> = ({
     }
     setBusy(true)
     try {
+      if (!(await createMissingAccounts(company.id, accounts, cleanLines.map((l) => l.account_num)))) {
+        setErrMsg('Corrigez le numéro du compte absent du plan comptable.')
+        return
+      }
       const payload = {
         fiscal_year_id: fy.id,
         journal_code: journalCode,
@@ -585,6 +591,7 @@ export const EcritureEditorModal: React.FC<Props> = ({
                   <input
                     type="checkbox"
                     checked={extValider}
+                    disabled={!mayValidate()}
                     onChange={(e) => setExtValider(e.target.checked)}
                     className="accent-pistache-600"
                   />
@@ -667,9 +674,10 @@ export const EcritureEditorModal: React.FC<Props> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !mayValidate()}
+                  title={mayValidate() ? undefined : "Votre compte n'a pas ce droit : enregistrez sans valider"}
                   onClick={() => void handleSave(true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-bold cursor-pointer disabled:opacity-40"
                 >
                   <Check className="w-3.5 h-3.5" />
                   Enregistrer et valider
