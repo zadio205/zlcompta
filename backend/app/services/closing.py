@@ -59,7 +59,7 @@ def _find_next_fiscal_year(db: Session, fy: FiscalYear) -> Optional[FiscalYear]:
     return later
 
 
-def _balance_by_auxiliary(db: Session, fiscal_year_id: int, journal_code: Optional[str] = None) -> Dict[_AUX_KEY, dict]:
+def _balance_by_auxiliary(db: Session, fiscal_year_id: int, journal_codes: tuple = ()) -> Dict[_AUX_KEY, dict]:
     """Soldes des classes 1 à 5 par compte et par tiers."""
     q = (
         db.query(
@@ -73,8 +73,8 @@ def _balance_by_auxiliary(db: Session, fiscal_year_id: int, journal_code: Option
         .filter(JournalEntry.fiscal_year_id == fiscal_year_id)
         .group_by(EntryLine.account_num, func.coalesce(EntryLine.comp_aux_num, ""))
     )
-    if journal_code:
-        q = q.filter(JournalEntry.journal_code == journal_code)
+    if journal_codes:
+        q = q.filter(JournalEntry.journal_code.in_(journal_codes))
     return {
         (num, aux): {"account_label": label or num, "aux_label": aux_lib or "", "net": round(net or 0.0, 2)}
         for num, aux, label, aux_lib, net in q.all()
@@ -92,7 +92,7 @@ def _opening_lines(db: Session, fy: FiscalYear, next_fy: FiscalYear, resultat_ne
         key = ("120000" if resultat_net > 0 else "129000", "")
         slot = target.setdefault(key, {"account_label": f"Résultat exercice {fy.millesime} à affecter", "aux_label": "", "net": 0.0})
         slot["net"] = round(slot["net"] - resultat_net, 2)
-    already = _balance_by_auxiliary(db, next_fy.id, journal_code="AN")
+    already = _balance_by_auxiliary(db, next_fy.id, journal_codes=("AN", "RAN"))
     lines = []
     for key in sorted(set(target) | set(already)):
         info = target.get(key) or already[key]

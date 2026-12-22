@@ -156,3 +156,16 @@ def test_closing_refuses_a_gap_with_the_next_year(client):
         json={"label": "X", "millesime": 2027, "start_date": "2027-01-01", "end_date": "2027-12-31"},
     )
     assert overlap.status_code == 400
+
+
+def test_opening_balances_already_entered_in_ran_are_not_doubled(client):
+    company = new_company(client)
+    cid, fy1 = company["id"], company["fiscal_years"][0]["id"]
+    fy2 = client.post(
+        f"/api/companies/{cid}/fiscal-years",
+        json={"label": "Exercice 2026", "millesime": 2026, "start_date": "2026-01-01", "end_date": "2026-12-31"},
+    ).json()["id"]
+    post_entry(client, cid, fy1, "2025-01-05", [("512000", 1000.0), ("101000", -1000.0)])
+    post_entry(client, cid, fy2, "2026-01-01", [("512000", 1000.0), ("101000", -1000.0)], journal_code="RAN")
+    assert client.post(f"/api/companies/{cid}/fiscal-years/{fy1}/close").status_code == 200
+    assert balances(client, cid, fy2) == {"512000": 1000.0, "101000": -1000.0}

@@ -188,6 +188,19 @@ def entry_rates(entry: JournalEntry, accounts: Dict[str, Account], normal_rate: 
     return rates
 
 
+def _net_on(entry: JournalEntry, prefix: str) -> float:
+    return round(sum((l.debit or 0.0) - (l.credit or 0.0) for l in entry.lines if l.account_num.startswith(prefix)), 2)
+
+
+def _paid_at_once(entry: JournalEntry) -> float:
+    """Part d'une vente réglée dans l'écriture même : 1 au comptant, 0 à crédit, entre les deux avec un acompte."""
+    due, cash = _net_on(entry, "411"), _net_on(entry, "5")
+    total = due + cash
+    if abs(due) < 0.01 or abs(total) < 0.01:
+        return 1.0
+    return min(1.0, max(0.0, cash / total))
+
+
 def _cash_shares(db: Session, company_id: int, start: date, end: date) -> Tuple[List[Tuple[JournalEntry, float]], dict]:
     """
     TVA sur les encaissements : part de chaque facture réglée pendant la période, d'après la date des règlements
@@ -208,7 +221,7 @@ def _cash_shares(db: Session, company_id: int, start: date, end: date) -> Tuple[
     groups: Dict[tuple, dict] = defaultdict(lambda: {"invoices": [], "payments": [], "opening": False})
     info = {"unpaid_ht": 0.0, "unlettered_receipts": 0.0, "receipts_on_opening": 0.0}
     shares: List[Tuple[JournalEntry, float]] = []
-    unlettered_invoices: Dict[int, JournalEntry] = {}
+    mixed_seen: set = set()
 
     def revenue(entry: JournalEntry) -> float:
         return sum((l.credit or 0.0) - (l.debit or 0.0) for l in entry.lines if _is_taxable_revenue(l))
@@ -218,11 +231,22 @@ def _cash_shares(db: Session, company_id: int, start: date, end: date) -> Tuple[
         is_sale = any(_is_taxable_revenue(l) for l in entry.lines)
         net = round((line.debit or 0.0) - (line.credit or 0.0), 2)
         code = (line.ecriture_let or "").strip()
-        if is_sale and has_cash:
-            continue  # vente réglée dans la même écriture : traitée avec les ventes au comptant
+        share = 1.0  # part de la facture que porte cette ligne
+        if is_sale:
+            if has_cash:
+                # La part réglée tout de suite est comptée avec les ventes au comptant : reste le solde dû
+                if entry.id in mixed_seen or net <= 0:
+                    continue
+                mixed_seen.add(entry.id)
+                net, share = _net_on(entry, "411"), 1.0 - _paid_at_once(entry)
+                if net <= 0 or share <= 0:
+                    continue
+            elif net > 0:
+                share = net / sum(max(0.0, (l.debit or 0.0) - (l.credit or 0.0)) for l in entry.lines if l.account_num.startswith("411"))
         if not code:
             if is_sale and net > 0:
-                unlettered_invoices[entry.id] = entry
+                if entry.ecriture_date >= start:
+                    info["unpaid_ht"] += revenue(entry) * share
             elif has_cash and net < 0 and entry.ecriture_date >= start:
                 info["unlettered_receipts"] += -net
             continue
@@ -230,15 +254,24 @@ def _cash_shares(db: Session, company_id: int, start: date, end: date) -> Tuple[
         scope = 0 if code[:1] == "L" and code[1:].isdigit() else entry.fiscal_year_id
         group = groups[(line.account_num, line.comp_aux_num or "", code, scope)]
         if is_sale and net > 0:
-            group["invoices"].append((entry, net))
+            group["invoices"].append((entry, net, share))
         elif has_cash and net < 0:
             group["payments"].append([entry.ecriture_date, -net])
         elif is_opening(entry) and net > 0:
             group["opening"] = True
 
+    # Un règlement saisi sans tiers puis lettré avec la facture d'un client fait partie du même lettrage
+    for key in [k for k in groups if k[1] == "" and k[3] == 0]:
+        named = [k for k in groups if k[0] == key[0] and k[1] and k[2:] == key[2:]]
+        if len(named) == 1:
+            blank = groups.pop(key)
+            groups[named[0]]["invoices"] += blank["invoices"]
+            groups[named[0]]["payments"] = sorted(groups[named[0]]["payments"] + blank["payments"])
+            groups[named[0]]["opening"] |= blank["opening"]
+
     for group in groups.values():
         payments = group["payments"]
-        for entry, ttc in group["invoices"]:
+        for entry, ttc, share in group["invoices"]:
             due, in_period = ttc, 0.0
             for pay in payments:
                 used = min(due, pay[1])
@@ -249,12 +282,11 @@ def _cash_shares(db: Session, company_id: int, start: date, end: date) -> Tuple[
                 if start <= pay[0] <= end:
                     in_period += used
             if in_period > 0:
-                shares.append((entry, in_period / ttc))
+                shares.append((entry, share * in_period / ttc))
             if due > 0.01 and entry.ecriture_date >= start:
-                info["unpaid_ht"] += revenue(entry) * due / ttc
+                info["unpaid_ht"] += revenue(entry) * share * due / ttc
         if group["opening"]:
             info["receipts_on_opening"] += sum(p[1] for p in payments if start <= p[0] <= end)
-    info["unpaid_ht"] += sum(revenue(e) for e in unlettered_invoices.values() if e.ecriture_date >= start)
     return shares, {k: round(v, 2) for k, v in info.items()}
 
 
@@ -344,9 +376,12 @@ def compute_vat(
         else:
             on_credit = any(l.account_num.startswith("411") for l in entry.lines)
             has_cash = any(l.account_num.startswith("5") for l in entry.lines)
-            is_sale = any(_is_taxable_revenue(l) for l in entry.lines)
-            if has_cash or (not on_credit and not is_sale):
-                add_sale(entry, 1.0)  # vente au comptant, ou régularisation de TVA sans vente
+            if not on_credit:
+                # Vente au comptant, régularisation, ou cession d'un bien (compte 462) : la TVA d'un bien est due
+                # à la livraison, même quand le dossier déclare ses prestations sur les encaissements.
+                add_sale(entry, 1.0)
+            elif has_cash:
+                add_sale(entry, _paid_at_once(entry))
     if exig == "ENCAISSEMENTS":
         shares, cash_info = _cash_shares(db, company_id, start, end)
         for entry, share in shares:

@@ -136,3 +136,13 @@ def test_accrued_interest_follows_the_schedule_and_is_booked_once(client):
     assert first.status_code == 200 and first.json()["icne"] == expected
     assert client.post(url).status_code >= 400
     assert balances(client, cid, fy_id)["168840"] == -expected
+
+
+def test_no_accrued_interest_before_the_loan_starts(client):
+    company = new_company(client)
+    cid, fy_id = company["id"], company["fiscal_years"][0]["id"]
+    client.post(
+        f"/api/companies/{cid}/v3/loans",
+        json={"name": "Futur", "lender": "Banque", "principal": 12000, "annual_rate": 12, "duration_months": 12, "start_date": "2026-01-10"},
+    )
+    assert client.get(f"/api/companies/{cid}/v3/loans?fiscal_year_id={fy_id}").json()["loans"][0]["icne_estimated"] == 0
