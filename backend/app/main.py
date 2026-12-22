@@ -5,9 +5,13 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from .auth.context import is_server_mode
+from .auth.middleware import ServerAuthMiddleware
+from .auth.service import prepare_first_start
 from .database import Base, SessionLocal, engine
-from .routers import accounting, ai_agent, assets_tax_pdf, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite
+from .routers import accounting, ai_agent, assets_tax_pdf, auth, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite
 from .seed import seed_database
+from .server_mode import start_auto_backup
 
 
 def _should_seed_demo() -> bool:
@@ -85,6 +89,11 @@ async def lifespan(app: FastAPI):
         seed_database(db, seed_demo=_should_seed_demo())
     finally:
         db.close()
+    if is_server_mode():
+        code = prepare_first_start()
+        if code:
+            print(f"\n  PREMIER DÉMARRAGE : code à saisir dans le navigateur : {code}\n", flush=True)
+        start_auto_backup()
     yield
 
 
@@ -100,18 +109,25 @@ async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
+    if is_server_mode():
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     return response
 
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if is_server_mode():
+    # Interface et API partagent la même adresse : aucun autre site n'a à appeler l'API.
+    app.add_middleware(ServerAuthMiddleware)
+else:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
+app.include_router(auth.router)
 app.include_router(companies.router)
 app.include_router(accounting.router)
 app.include_router(statements.router)

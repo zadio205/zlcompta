@@ -26,6 +26,7 @@ from .models import (
     LocalUser,
     ThirdParty,
 )
+from .auth.context import is_server_mode
 from .pcg_data import DEFAULT_JOURNALS, PCG_2025_ACCOUNTS
 from .schemas import FacturXCreateRequest, JournalEntryCreate
 from .services.accounting import create_journal_entry
@@ -55,6 +56,8 @@ def _init_company_referentials(db: Session, company_id: int):
 
 
 def ensure_default_users(db: Session):
+    if is_server_mode():
+        return  # les comptes réels sont créés au premier démarrage
     if db.query(LocalUser).count() == 0:
         db.add_all([
             LocalUser(username="claire.ec", full_name="Claire Moreau (Expert-Comptable)", role="EXPERT_COMPTABLE", email="claire@cabinet-zl.fr"),

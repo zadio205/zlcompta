@@ -3,12 +3,15 @@ from datetime import date
 from typing import Dict, List, Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from ..database import take_write_lock
 from ..models import Account, EntryLine, FiscalYear, GedDocument, Journal, JournalEntry, TvaPeriodLock
 from ..schemas import GuidedInvoiceCreate, JournalEntryCreate
 from .paf import append_audit_block
 
 
 def _next_ecriture_num(db: Session, company_id: int, fiscal_year_id: int, journal_code: str, year: int) -> str:
+    # Deux saisies simultanées compteraient le même nombre d'écritures et prendraient le même numéro.
+    take_write_lock(db, company_id)
     count = (
         db.query(JournalEntry)
         .filter(

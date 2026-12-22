@@ -10,6 +10,8 @@ import { BackupRestoreModal } from './components/BackupRestoreModal'
 import { McpConnectorModal } from './components/McpConnectorModal'
 import { ProfileSettingsModal } from './components/ProfileSettingsModal'
 import { AiAgentDrawer } from './components/AiAgentDrawer'
+import { AccountsModal } from './components/AccountsModal'
+import type { ServerSession } from './components/AuthGate'
 import { ZlLogo } from './components/ZlLogo'
 import { DashboardPage } from './pages/DashboardPage'
 import { PortefeuillePage } from './pages/PortefeuillePage'
@@ -33,10 +35,13 @@ import { ContinuousClosePage } from './pages/ContinuousClosePage'
 import { CarbonCarePage } from './pages/CarbonCarePage'
 import { FacturXPage } from './pages/FacturXPage'
 
-export function App() {
+export function App({ session }: { session: ServerSession | null }) {
+  // Sur le serveur du cabinet, sauvegardes, connecteur IA et comptes sont réservés à l'expert-comptable.
+  const canAdminister = !session || session.user.role === 'EXPERT_COMPTABLE'
+  const [showAccounts, setShowAccounts] = useState(false)
   const [companies, setCompanies] = useState<Company[]>([])
   const [users, setUsers] = useState<LocalUser[]>([])
-  const [selectedUser, setSelectedUser] = useState<LocalUser | null>(null)
+  const [selectedUser, setSelectedUser] = useState<LocalUser | null>(session?.user ?? null)
   const [selectedCompany, setSelectedCompany] = useState<Company | null>(null)
   const [selectedFy, setSelectedFy] = useState<FiscalYear | null>(null)
   const [activePage, setActivePage] = useState<PageId>('dashboard')
@@ -149,7 +154,9 @@ export function App() {
       <Sidebar
         activePage={activePage}
         onNavigate={setActivePage}
-        users={users}
+        users={session ? [] : users}
+        onLogout={session?.logout}
+        onOpenAccounts={session && canAdminister ? () => setShowAccounts(true) : undefined}
         selectedUser={selectedUser}
         onSelectUser={handleSelectUser}
         onOpenProfileSettings={() => setShowProfileSettings(true)}
@@ -171,9 +178,9 @@ export function App() {
             setNewCompanyMode('MANUAL')
             setShowNewCompany(true)
           }}
-          onOpenBackups={() => setShowBackups(true)}
+          onOpenBackups={canAdminister ? () => setShowBackups(true) : undefined}
           onOpenAiAgent={() => setShowAiAgent(true)}
-          onOpenMcp={() => setShowMcp(true)}
+          onOpenMcp={canAdminister ? () => setShowMcp(true) : undefined}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
         />
@@ -304,6 +311,7 @@ export function App() {
                     </div>
                   </button>
 
+                  {canAdminister && (<>
                   <button
                     type="button"
                     onClick={() => setShowBackups(true)}
@@ -338,6 +346,7 @@ export function App() {
                       </div>
                     </div>
                   </button>
+                  </>)}
                 </div>
 
                 <div className="pt-2 border-t border-[#eef3e8] dark:border-forest-800 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5c7361] dark:text-slate-400">
@@ -345,6 +354,7 @@ export function App() {
                     <Building2 className="w-3.5 h-3.5 text-pistache-600" />
                     Multi-dossiers illimités • Liasses 2033 / 2050-2059 / 2065 / 2035 / 2072 • EDI &amp; FEC
                   </span>
+                  {canAdminister && (
                   <button
                     type="button"
                     onClick={() => setShowBackups(true)}
@@ -353,6 +363,7 @@ export function App() {
                     <Database className="w-3.5 h-3.5" />
                     Gérer le stockage &amp; sauvegardes
                   </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -395,7 +406,11 @@ export function App() {
           onNavigateToAnomaly={handleNavigateToAnomaly}
         />
       )}
+      {showAccounts && session && (
+        <AccountsModal currentUserId={session.user.id} onClose={() => setShowAccounts(false)} />
+      )}
       <ProfileSettingsModal
+        serverSession={session}
         open={showProfileSettings}
         user={selectedUser}
         onClose={() => setShowProfileSettings(false)}

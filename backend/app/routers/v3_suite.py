@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from ..auth.context import current_user, require_expert_comptable
 from ..database import get_db
 from ..models import (
     AnalyticAllocation,
@@ -120,6 +121,8 @@ def api_get_revision(company_id: int, fiscal_year_id: int = Query(...), db: Sess
 
 @router.patch("/companies/{company_id}/v3/revision/cycles/{cycle_id}")
 def api_patch_cycle(company_id: int, cycle_id: int, payload: RevisionUpdateReq, db: Session = Depends(get_db)):
+    if payload.status == "VALIDE_EC":
+        require_expert_comptable("Validation du cycle")
     return update_revision_cycle(
         db,
         company_id,
@@ -1669,6 +1672,9 @@ def api_patch_account_revision(
     payload: AccountRevisionReq = ...,
     db: Session = Depends(get_db),
 ):
+    if payload.status == "VALIDE_EC":
+        require_expert_comptable("Validation du compte")
+    me = current_user()
     return update_account_revision_state(
         db,
         company_id,
@@ -1678,7 +1684,7 @@ def api_patch_account_revision(
         note=payload.note,
         client_question=payload.client_question,
         client_answer=payload.client_answer,
-        reviewed_by=payload.reviewed_by,
+        reviewed_by=me.full_name if me else payload.reviewed_by,
         comp_aux_num=comp_aux_num,
     )
 

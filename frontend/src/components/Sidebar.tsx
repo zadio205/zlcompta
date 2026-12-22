@@ -25,6 +25,7 @@ import {
   Settings,
   ChevronsUpDown,
   Check,
+  LogOut,
 } from 'lucide-react'
 import { LocalUser, PageId } from '../types'
 import { getCleanDisplayName, getUserInitials } from './ProfileSettingsModal'
@@ -37,6 +38,9 @@ interface SidebarProps {
   selectedUser: LocalUser | null
   onSelectUser: (u: LocalUser) => void
   onOpenProfileSettings: () => void
+  /** Mode serveur uniquement. */
+  onLogout?: () => void
+  onOpenAccounts?: () => void
 }
 
 const ROLE_LABELS: Record<string, string> = {
@@ -116,6 +120,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selectedUser,
   onSelectUser,
   onOpenProfileSettings,
+  onLogout,
+  onOpenAccounts,
 }) => {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
@@ -276,6 +282,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Settings className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
                   <span>Paramètres du profil &amp; Photo</span>
                 </button>
+                {onOpenAccounts && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false)
+                      onOpenAccounts()
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-50 dark:hover:bg-forest-800 cursor-pointer transition"
+                  >
+                    <Users className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
+                    <span>Comptes du cabinet</span>
+                  </button>
+                )}
+                {onLogout && (
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-50 dark:hover:bg-forest-800 cursor-pointer transition"
+                  >
+                    <LogOut className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
+                    <span>Se déconnecter</span>
+                  </button>
+                )}
               </div>
 
               {users.length > 0 && (
@@ -320,7 +349,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => setProfileMenuOpen((o) => !o)}
-              title={`${getCleanDisplayName(selectedUser.full_name)} (${ROLE_LABELS[selectedUser.role] || selectedUser.role}) — Cliquer pour changer de profil ou modifier`}
+              title={`${getCleanDisplayName(selectedUser.full_name)} (${ROLE_LABELS[selectedUser.role] || selectedUser.role}) — Cliquer pour ouvrir le menu du profil`}
               className={`flex-1 min-w-0 flex items-center ${
                 collapsed ? 'justify-center p-1' : 'gap-2.5 p-2'
               } rounded-xl hover:bg-[#eef3e8] dark:hover:bg-forest-800 transition cursor-pointer text-left`}

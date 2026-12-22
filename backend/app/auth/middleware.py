@@ -1,0 +1,149 @@
+"""Filtre d'accès du mode serveur : toute route /api est refusée sans session, sauf liste explicite."""
+from __future__ import annotations
+
+import asyncio
+import re
+from http.cookies import CookieError, SimpleCookie
+from urllib.parse import urlsplit
+
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.responses import JSONResponse
+
+from .context import current_user_var
+from .service import COOKIE_NAME, resolve_session
+
+PUBLIC_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/logout"}
+PASSWORD_CHANGE_PATHS = {"/api/auth/password"}
+DOC_PATHS = ("/docs", "/redoc", "/openapi.json")
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+# Remplacent le fichier de base : aucune autre requête ne doit être en cours.
+EXCLUSIVE_PATHS = {"/api/system/backup/restore", "/api/system/reset"}
+EXCLUSIVE_WAIT_SECONDS = 30
+
+# Réservé à l'expert-comptable : (méthodes ou None pour toutes, chemin).
+EC_ONLY = [
+    (None, re.compile(r"^/api/system(/|$)")),  # sauvegardes = toute la base, tous dossiers
+    (None, re.compile(r"^/api/mcp(/|$)")),  # clés d'accès des assistants IA
+    (None, re.compile(r"^/api/auth/users(/|$)")),
+    ({"POST"}, re.compile(r"^/api/users/?$")),
+    ({"PUT"}, re.compile(r"^/api/edi-edificas/config/?$")),  # identifiants partenaires EDI
+    ({"PUT"}, re.compile(r"^/api/ai/config/?$")),  # clés API et adresse du fournisseur IA
+    ({"POST"}, re.compile(r"^/api/ai/models/discover/?$")),
+]
+# Modifie les fichiers de configuration du poste qui héberge le serveur : sans objet à distance.
+SERVER_FORBIDDEN = re.compile(r"^/api/mcp/desktop-clients(/|$)")
+
+
+def _json(status: int, detail: str, code: str = "") -> JSONResponse:
+    body = {"detail": detail}
+    if code:
+        body["code"] = code
+    return JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def _session_cookie(headers: Headers) -> str | None:
+    try:
+        morsel = SimpleCookie(headers.get("cookie", "")).get(COOKIE_NAME)
+    except CookieError:
+        return None
+    return morsel.value if morsel else None
+
+
+def _foreign_origin(headers: Headers) -> bool:
+    origin = headers.get("origin")
+    return origin is not None and urlsplit(origin).netloc.lower() != headers.get("host", "").lower()
+
+
+class ServerAuthMiddleware:
+    def __init__(self, app):
+        self.app = app
+        self._inflight = 0
+        self._maintenance = False
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        path = scope.get("path", "")
+        if scope["type"] != "http" or not (path == "/api" or path.startswith("/api/") or path.startswith(DOC_PATHS)):
+            await self.app(scope, receive, send)
+            return
+        if self._maintenance:
+            await _json(503, "Restauration en cours : réessayez dans un instant.")(scope, receive, send)
+            return
+        self._inflight += 1
+        try:
+            await self._handle(path, scope, receive, send)
+        finally:
+            self._inflight -= 1
+
+    async def _handle(self, path, scope, receive, send):
+        method = scope["method"]
+        headers = Headers(scope=scope)
+
+        if method not in SAFE_METHODS and _foreign_origin(headers):
+            await _json(403, "Requête refusée : elle provient d'un autre site.")(scope, receive, send)
+            return
+
+        user = await run_in_threadpool(resolve_session, _session_cookie(headers))
+        if path not in PUBLIC_PATHS:
+            refusal = self._refusal(user, method, path)
+            if refusal is not None:
+                await refusal(scope, receive, send)
+                return
+
+        # L'identité vient de la session, jamais des en-têtes envoyés par le navigateur.
+        raw = [(k, v) for k, v in scope["headers"] if k not in (b"x-zl-actor", b"x-zl-role")]
+        if user is not None:
+            raw.append((b"x-zl-actor", user.full_name.encode("latin-1", "replace")))
+            raw.append((b"x-zl-role", user.role.encode("latin-1")))
+        scope = {**scope, "headers": raw}
+
+        async def send_private(message):
+            if message["type"] == "http.response.start":
+                out = MutableHeaders(scope=message)
+                out["Cache-Control"] = "no-store"
+                # Une pièce HTML ou SVG déposée en GED ne doit pas s'exécuter avec la session de l'utilisateur.
+                if out.get("content-type", "").split(";")[0].strip().lower() in ("text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", "application/xml") and path.startswith("/api/"):
+                    out["Content-Security-Policy"] = "sandbox"
+            await send(message)
+
+        ctx = current_user_var.set(user)
+        try:
+            if method == "POST" and path.rstrip("/") in EXCLUSIVE_PATHS:
+                await self._run_alone(scope, receive, send_private)
+            else:
+                await self.app(scope, receive, send_private)
+        finally:
+            current_user_var.reset(ctx)
+
+    @staticmethod
+    def _refusal(user, method, path):
+        if user is None:
+            return _json(401, "Connexion requise.", "auth_required")
+        if user.must_change_password and path not in PASSWORD_CHANGE_PATHS:
+            return _json(403, "Choisissez d'abord un nouveau mot de passe.", "password_change_required")
+        if SERVER_FORBIDDEN.match(path):
+            return _json(403, "Indisponible en mode serveur : configurez l'assistant IA sur le poste concerné.")
+        if not user.is_admin and any((m is None or method in m) and rx.match(path) for m, rx in EC_ONLY):
+            return _json(403, "Action réservée à l'expert-comptable.", "forbidden")
+        return None
+
+    async def _run_alone(self, scope, receive, send):
+        if self._maintenance:
+            await _json(503, "Une restauration est déjà en cours.")(scope, receive, send)
+            return
+        self._maintenance = True
+        try:
+            for _ in range(EXCLUSIVE_WAIT_SECONDS * 10):
+                if self._inflight == 1:
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                await _json(503, "Des collaborateurs travaillent encore : réessayez dans un instant.")(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+        finally:
+            self._maintenance = False

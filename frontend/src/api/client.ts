@@ -1,6 +1,11 @@
+import type { AuthStatus, ServerAccount } from '../types'
+
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
   ((import.meta as any).env?.PROD ? '/api' : 'http://127.0.0.1:8000/api')
+
+/** Émis quand le serveur du cabinet demande de se reconnecter. */
+export const AUTH_REQUIRED_EVENT = 'zl-auth-required'
 
 let currentActor = { name: 'Claire Moreau (Expert-Comptable)', role: 'EXPERT_COMPTABLE' }
 
@@ -19,12 +24,32 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers })
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }))
+    if (err.code === 'auth_required' || err.code === 'password_change_required') {
+      window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT))
+    }
     throw new Error(err.detail || `Erreur HTTP ${res.status}`)
   }
   return res.json()
 }
 
 export const api = {
+  // Mode serveur cabinet : connexion et comptes
+  getAuthStatus: () => request<AuthStatus>('/auth/status'),
+  setupServer: (data: { code: string; username: string; full_name: string; email: string; password: string }) =>
+    request<any>('/auth/setup', { method: 'POST', body: JSON.stringify(data) }),
+  login: (username: string, password: string) =>
+    request<any>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
+  logout: () => request<any>('/auth/logout', { method: 'POST' }),
+  changePassword: (current_password: string, new_password: string) =>
+    request<any>('/auth/password', { method: 'POST', body: JSON.stringify({ current_password, new_password }) }),
+  listAccountsServer: () => request<ServerAccount[]>('/auth/users'),
+  createAccountServer: (data: { username: string; full_name: string; email: string; role: string }) =>
+    request<any>('/auth/users', { method: 'POST', body: JSON.stringify(data) }),
+  updateAccountServer: (userId: number, data: { role?: string; is_active?: boolean }) =>
+    request<any>(`/auth/users/${userId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  resetAccountPasswordServer: (userId: number) =>
+    request<any>(`/auth/users/${userId}/reset-password`, { method: 'POST' }),
+
   // Serveur MCP (connecteur assistants IA)
   getMcpInfo: () => request<any>('/mcp/info'),
   listMcpTokens: () => request<any[]>('/mcp/tokens'),

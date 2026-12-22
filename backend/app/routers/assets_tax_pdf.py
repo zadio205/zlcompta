@@ -14,6 +14,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..database import get_db
+from ..auth.context import current_user
 from ..models import Company, FacturXInvoice, FiscalYear, LocalUser, TaxFormAdjustment
 from ..schemas import FacturXImportXMLRequest
 from ..services.accounting import compute_financial_statements, compute_general_ledger, compute_trial_balance
@@ -96,6 +97,16 @@ def update_local_user(user_id: int, payload: LocalUserUpdateRequest, db: Session
     u = db.query(LocalUser).filter(LocalUser.id == user_id).first()
     if not u:
         raise HTTPException(status_code=404, detail="Profil utilisateur introuvable.")
+    me = current_user()
+    if me is not None:
+        if not me.is_admin:
+            if me.id != u.id:
+                raise HTTPException(status_code=403, detail="Vous ne pouvez modifier que votre propre profil.")
+            # Le nom et le rôle signent la piste d'audit : seul l'expert-comptable les change.
+            payload = payload.model_copy(update={"full_name": None, "role": None})
+        else:
+            # Le rôle se change dans « Comptes du cabinet », qui vérifie qu'il reste un expert-comptable actif.
+            payload = payload.model_copy(update={"role": None})
     if payload.full_name is not None:
         clean_name = payload.full_name.strip()
         if not clean_name:

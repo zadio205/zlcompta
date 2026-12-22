@@ -1,0 +1,44 @@
+"""Utilisateur authentifié de la requête en cours (toujours None hors mode serveur)."""
+from __future__ import annotations
+
+import os
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Optional
+
+from fastapi import HTTPException
+
+ROLE_EC = "EXPERT_COMPTABLE"
+ROLE_COLLAB = "COLLABORATEUR"
+
+
+def is_server_mode() -> bool:
+    return os.environ.get("ZLCOMPTA_SERVER_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+@dataclass(frozen=True)
+class CurrentUser:
+    id: int
+    username: str
+    full_name: str
+    role: str
+    session_id: int
+    must_change_password: bool = False
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == ROLE_EC
+
+
+current_user_var: ContextVar[Optional[CurrentUser]] = ContextVar("zlc_current_user", default=None)
+
+
+def current_user() -> Optional[CurrentUser]:
+    return current_user_var.get()
+
+
+def require_expert_comptable(action: str) -> None:
+    """Refuse l'action à un collaborateur connecté. Sans effet dans l'application de bureau."""
+    user = current_user()
+    if user is not None and not user.is_admin:
+        raise HTTPException(status_code=403, detail=f"{action} : action réservée à l'expert-comptable.")

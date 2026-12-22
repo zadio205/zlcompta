@@ -26,6 +26,32 @@ class LocalUser(Base):
     is_active = Column(Boolean, default=True)
 
 
+class UserCredential(Base):
+    """Mot de passe d'un utilisateur, employé uniquement en mode serveur."""
+
+    __tablename__ = "user_credentials"
+
+    user_id = Column(Integer, ForeignKey("local_users.id"), primary_key=True)
+    password_hash = Column(String(200), nullable=False)
+    must_change_password = Column(Boolean, default=False, nullable=False)
+    last_login_at = Column(DateTime, nullable=True)
+
+
+class WebSession(Base):
+    """Session de navigateur (mode serveur). Seule l'empreinte SHA-256 du jeton est stockée."""
+
+    __tablename__ = "web_sessions"
+
+    id = Column(Integer, primary_key=True)
+    token_hash = Column(String(64), unique=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("local_users.id"), nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False)
+    last_seen_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    ip = Column(String(64), default="")
+    user_agent = Column(String(200), default="")
+
+
 class Company(Base):
     __tablename__ = "companies"
 

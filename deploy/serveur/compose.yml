@@ -1,0 +1,19 @@
+# ZLCompta sur le serveur du cabinet :
+#   docker compose -f deploy/serveur/compose.yml up -d --build
+#   docker compose -f deploy/serveur/compose.yml logs zlcompta     (code de premier démarrage)
+services:
+  zlcompta:
+    build: ../..
+    image: zlcompta-serveur
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    environment:
+      # Noms et adresses IP que les collaborateurs tapent dans leur navigateur, séparés par des virgules.
+      ZLCOMPTA_SERVER_NAMES: ${ZLCOMPTA_SERVER_NAMES:-}
+    volumes:
+      # Toute la comptabilité est dans ce dossier du serveur : c'est lui qu'il faut sauvegarder.
+      - zlcompta-data:/data
+
+volumes:
+  zlcompta-data:

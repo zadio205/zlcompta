@@ -2,6 +2,8 @@ import hashlib
 import json
 from datetime import datetime
 from sqlalchemy.orm import Session
+from ..auth.context import current_user
+from ..database import take_write_lock
 from ..models import AuditChainBlock
 
 
@@ -14,6 +16,11 @@ def append_audit_block(
     actor_name: str = "Claire Moreau (EC)",
     actor_role: str = "EXPERT_COMPTABLE",
 ) -> AuditChainBlock:
+    user = current_user()
+    if user is not None:
+        actor_name, actor_role = user.full_name, user.role
+    # Deux blocs simultanés liraient le même dernier bloc et casseraient le chaînage.
+    take_write_lock(db, company_id)
     last_block = (
         db.query(AuditChainBlock)
         .filter(AuditChainBlock.company_id == company_id)

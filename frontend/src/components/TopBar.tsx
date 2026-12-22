@@ -24,9 +24,9 @@ interface TopBarProps {
   onSelectCompany: (company: Company) => void
   onSelectFy: (fy: FiscalYear) => void
   onOpenNewCompany: () => void
-  onOpenBackups: () => void
+  onOpenBackups?: () => void
   onOpenAiAgent: () => void
-  onOpenMcp: () => void
+  onOpenMcp?: () => void
   darkMode: boolean
   onToggleDarkMode: () => void
 }
@@ -151,6 +151,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           Agent IA
         </button>
 
+        {onOpenMcp && (
         <button
           type="button"
           onClick={onOpenMcp}
@@ -160,7 +161,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Plug className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400" />
           Connecteur IA
         </button>
+        )}
 
+        {onOpenBackups && (
         <button
           type="button"
           onClick={onOpenBackups}
@@ -170,6 +173,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Database className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400" />
           Sauvegarde
         </button>
+        )}
 
         <button
           onClick={onOpenNewCompany}

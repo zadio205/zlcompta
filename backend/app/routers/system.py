@@ -23,6 +23,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
+from ..auth.context import is_server_mode
+from ..auth.service import reinstate_accounts, snapshot_accounts
 from ..database import BACKUPS_DIR, DATA_DIR, DB_PATH, Base, SessionLocal, engine, get_db
 from ..models import Company, GedDocument, JournalEntry
 from ..seed import ensure_default_users, seed_demo_companies
@@ -305,6 +307,8 @@ async def restore_backup(file: UploadFile = File(...)):
         # Sauvegarde de sécurité automatique avant écrasement
         safety_backup = _create_local_snapshot(prefix="zlcompta-avant-restauration") if DB_PATH.exists() else None
 
+        accounts = snapshot_accounts() if is_server_mode() else []
+
         # Fermer proprement le pool SQLAlchemy avant remplacement
         engine.dispose()
         _cleanup_wal_files()
@@ -326,13 +330,18 @@ async def restore_backup(file: UploadFile = File(...)):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, dst)
 
+        from ..main import _run_lightweight_migrations
+
         Base.metadata.create_all(bind=engine)
+        _run_lightweight_migrations()  # la sauvegarde peut venir d'une version plus ancienne
         db = SessionLocal()
         try:
             ensure_default_users(db)
             companies_count = db.query(Company).count()
         finally:
             db.close()
+        if is_server_mode():
+            reinstate_accounts(accounts)
 
     return {
         "status": "restored",
@@ -345,6 +354,7 @@ async def restore_backup(file: UploadFile = File(...)):
 @router.post("/reset")
 def reset_database_clean():
     safety_backup = _create_local_snapshot(prefix="zlcompta-avant-reset") if DB_PATH.exists() else None
+    accounts = snapshot_accounts() if is_server_mode() else []
 
     engine.dispose()
     _cleanup_wal_files()
@@ -362,6 +372,8 @@ def reset_database_clean():
         ensure_default_users(db)
     finally:
         db.close()
+    if is_server_mode():
+        reinstate_accounts(accounts)
 
     return {
         "status": "reset",
