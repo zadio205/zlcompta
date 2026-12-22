@@ -57,6 +57,16 @@ Le guide de chaque écran de ZLCompta est disponible en ligne sur **[zadio205.gi
 - Interface Web : `http://127.0.0.1:5173`
 - Serveur MCP (optionnel) : `ZLCOMPTA_MCP=1 ./start.sh` ou `cd backend && .venv/bin/python -m app.mcp_server http` → `http://127.0.0.1:8765/mcp`
 
+## Mode serveur cabinet (prototype)
+
+ZLCompta peut aussi tourner sur un poste ou un serveur du cabinet et s'ouvrir à plusieurs depuis un navigateur. La base reste au cabinet.
+
+```bash
+docker compose -f deploy/serveur/compose.yml up -d --build   # puis https://nom-du-serveur:8443
+```
+
+Installation sans Docker, comptes et droits : [guide du serveur du cabinet](website/src/content/docs/demarrer/serveur-cabinet.md).
+
 ## Tests
 
 ```bash

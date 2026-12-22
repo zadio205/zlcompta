@@ -433,6 +433,25 @@ export interface LocalUser {
   avatar_url?: string
 }
 
+/** État de connexion : server_mode est faux dans l'application de bureau. */
+export interface AuthStatus {
+  server_mode: boolean
+  setup_required: boolean
+  min_password_length?: number
+  must_change_password?: boolean
+  user: LocalUser | null
+}
+
+export interface ServerAccount extends LocalUser {
+  is_active: boolean
+  has_password: boolean
+  must_change_password: boolean
+  last_login_at: string | null
+  /** Vrai aussi pour un expert-comptable, qui voit toujours tous les dossiers. */
+  all_dossiers: boolean
+  company_ids: number[]
+}
+
 export type PageId =
   | 'portefeuille'
   | 'dashboard'

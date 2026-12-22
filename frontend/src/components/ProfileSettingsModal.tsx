@@ -5,6 +5,8 @@ import { LocalUser } from '../types'
 
 interface Props {
   open: boolean
+  /** Mode serveur : comptes et rôles se gèrent dans « Comptes du cabinet ». */
+  serverSession?: { user: LocalUser } | null
   user: LocalUser | null
   onClose: () => void
   onSaved: (updated: LocalUser, isNew: boolean) => void
@@ -55,7 +57,7 @@ function resizeImageToAvatarDataUrl(file: File, maxSize = 256): Promise<string> 
   })
 }
 
-export const ProfileSettingsModal: React.FC<Props> = ({ open, user, onClose, onSaved }) => {
+export const ProfileSettingsModal: React.FC<Props> = ({ open, serverSession, user, onClose, onSaved }) => {
   const [mode, setMode] = useState<'EDIT' | 'CREATE'>('EDIT')
   const [fullName, setFullName] = useState('')
   const [role, setRole] = useState<'EXPERT_COMPTABLE' | 'COLLABORATEUR' | 'DIRIGEANT'>('EXPERT_COMPTABLE')
@@ -87,6 +89,7 @@ export const ProfileSettingsModal: React.FC<Props> = ({ open, user, onClose, onS
   }, [open])
 
   if (!open || !user) return null
+  const nameLocked = !!serverSession && serverSession.user.role !== 'EXPERT_COMPTABLE'
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -172,6 +175,7 @@ export const ProfileSettingsModal: React.FC<Props> = ({ open, user, onClose, onS
         </div>
 
         {/* Switcher Modifier mon profil / Ajouter un collaborateur */}
+        {!serverSession && (
         <div className="grid grid-cols-2 p-1 rounded-xl bg-[#eef3e8] dark:bg-forest-800 border border-[#dce6d2] dark:border-forest-700 text-xs">
           <button
             type="button"
@@ -196,6 +200,7 @@ export const ProfileSettingsModal: React.FC<Props> = ({ open, user, onClose, onS
             <UserPlus className="w-3.5 h-3.5" /> Nouveau membre
           </button>
         </div>
+        )}
 
         {error && (
           <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
@@ -260,6 +265,7 @@ export const ProfileSettingsModal: React.FC<Props> = ({ open, user, onClose, onS
               <label className="block font-semibold text-[#445949] dark:text-slate-300 mb-1">Nom &amp; Prénom</label>
               <input
                 required
+                disabled={nameLocked}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="Ex: Claire Moreau"
@@ -271,6 +277,7 @@ export const ProfileSettingsModal: React.FC<Props> = ({ open, user, onClose, onS
               <label className="block font-semibold text-[#445949] dark:text-slate-300 mb-1">Rôle / Fonction</label>
               <select
                 value={role}
+                disabled={!!serverSession}
                 onChange={(e) => setRole(e.target.value as any)}
                 className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-sm"
               >

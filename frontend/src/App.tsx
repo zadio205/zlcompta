@@ -11,6 +11,8 @@ import { BackupRestoreModal } from './components/BackupRestoreModal'
 import { McpConnectorModal } from './components/McpConnectorModal'
 import { ProfileSettingsModal } from './components/ProfileSettingsModal'
 import { AiAgentDrawer } from './components/AiAgentDrawer'
+import { AccountsModal } from './components/AccountsModal'
+import type { ServerSession } from './components/AuthGate'
 import { ZlLogo } from './components/ZlLogo'
 import { DashboardPage } from './pages/DashboardPage'
 import { PortefeuillePage } from './pages/PortefeuillePage'
@@ -35,15 +37,19 @@ import { ContinuousClosePage } from './pages/ContinuousClosePage'
 import { CarbonCarePage } from './pages/CarbonCarePage'
 import { FacturXPage } from './pages/FacturXPage'
 
-export function App() {
+export function App({ session }: { session: ServerSession | null }) {
+  // Sur le serveur du cabinet, sauvegardes, connecteur IA et comptes sont réservés à l'expert-comptable.
+  const canAdminister = !session || session.user.role === 'EXPERT_COMPTABLE'
+  const [showAccounts, setShowAccounts] = useState(false)
   const [companies, setCompanies] = useState<Company[]>([])
   const [users, setUsers] = useState<LocalUser[]>([])
-  const [selectedUser, setSelectedUser] = useState<LocalUser | null>(null)
+  const [selectedUser, setSelectedUser] = useState<LocalUser | null>(session?.user ?? null)
   const [selectedCompany, setSelectedCompany] = useState<Company | null>(null)
   const [selectedFy, setSelectedFy] = useState<FiscalYear | null>(null)
   const [activePage, setActivePage] = useState<PageId>('dashboard')
   const [showNewCompany, setShowNewCompany] = useState(false)
   const [newCompanyMode, setNewCompanyMode] = useState<'MANUAL' | 'FEC'>('MANUAL')
+  const [menuOpen, setMenuOpen] = useState(false)
   const [showBackups, setShowBackups] = useState(false)
   const [showMcp, setShowMcp] = useState(false)
   const [showProfileSettings, setShowProfileSettings] = useState(false)
@@ -149,8 +155,15 @@ export function App() {
     <div className="min-h-screen flex bg-[#fafbf8] dark:bg-forest-950 text-[#14291a] dark:text-[#edf5ea] transition-colors">
       <Sidebar
         activePage={activePage}
-        onNavigate={setActivePage}
-        users={users}
+        onNavigate={(p) => {
+          setActivePage(p)
+          setMenuOpen(false)
+        }}
+        mobileOpen={menuOpen}
+        onCloseMobile={() => setMenuOpen(false)}
+        users={session ? [] : users}
+        onLogout={session?.logout}
+        onOpenAccounts={session && canAdminister ? () => setShowAccounts(true) : undefined}
         selectedUser={selectedUser}
         onSelectUser={handleSelectUser}
         onOpenProfileSettings={() => setShowProfileSettings(true)}
@@ -162,6 +175,7 @@ export function App() {
           selectedCompany={selectedCompany}
           selectedFy={selectedFy}
           anomalies={anomalies}
+          onOpenMenu={() => setMenuOpen(true)}
           onOpenAnomalies={() => {
             setShowAnomalies(true)
             loadAnomalies()
@@ -172,9 +186,9 @@ export function App() {
             setNewCompanyMode('MANUAL')
             setShowNewCompany(true)
           }}
-          onOpenBackups={() => setShowBackups(true)}
+          onOpenBackups={canAdminister ? () => setShowBackups(true) : undefined}
           onOpenAiAgent={() => setShowAiAgent(true)}
-          onOpenMcp={() => setShowMcp(true)}
+          onOpenMcp={canAdminister ? () => setShowMcp(true) : undefined}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
         />
@@ -182,12 +196,13 @@ export function App() {
         <main
           className={
             activePage === 'revision'
-              ? 'flex-1 px-5 py-4 w-full'
-              : 'flex-1 p-6 max-w-[1440px] w-full mx-auto'
+              ? 'flex-1 px-3 md:px-5 py-4 w-full min-w-0'
+              : 'flex-1 p-3 md:p-6 min-w-0 max-w-[1440px] w-full mx-auto'
           }
         >
           <DataCheckupBanner
             user={selectedUser}
+            canClean={canAdminister}
             companies={companies}
             onNameUser={() => setShowProfileSettings(true)}
             onCleaned={() => loadCompanies(selectedCompany?.id)}
@@ -288,8 +303,9 @@ export function App() {
                       Bienvenue dans ZLCompta
                     </h1>
                     <p className="text-sm text-[#5c7361] dark:text-slate-300">
-                      Votre base locale est vierge et prête pour la production. Créez votre premier dossier client,
-                      restaurez une sauvegarde existante ou chargez des dossiers de démonstration pour explorer la suite.
+                      {canAdminister
+                        ? 'Votre base locale est vierge et prête pour la production. Créez votre premier dossier client, restaurez une sauvegarde existante ou chargez des dossiers de démonstration pour explorer la suite.'
+                        : "Aucun dossier ne vous est attribué pour l'instant. Demandez à l'expert-comptable de vous donner accès à vos dossiers, ou créez-en un nouveau."}
                     </p>
                   </div>
                 </div>
@@ -304,13 +320,14 @@ export function App() {
                       <Plus className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="font-bold text-sm">Créer mon premier dossier</div>
+                      <div className="font-bold text-sm">{canAdminister ? 'Créer mon premier dossier' : 'Créer un dossier'}</div>
                       <div className="text-xs opacity-80 mt-1">
                         SAS, SARL, EURL, BNC ou SCI avec plan comptable PCG 2025 et exercice initial.
                       </div>
                     </div>
                   </button>
 
+                  {canAdminister && (<>
                   <button
                     type="button"
                     onClick={() => setShowBackups(true)}
@@ -345,6 +362,7 @@ export function App() {
                       </div>
                     </div>
                   </button>
+                  </>)}
                 </div>
 
                 <div className="pt-2 border-t border-[#eef3e8] dark:border-forest-800 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5c7361] dark:text-slate-400">
@@ -352,6 +370,7 @@ export function App() {
                     <Building2 className="w-3.5 h-3.5 text-pistache-600" />
                     Multi-dossiers illimités • Liasses 2033 / 2050-2059 / 2065 / 2035 / 2072 • EDI &amp; FEC
                   </span>
+                  {canAdminister && (
                   <button
                     type="button"
                     onClick={() => setShowBackups(true)}
@@ -360,6 +379,7 @@ export function App() {
                     <Database className="w-3.5 h-3.5" />
                     Gérer le stockage &amp; sauvegardes
                   </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -402,7 +422,11 @@ export function App() {
           onNavigateToAnomaly={handleNavigateToAnomaly}
         />
       )}
+      {showAccounts && session && (
+        <AccountsModal companies={companies} currentUserId={session.user.id} onClose={() => setShowAccounts(false)} />
+      )}
       <ProfileSettingsModal
+        serverSession={session}
         open={showProfileSettings}
         user={selectedUser}
         onClose={() => setShowProfileSettings(false)}

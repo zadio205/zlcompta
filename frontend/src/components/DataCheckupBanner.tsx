@@ -9,21 +9,23 @@ const DEMO_SIRENS = ['892451203', '914782310']
 
 interface Props {
   user: LocalUser | null
+  /** Faux pour un collaborateur du serveur : le contrôle porte sur tous les dossiers. */
+  canClean: boolean
   companies: Company[]
   onNameUser: () => void
   onCleaned: () => void
 }
 
 /** Signale ce que l'application ne sait pas : le nom de l'utilisateur et les anciennes données supposées. */
-export const DataCheckupBanner: React.FC<Props> = ({ user, companies, onNameUser, onCleaned }) => {
+export const DataCheckupBanner: React.FC<Props> = ({ user, canClean, companies, onNameUser, onCleaned }) => {
   const [report, setReport] = useState<DataCheckupReport | null>(null)
   const [showDetail, setShowDetail] = useState(false)
   const [cleaning, setCleaning] = useState(false)
   const [msg, setMsg] = useState('')
 
   useEffect(() => {
-    api.getDataCheckup().then(setReport).catch(() => setReport(null))
-  }, [])
+    if (canClean) api.getDataCheckup().then(setReport).catch(() => setReport(null))
+  }, [canClean])
 
   const handleClean = async () => {
     setCleaning(true)

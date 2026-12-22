@@ -29,6 +29,7 @@ from .models import (
     TaxFormAdjustment,
     ThirdParty,
 )
+from .auth.context import is_server_mode
 from .pcg_data import DEFAULT_JOURNALS, PCG_2025_ACCOUNTS
 from .schemas import FacturXCreateRequest, JournalEntryCreate
 from .services.accounting import create_journal_entry
@@ -60,6 +61,8 @@ def _init_company_referentials(db: Session, company_id: int):
 
 def ensure_default_users(db: Session, *, demo: bool = False):
     """Crée les profils de départ : l'équipe fictive avec la démonstration, sinon un seul profil à nommer."""
+    if is_server_mode():
+        return  # les comptes réels sont créés au premier démarrage
     if db.query(LocalUser).count() == 0:
         if not demo:
             db.add(LocalUser(username=PLACEHOLDER_USERNAME, full_name=PLACEHOLDER_FULL_NAME, role="EXPERT_COMPTABLE", email=""))
