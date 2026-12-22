@@ -45,23 +45,33 @@ def run_forensic_audit(db: Session, company_id: int, fiscal_year_id: int) -> dic
                 "message": f"Écriture manuelle passée un week-end ({e.ecriture_date.strftime('%A %d/%m/%Y')}) : {e.label}",
             })
 
-        # Check TVA coherence on AC/VE entries
-        ht_lines = [l for l in e.lines if l.account_num.startswith(("60", "61", "62", "70"))]
-        tva_lines = [l for l in e.lines if l.account_num.startswith(("44566", "44562", "44571"))]
-        if ht_lines and tva_lines:
-            ht_sum = sum(l.debit + l.credit for l in ht_lines)
-            tva_sum = sum(l.debit + l.credit for l in tva_lines)
-            if ht_sum > 0:
-                eff_rate = round((tva_sum / ht_sum) * 100, 2)
-                valid_rates = [20.0, 10.0, 5.5, 2.1]
-                if not any(abs(eff_rate - vr) < 0.6 for vr in valid_rates):
-                    anomalies.append({
-                        "severity": "HIGH",
-                        "type": "TVA_INCOHERENTE",
-                        "ecriture_num": e.ecriture_num,
-                        "date": str(e.ecriture_date),
-                        "message": f"Taux de TVA implicite inhabituel ({eff_rate:.2f}%) sur {e.piece_ref} ({e.label}).",
-                    })
+        # Check TVA coherence on AC/VE entries (tous taux légaux France/DOM/Corse + multi-taux)
+        from .revision import LEGAL_FRENCH_TVA_RATES, is_tva_liquidation_entry
+        if not is_tva_liquidation_entry(e):
+            ht_lines = [l for l in e.lines if l.account_num.startswith(("60", "61", "62", "70"))]
+            tva_lines = [l for l in e.lines if l.account_num.startswith(("44566", "44562", "44571"))]
+            if ht_lines and tva_lines:
+                ht_sum = sum(l.debit + l.credit for l in ht_lines)
+                tva_sum = sum(l.debit + l.credit for l in tva_lines)
+                if ht_sum > 0:
+                    explicit_rates = {round(float(l.tva_rate), 2) for l in ht_lines if l.tva_rate is not None}
+                    valid_rates = [r for r in LEGAL_FRENCH_TVA_RATES if r > 0]
+                    is_coherent = False
+                    if len(explicit_rates) > 1 or (explicit_rates and all(l.tva_rate is not None for l in ht_lines)):
+                        expected_tva = sum((l.debit + l.credit) * float(l.tva_rate or 0.0) / 100.0 for l in ht_lines)
+                        is_coherent = abs(tva_sum - expected_tva) <= max(1.0, 0.01 * ht_sum)
+                    else:
+                        eff_rate = round((tva_sum / ht_sum) * 100, 2)
+                        is_coherent = any(abs(eff_rate - vr) < 0.6 for vr in valid_rates)
+                    if not is_coherent:
+                        eff_rate = round((tva_sum / ht_sum) * 100, 2)
+                        anomalies.append({
+                            "severity": "HIGH",
+                            "type": "TVA_INCOHERENTE",
+                            "ecriture_num": e.ecriture_num,
+                            "date": str(e.ecriture_date),
+                            "message": f"Taux de TVA implicite inhabituel ({eff_rate:.2f}%) sur {e.piece_ref} ({e.label}).",
+                        })
 
         for l in e.lines:
             amt = max(l.debit, l.credit)

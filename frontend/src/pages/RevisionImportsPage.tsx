@@ -1,6 +1,5 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
-  ClipboardCheck,
   Upload,
   Zap,
   CheckCircle2,
@@ -28,6 +27,7 @@ import {
   Paperclip,
   Loader2,
   FileSpreadsheet,
+  Search,
 } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { EdiTransmitModal } from '../components/EdiTransmitModal'
@@ -39,6 +39,7 @@ import {
 import { PeriodicTvaPanel } from '../components/revision/PeriodicTvaPanel'
 import { RevisionInventoryProPanel } from '../components/revision/RevisionInventoryProPanel'
 import { Company, FiscalYear, RevisionDeepLink } from '../types'
+import { formatTvaRate, FRENCH_TVA_RATES, parseTvaRate } from '../utils/tvaRates'
 
 interface Props {
   company: Company
@@ -61,16 +62,25 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
   const [workpaper, setWorkpaper] = useState<any>(null)
   const [selectedLines, setSelectedLines] = useState<number[]>([])
   const [msg, setMsg] = useState('')
+  const [errMsg, setErrMsg] = useState('')
+  const [accountSearch, setAccountSearch] = useState('')
+  const [moveSearch, setMoveSearch] = useState('')
+  const [moveFilter, setMoveFilter] = useState<'ALL' | 'UNPOINTED' | 'UNLETTRED'>('ALL')
 
   // Account revision note & question state
   const [accNote, setAccNote] = useState('')
   const [accQuestion, setAccQuestion] = useState('')
   const [accAnswer, setAccAnswer] = useState('')
+  const [savingNote, setSavingNote] = useState(false)
+  const [noteDirty, setNoteDirty] = useState(false)
 
   // Cycle Revision Guide state
   const [guideItems, setGuideItems] = useState<any[]>([])
   const [cycleComment, setCycleComment] = useState('')
   const [cycleQuestion, setCycleQuestion] = useState('')
+  const [cycleAnswer, setCycleAnswer] = useState('')
+  const [downloadingCycleCode, setDownloadingCycleCode] = useState<string | null>(null)
+  const [gedPreviewDoc, setGedPreviewDoc] = useState<{ id: number; filename: string; kind: string; pages: string[] } | null>(null)
 
   // Quick Revision OD drawer state
   const [showOdForm, setShowOdForm] = useState(false)
@@ -78,17 +88,13 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
   const [odCounterpart, setOdCounterpart] = useState('681500')
   const [odLabel, setOdLabel] = useState('')
   const [odAmount, setOdAmount] = useState('')
+  const [odTvaRate, setOdTvaRate] = useState('20')
+  const [odAutoExtourne, setOdAutoExtourne] = useState(true)
+  const [odDirection, setOdDirection] = useState<'CREDIT_ACCOUNT' | 'DEBIT_ACCOUNT'>('CREDIT_ACCOUNT')
 
   // Modal de Réimputation d'une ligne (zéro window.prompt natif)
   const [reclassifyTarget, setReclassifyTarget] = useState<{ lineId: number; currentAcc: string; label?: string } | null>(null)
   const [reclassifyNewAcc, setReclassifyNewAcc] = useState('')
-
-  // Payroll OD form
-  const [payPeriod, setPayPeriod] = useState(`Décembre ${fy.millesime}`)
-  const [brut, setBrut] = useState('14500')
-  const [pat, setPat] = useState('5800')
-  const [sal, setSal] = useState('3190')
-  const [pas, setPas] = useState('1150')
 
   // Import FEC + Attachement documents GED par PieceRef
   const [fecFile, setFecFile] = useState<File | null>(null)
@@ -103,15 +109,18 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
   // Cadrage TVA OD generation state
   const [tvaOdPeriod, setTvaOdPeriod] = useState(`Clôture ${fy.millesime}`)
   const [tvaOdDate, setTvaOdDate] = useState(fy.end_date)
+  const [tvaRoundToEuro, setTvaRoundToEuro] = useState(false)
   const [tvaBusy, setTvaBusy] = useState<'' | 'CA3' | 'REGULARISATION'>('')
   const [tvaErr, setTvaErr] = useState('')
   const [tvaEdiModalOpen, setTvaEdiModalOpen] = useState(false)
+  const [downloadingPdf, setDownloadingPdf] = useState(false)
 
   const syncCycleGuideState = (cyc: any) => {
     if (!cyc) return
     setGuideItems((cyc.guide_items || []).map((g: any) => ({ ...g })))
     setCycleComment(cyc.reviewer_comment || '')
     setCycleQuestion(cyc.client_question || '')
+    setCycleAnswer(cyc.client_answer || '')
   }
 
   const loadDossier = async (
@@ -148,6 +157,9 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
     setSelectedAuxNum(compAuxNum)
     setSelectedLines([])
     setShowOdForm(false)
+    setMoveSearch('')
+    setMoveFilter('ALL')
+    setErrMsg('')
     if (!compAuxNum) {
       setCollectiveView('AUX')
     }
@@ -156,6 +168,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
     setAccNote(wp.revision_state.note || '')
     setAccQuestion(wp.revision_state.client_question || '')
     setAccAnswer(wp.revision_state.client_answer || '')
+    setNoteDirty(false)
   }
 
   useEffect(() => {
@@ -223,16 +236,22 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
 
   const handleSaveCycleGuide = async (newStatus?: string) => {
     if (!activeCycle) return
-    const res = await api.patchRevisionCycle(company.id, activeCycle.id, {
-      status: newStatus || activeCycle.status,
-      reviewer_comment: cycleComment,
-      client_question: cycleQuestion,
-      guide_items: guideItems,
-    })
-    setMsg(
-      `Guide de révision Cycle ${activeCycle.cycle_code} enregistré (${res.guide_completed_count}/${res.guide_total_count} points • ${res.status}) ✓`
-    )
-    await loadDossier(selectedAccountNum, activeCycle.cycle_code, 'GUIDE')
+    setErrMsg('')
+    try {
+      const res = await api.patchRevisionCycle(company.id, activeCycle.id, {
+        status: newStatus || activeCycle.status,
+        reviewer_comment: cycleComment,
+        client_question: cycleQuestion,
+        client_answer: cycleAnswer,
+        guide_items: guideItems,
+      })
+      setMsg(
+        `Guide de révision Cycle ${activeCycle.cycle_code} enregistré (${res.guide_completed_count}/${res.guide_total_count} points • ${res.status}) ✓`
+      )
+      await loadDossier(selectedAccountNum, activeCycle.cycle_code, 'GUIDE')
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erreur lors de la mise à jour du guide de cycle.')
+    }
   }
 
   const handleGoNextCycle = () => {
@@ -244,48 +263,163 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
 
   const handleSaveAccountStatus = async (newStatus: string) => {
     if (!selectedAccountNum) return
-    await api.patchAccountRevision(
-      company.id,
-      fy.id,
-      selectedAccountNum,
-      {
-        status: newStatus,
-        note: accNote,
-        client_question: accQuestion,
-        client_answer: accAnswer,
-      },
-      selectedAuxNum
-    )
-    setMsg(`${selectedAuxNum ? `Tiers ${selectedAuxNum}` : `Compte ${selectedAccountNum}`} : ${newStatus} ✓`)
-    await loadDossier(selectedAccountNum, selectedCycleCode, 'ACCOUNT', selectedAuxNum)
+    setErrMsg('')
+    try {
+      await api.patchAccountRevision(
+        company.id,
+        fy.id,
+        selectedAccountNum,
+        {
+          status: newStatus,
+          note: accNote,
+          client_question: accQuestion,
+          client_answer: accAnswer,
+        },
+        selectedAuxNum
+      )
+      setNoteDirty(false)
+      setMsg(`${selectedAuxNum ? `Tiers ${selectedAuxNum}` : `Compte ${selectedAccountNum}`} : ${newStatus} ✓`)
+      await loadDossier(selectedAccountNum, selectedCycleCode, 'ACCOUNT', selectedAuxNum)
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erreur lors de la validation du compte.')
+    }
+  }
+
+  const handleSaveAccountNoteOnly = async () => {
+    if (!selectedAccountNum) return
+    setSavingNote(true)
+    setErrMsg('')
+    try {
+      await api.patchAccountRevision(
+        company.id,
+        fy.id,
+        selectedAccountNum,
+        {
+          note: accNote,
+          client_question: accQuestion,
+          client_answer: accAnswer,
+        },
+        selectedAuxNum
+      )
+      setNoteDirty(false)
+      setMsg(`Note / Q&R enregistrée pour ${selectedAuxNum || selectedAccountNum} ✓`)
+      await loadDossier(selectedAccountNum, selectedCycleCode, 'ACCOUNT', selectedAuxNum)
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erreur lors de l’enregistrement de la note.')
+    } finally {
+      setSavingNote(false)
+    }
   }
 
   const handleTogglePoint = async (lineId: number) => {
-    await api.toggleLinePointage(company.id, lineId)
-    if (selectedAccountNum) {
-      await loadAccount(selectedAccountNum, selectedAuxNum)
-      const res = await api.getRevision(company.id, fy.id)
-      setDossier(res)
+    if (!workpaper) return
+    setErrMsg('')
+    const prevWp = workpaper
+    const prevDossier = dossier
+    const targetMove = (workpaper.movements || []).find((m: any) => m.line_id === lineId)
+    const nextPointed = targetMove ? !targetMove.is_pointed : true
+    const delta = nextPointed ? 1 : -1
+
+    // Mise à jour optimiste immédiate pour une réactivité instantanée
+    setWorkpaper((curr: any) =>
+      curr
+        ? {
+            ...curr,
+            pointed_count: Math.max(0, (curr.pointed_count || 0) + delta),
+            movements: (curr.movements || []).map((m: any) =>
+              m.line_id === lineId ? { ...m, is_pointed: nextPointed } : m
+            ),
+          }
+        : curr
+    )
+    setDossier((curr: any) =>
+      curr
+        ? {
+            ...curr,
+            cycles: (curr.cycles || []).map((c: any) => ({
+              ...c,
+              lead_sheet: (c.lead_sheet || []).map((r: any) =>
+                r.account_num === selectedAccountNum
+                  ? { ...r, lines_pointed: Math.max(0, (r.lines_pointed || 0) + delta) }
+                  : r
+              ),
+            })),
+          }
+        : curr
+    )
+
+    try {
+      await api.toggleLinePointage(company.id, lineId)
+    } catch (err: any) {
+      setWorkpaper(prevWp)
+      setDossier(prevDossier)
+      setErrMsg(err.message || 'Erreur lors du pointage.')
     }
   }
 
   const handlePointAll = async (pointed: boolean) => {
     if (!selectedAccountNum) return
-    await api.pointAllAccountLines(company.id, fy.id, selectedAccountNum, pointed, selectedAuxNum)
-    setMsg(
-      `${selectedAuxNum ? `Tiers ${selectedAuxNum}` : `Compte ${selectedAccountNum}`} : ${pointed ? 'tous les mouvements pointés ✓' : 'pointage retiré'}`
-    )
-    await loadDossier(selectedAccountNum, selectedCycleCode, 'ACCOUNT', selectedAuxNum)
+    setErrMsg('')
+    try {
+      await api.pointAllAccountLines(company.id, fy.id, selectedAccountNum, pointed, selectedAuxNum)
+      setMsg(
+        `${selectedAuxNum ? `Tiers ${selectedAuxNum}` : `Compte ${selectedAccountNum}`} : ${pointed ? 'tous les mouvements pointés ✓' : 'pointage retiré'}`
+      )
+      await loadDossier(selectedAccountNum, selectedCycleCode, 'ACCOUNT', selectedAuxNum)
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erreur lors du pointage global.')
+    }
   }
 
   const handleLettrageSelected = async () => {
     setMsg('')
+    setErrMsg('')
     try {
       const res = await api.applyLettrage(company.id, selectedLines)
       setMsg(`Lettrage ${res.letter_code} appliqué (${fmtEur(res.amount)}) ✓`)
       if (selectedAccountNum) await loadDossier(selectedAccountNum, selectedCycleCode, 'ACCOUNT', selectedAuxNum)
     } catch (err: any) {
-      setMsg(err.message)
+      setErrMsg(err.message || 'Erreur lors du lettrage.')
+    }
+  }
+
+  const handleUnlettrage = async (letterCode: string) => {
+    setMsg('')
+    setErrMsg('')
+    try {
+      const res = await api.applyUnlettrage(company.id, { letter_code: letterCode })
+      setMsg(`Lettrage ${letterCode} supprimé (${res.unmatched_lines} ligne(s)) ✓`)
+      if (selectedAccountNum) await loadDossier(selectedAccountNum, selectedCycleCode, 'ACCOUNT', selectedAuxNum)
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erreur lors du délettrage.')
+    }
+  }
+
+  const handleDownloadCyclePdf = async (cycleCode: string) => {
+    setDownloadingCycleCode(cycleCode)
+    setErrMsg('')
+    try {
+      const slug = (company.name || 'dossier').replace(/[^a-z0-9]+/gi, '-').toLowerCase()
+      await api.downloadRevisionCyclePdf(company.id, fy.id, cycleCode, `cycle-${cycleCode}-${slug}-${fy.millesime}.pdf`)
+      setMsg(`Feuille Maîtresse & Guide Cycle ${cycleCode} (PDF) téléchargé ✓`)
+    } catch (err: any) {
+      setErrMsg(err.message || `Erreur téléchargement PDF Cycle ${cycleCode}.`)
+    } finally {
+      setDownloadingCycleCode(null)
+    }
+  }
+
+  const handleOpenGedPreview = async (docId: number, filename: string) => {
+    setErrMsg('')
+    try {
+      const info = await api.getGedPreviewInfo(company.id, docId)
+      const pages =
+        info.pages && info.pages.length > 0
+          ? info.pages.map((_, idx) => api.getGedPreviewPageUrl(company.id, docId, idx + 1))
+          : [api.getGedFileUrl(company.id, docId)]
+      setGedPreviewDoc({ id: docId, filename: info.filename || filename, kind: info.kind, pages })
+    } catch (err: any) {
+      setErrMsg(err.message || 'Impossible de charger la pièce GED.')
     }
   }
 
@@ -317,6 +451,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
     e.preventDefault()
     if (!selectedAccountNum) return
     setMsg('')
+    setErrMsg('')
     try {
       const res = await api.postRevisionOd(company.id, {
         fiscal_year_id: fy.id,
@@ -325,15 +460,18 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
         counterpart_account: odCounterpart,
         label: odLabel || `Régularisation ${odType} sur ${selectedAccountNum}`,
         amount_ht: parseFloat(odAmount) || 0,
-        tva_rate: odType === 'FNP' || odType === 'FAE' ? 20 : 0,
+        tva_rate: odType === 'FNP' || odType === 'FAE' ? parseTvaRate(odTvaRate, 20) : 0,
+        auto_extourne_n1: ['CCA', 'PCA', 'FNP', 'FAE'].includes(odType) ? odAutoExtourne : false,
+        direction: odDirection,
       })
-      setMsg(`OD de révision (${res.od_type}) passée : ${res.ecriture_num} ✓`)
+      const extInfo = res.extourne_ecriture_num ? ` + Extourne ${res.extourne_ecriture_num} (${res.extourne_date})` : ''
+      setMsg(`OD de révision (${res.od_type}) passée : ${res.ecriture_num}${extInfo} ✓`)
       setShowOdForm(false)
       setOdLabel('')
       setOdAmount('')
       await loadDossier(selectedAccountNum, selectedCycleCode, 'ACCOUNT', selectedAuxNum)
     } catch (err: any) {
-      setMsg(err.message)
+      setErrMsg(err.message || 'Erreur lors de la passation de l’OD.')
     }
   }
 
@@ -404,30 +542,115 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
     }
   }
 
-  const handlePayroll = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const res = await api.importPayroll(company.id, {
-      fiscal_year_id: fy.id,
-      period_label: payPeriod,
-      od_date: fy.end_date,
-      salaires_bruts: parseFloat(brut) || 0,
-      charges_patronales: parseFloat(pat) || 0,
-      charges_salariales: parseFloat(sal) || 0,
-      pas_impot_source: parseFloat(pas) || 0,
-    })
-    setMsg(`OD de Paie Silae/DSN comptabilisée (${res.ecriture_num}) — Net : ${fmtEur(res.net_a_payer)} ✓`)
-    loadDossier()
-  }
-
   const handleAutoLettrage = async () => {
     const res = await api.autoLettrage(company.id, fy.id)
     setMsg(`Lettrage auto : ${res.matched_pairs} paires (${fmtEur(res.matched_amount)}) lettrées ✓`)
     loadDossier(selectedAccountNum, selectedCycleCode, rightMode)
   }
 
+  const handleDownloadDossierPdf = async () => {
+    setDownloadingPdf(true)
+    try {
+      const slug = (company.name || 'dossier').replace(/[^a-z0-9]+/gi, '-').toLowerCase()
+      await api.downloadFullRevisionDossierPdf(company.id, fy.id, `dossier-revision-${slug}-${fy.millesime}.pdf`)
+      setMsg(`Dossier de révision PDF (${fy.millesime}) téléchargé ✓`)
+    } catch (e: any) {
+      setMsg(e.message || 'Erreur lors du téléchargement du dossier PDF.')
+    } finally {
+      setDownloadingPdf(false)
+    }
+  }
+
+  const caHtForMat = Number(dossier?.cadrage_tva?.ca_ht_70 || 0)
+  const effectiveMateriality = Math.max(
+    materialityAmount,
+    materialityPctCa > 0 && caHtForMat > 0 ? Math.round((caHtForMat * materialityPctCa) / 100) : 0
+  )
+
+  const matchesAccountSearch = (r: any) => {
+    const q = accountSearch.trim().toLowerCase()
+    if (!q) return true
+    if (String(r.account_num || '').toLowerCase().includes(q)) return true
+    if (String(r.account_label || '').toLowerCase().includes(q)) return true
+    return (r.auxiliaries || []).some(
+      (ax: any) =>
+        String(ax.aux_num || '').toLowerCase().includes(q) ||
+        String(ax.aux_label || '').toLowerCase().includes(q)
+    )
+  }
+
+  const flatVisibleAccounts = useMemo(() => {
+    const list: Array<{ cycleCode: string; accountNum: string }> = []
+    for (const c of dossier?.cycles || []) {
+      for (const r of c.lead_sheet || []) {
+        if (onlySignificant && Math.abs(Number(r.solde_n ?? r.solde_net ?? r.solde ?? 0)) < effectiveMateriality) {
+          continue
+        }
+        if (!matchesAccountSearch(r)) continue
+        list.push({ cycleCode: c.cycle_code, accountNum: r.account_num })
+      }
+    }
+    return list
+  }, [dossier, onlySignificant, effectiveMateriality, accountSearch])
+
+  const selectedDiff = useMemo(() => {
+    if (!workpaper?.movements || selectedLines.length === 0) return 0
+    const s = new Set(selectedLines)
+    let tot = 0
+    for (const m of workpaper.movements) {
+      if (s.has(m.line_id)) {
+        tot += Number(m.debit || 0) - Number(m.credit || 0)
+      }
+    }
+    return Math.round(tot * 100) / 100
+  }, [workpaper, selectedLines])
+
+  const filteredMovements = useMemo(() => {
+    const list: any[] = workpaper?.movements || []
+    const q = moveSearch.trim().toLowerCase()
+    return list.filter((m) => {
+      if (moveFilter === 'UNPOINTED' && m.is_pointed) return false
+      if (moveFilter === 'UNLETTRED' && m.ecriture_let) return false
+      if (!q) return true
+      return (
+        String(m.ecriture_date || '').toLowerCase().includes(q) ||
+        String(m.piece_ref || '').toLowerCase().includes(q) ||
+        String(m.line_label || '').toLowerCase().includes(q) ||
+        String(m.comp_aux_num || '').toLowerCase().includes(q) ||
+        String(m.comp_aux_lib || '').toLowerCase().includes(q) ||
+        String(m.ecriture_let || '').toLowerCase().includes(q)
+      )
+    })
+  }, [workpaper, moveFilter, moveSearch])
+
   if (!dossier) return <div className="p-6 text-sm text-[#5c7361]">Chargement de la révision...</div>
 
   const guideCompletedLocal = guideItems.filter((g) => g.answer && g.answer !== 'NON_TRAITE').length
+  const currentFlatIdx = selectedAccountNum
+    ? flatVisibleAccounts.findIndex((x) => x.accountNum === selectedAccountNum)
+    : -1
+
+  const handleStepAccount = (dir: -1 | 1) => {
+    if (currentFlatIdx < 0) return
+    const target = flatVisibleAccounts[currentFlatIdx + dir]
+    if (!target) return
+    if (target.cycleCode !== selectedCycleCode) {
+      const cyc = dossier.cycles.find((c: any) => c.cycle_code === target.cycleCode)
+      if (cyc) syncCycleGuideState(cyc)
+      setSelectedCycleCode(target.cycleCode)
+    }
+    loadAccount(target.accountNum, null)
+  }
+  const totalCycleAccounts = (dossier.cycles || []).reduce((acc: number, cyc: any) => acc + (cyc.lead_sheet?.length || 0), 0)
+  const totalSignificantAccounts = (dossier.cycles || []).reduce(
+    (acc: number, cyc: any) =>
+      acc +
+      (cyc.lead_sheet || []).filter(
+        (r: any) => Math.abs(Number(r.solde_n ?? r.solde_net ?? r.solde ?? 0)) >= effectiveMateriality
+      ).length,
+    0
+  )
+  const totalHiddenAccounts = Math.max(0, totalCycleAccounts - totalSignificantAccounts)
 
   return (
     <div className="space-y-4">
@@ -449,6 +672,15 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
               </button>
             </span>
           )}
+          {errMsg && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-50 dark:bg-red-950/40 border border-red-300 text-[11px] font-medium text-red-800 dark:text-red-200 max-w-md truncate">
+              <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+              <span className="truncate">{errMsg}</span>
+              <button onClick={() => setErrMsg('')} className="ml-0.5 opacity-60 hover:opacity-100 cursor-pointer">
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -464,19 +696,19 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              Seuil ≥ {materialityAmount.toLocaleString('fr-FR')} €
+              Seuil ≥ {effectiveMateriality.toLocaleString('fr-FR')} €
             </button>
           )}
-          <a
-            href={api.getFullRevisionDossierPdfUrl(company.id, fy.id)}
-            target="_blank"
-            rel="noreferrer"
+          <button
+            type="button"
+            onClick={handleDownloadDossierPdf}
+            disabled={downloadingPdf}
             title="Télécharger le dossier de révision complet consolidé en PDF"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white dark:bg-forest-900 border border-[#dce6d2] dark:border-forest-700 hover:border-pistache-500 text-xs font-semibold text-[#14291a] dark:text-pistache-300"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white dark:bg-forest-900 border border-[#dce6d2] dark:border-forest-700 hover:border-pistache-500 text-xs font-semibold text-[#14291a] dark:text-pistache-300 cursor-pointer disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5 text-pistache-600" />
-            Dossier PDF
-          </a>
+            {downloadingPdf ? 'PDF...' : 'Dossier PDF'}
+          </button>
           <div className="inline-flex p-0.5 rounded-xl bg-[#eef3e8] dark:bg-forest-800 border border-[#dce6d2] dark:border-forest-700">
             {(['CONSOLE', 'INVENTAIRE', 'TVA', 'IMPORTS'] as const).map((t) => (
               <button
@@ -512,10 +744,60 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
         >
           {/* COLUMN 1 (LEFT): Cycles & Accounts unified accordion */}
           <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 divide-y divide-[#eef3e8] dark:divide-forest-800 overflow-y-auto xl:h-[calc(100vh-148px)] shadow-xs">
+            <div className="p-2 bg-[#fafcf8] dark:bg-forest-950/60 sticky top-0 z-10">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#7a8f7e] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={accountSearch}
+                  onChange={(e) => setAccountSearch(e.target.value)}
+                  placeholder="Rechercher compte ou tiers..."
+                  className="w-full pl-8 pr-7 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 text-xs"
+                />
+                {accountSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setAccountSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#7a8f7e] hover:text-[#14291a] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+            {onlySignificant && (
+              <div className="px-3 py-2 bg-[#f5f8f1] dark:bg-forest-800 text-[11px] text-[#445949] dark:text-slate-200 flex items-center justify-between gap-2">
+                <span>
+                  Filtre ≥ <strong className="num">{effectiveMateriality.toLocaleString('fr-FR')} €</strong> :{' '}
+                  <strong className="num text-[#14291a] dark:text-white">
+                    {totalSignificantAccounts}/{totalCycleAccounts}
+                  </strong>{' '}
+                  sig. ({totalHiddenAccounts} masqués)
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setTab('INVENTAIRE')}
+                    className="font-bold text-pistache-700 dark:text-pistache-300 hover:underline cursor-pointer"
+                  >
+                    Régler
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOnlySignificant(false)}
+                    className="font-bold text-[#5c7361] hover:underline cursor-pointer"
+                  >
+                    Tout
+                  </button>
+                </div>
+              </div>
+            )}
             {dossier.cycles.map((c: any) => {
               const isOpen = selectedCycleCode === c.cycle_code
               const shortTitle = c.label.split('—')[1]?.trim() || c.label
               const isGuideActive = isOpen && rightMode === 'GUIDE'
+              const sigCycleCount = (c.lead_sheet || []).filter(
+                (r: any) => Math.abs(Number(r.solde_n ?? r.solde_net ?? r.solde ?? 0)) >= effectiveMateriality
+              ).length
               return (
                 <div key={c.cycle_code}>
                   {/* Cycle Accordion Header */}
@@ -549,23 +831,35 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="num text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white dark:bg-forest-900 border border-[#e3ebd9] dark:border-forest-700 text-[#445949] dark:text-slate-300">
-                        {c.reviewed_accounts_count}/{c.accounts_count}
+                      <span
+                        className={`num text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                          onlySignificant
+                            ? 'bg-pistache-50 dark:bg-pistache-900/30 border-pistache-300 dark:border-pistache-700 text-pistache-900 dark:text-pistache-200'
+                            : 'bg-white dark:bg-forest-900 border-[#e3ebd9] dark:border-forest-700 text-[#445949] dark:text-slate-300'
+                        }`}
+                      >
+                        {onlySignificant ? `${sigCycleCount}/${c.accounts_count} sig.` : `${c.reviewed_accounts_count}/${c.accounts_count}`}
                       </span>
                     </div>
                   </button>
 
                   {/* Expanded Cycle: Accounts + Guide de révision du cycle */}
                   {isOpen && (() => {
-                    const visibleRows = onlySignificant
-                      ? c.lead_sheet.filter((r: any) => Math.abs(Number(r.solde_net ?? r.solde ?? 0)) >= materialityAmount)
-                      : c.lead_sheet
+                    const visibleRows = c.lead_sheet.filter((r: any) => {
+                      if (
+                        onlySignificant &&
+                        Math.abs(Number(r.solde_n ?? r.solde_net ?? r.solde ?? 0)) < effectiveMateriality
+                      ) {
+                        return false
+                      }
+                      return matchesAccountSearch(r)
+                    })
                     const hiddenCount = c.lead_sheet.length - visibleRows.length
                     return (
                     <div className="px-2.5 py-2 space-y-1.5 bg-[#fcfdf9] dark:bg-forest-950/30">
                       {hiddenCount > 0 && (
                         <div className="text-[10px] text-[#5c7361] px-2 py-1 rounded-lg bg-[#eef3e8]/70 dark:bg-forest-800/60 flex items-center justify-between">
-                          <span>{hiddenCount} compte(s) sous le seuil ({materialityAmount} €) masqué(s)</span>
+                          <span>{hiddenCount} compte(s) sous le seuil ({effectiveMateriality.toLocaleString('fr-FR')} €) masqué(s)</span>
                           <button
                             type="button"
                             onClick={() => setOnlySignificant(false)}
@@ -579,7 +873,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                         <div className="text-[11px] text-[#7a8f7e] py-3 text-center">
                           {c.lead_sheet.length === 0
                             ? 'Aucun compte mouvementé.'
-                            : `Aucun compte ≥ ${materialityAmount} € dans ce cycle.`}
+                            : `Aucun compte ≥ ${effectiveMateriality.toLocaleString('fr-FR')} € dans ce cycle.`}
                         </div>
                       ) : (
                         visibleRows.map((r: any) => {
@@ -698,14 +992,15 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                             {c.guide_completed_count}/{c.guide_total_count}
                           </span>
                         </button>
-                        <a
-                          href={api.getRevisionCyclePdfUrl(company.id, fy.id, c.cycle_code)}
-                          download
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadCyclePdf(c.cycle_code)}
+                          disabled={downloadingCycleCode === c.cycle_code}
                           title={`Télécharger Feuille Maîtresse & Guide Cycle ${c.cycle_code} (PDF)`}
-                          className="p-2 rounded-xl bg-white dark:bg-forest-900 border border-[#dce6d2] dark:border-forest-700 text-pistache-800 dark:text-pistache-300 hover:bg-pistache-50"
+                          className="p-2 rounded-xl bg-white dark:bg-forest-900 border border-[#dce6d2] dark:border-forest-700 text-pistache-800 dark:text-pistache-300 hover:bg-pistache-50 cursor-pointer disabled:opacity-50"
                         >
                           <Download className="w-3.5 h-3.5" />
-                        </a>
+                        </button>
                       </div>
                     </div>
                     )
@@ -736,13 +1031,15 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                       <strong className="num text-pistache-700">{guideCompletedLocal}/{guideItems.length}</strong>
                     </p>
                   </div>
-                  <a
-                    href={api.getRevisionCyclePdfUrl(company.id, fy.id, activeCycle.cycle_code)}
-                    download
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-pistache-100 dark:bg-pistache-500/20 text-pistache-900 dark:text-pistache-200 text-xs font-semibold"
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadCyclePdf(activeCycle.cycle_code)}
+                    disabled={downloadingCycleCode === activeCycle.cycle_code}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-pistache-100 dark:bg-pistache-500/20 text-pistache-900 dark:text-pistache-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    <Download className="w-3.5 h-3.5" /> Feuille Maîtresse & Guide PDF
-                  </a>
+                    <Download className="w-3.5 h-3.5" />
+                    {downloadingCycleCode === activeCycle.cycle_code ? 'Génération...' : 'Feuille Maîtresse & Guide PDF'}
+                  </button>
                 </div>
 
                 {/* Diligences Checklist */}
@@ -800,7 +1097,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                 </div>
 
                 {/* Cycle General Conclusion & Validation */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[#eef3e8] dark:border-forest-800 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-[#eef3e8] dark:border-forest-800 text-xs">
                   <div>
                     <label className="font-bold block mb-1.5">Conclusion générale du Cycle {activeCycle.cycle_code}</label>
                     <textarea
@@ -820,6 +1117,16 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                       value={cycleQuestion}
                       onChange={(e) => setCycleQuestion(e.target.value)}
                       placeholder="Liste des pièces ou confirmations attendues du client..."
+                      className="w-full p-2.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold block mb-1.5">Réponse du dirigeant</label>
+                    <textarea
+                      rows={2}
+                      value={cycleAnswer}
+                      onChange={(e) => setCycleAnswer(e.target.value)}
+                      placeholder="Réponse apportée ou justification reçue..."
                       className="w-full p-2.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
                     />
                   </div>
@@ -904,6 +1211,28 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                     </div>
 
                     <div className="flex flex-wrap gap-1.5 items-center">
+                      {!workpaper.comp_aux_num && flatVisibleAccounts.length > 1 && (
+                        <div className="inline-flex items-center gap-0.5 mr-1">
+                          <button
+                            type="button"
+                            disabled={currentFlatIdx <= 0}
+                            onClick={() => handleStepAccount(-1)}
+                            title="Compte précédent"
+                            className="p-1.5 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 hover:bg-[#f5f8f1] disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowLeft className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={currentFlatIdx < 0 || currentFlatIdx >= flatVisibleAccounts.length - 1}
+                            onClick={() => handleStepAccount(1)}
+                            title="Compte suivant"
+                            className="p-1.5 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 hover:bg-[#f5f8f1] disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                       {workpaper.is_collective && !workpaper.comp_aux_num && workpaper.auxiliaries?.length > 0 && (
                         <div className="inline-flex p-0.5 rounded-lg bg-[#eef3e8] dark:bg-forest-800 border border-[#dce6d2] dark:border-forest-700 mr-1">
                           <button
@@ -938,13 +1267,28 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                       >
                         <Plus className="w-3 h-3" /> Passer une OD
                       </button>
-                      {selectedLines.length >= 2 && (
-                        <button
-                          onClick={handleLettrageSelected}
-                          className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-pistache-600 text-white text-[11px] font-semibold cursor-pointer"
-                        >
-                          <Link2 className="w-3 h-3" /> Lettrer ({selectedLines.length})
-                        </button>
+                      {selectedLines.length > 0 && workpaper.is_lettrable && (
+                        <div className="inline-flex items-center gap-1.5">
+                          <span
+                            className={`num px-2 py-1 rounded-lg text-[10px] font-bold ${
+                              Math.abs(selectedDiff) <= 0.01
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                                : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
+                            }`}
+                          >
+                            Écart : {fmtEur(selectedDiff)}
+                          </span>
+                          {selectedLines.length >= 2 && (
+                            <button
+                              type="button"
+                              disabled={Math.abs(selectedDiff) > 0.01}
+                              onClick={handleLettrageSelected}
+                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-pistache-600 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-45"
+                            >
+                              <Link2 className="w-3 h-3" /> Lettrer ({selectedLines.length})
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -974,14 +1318,44 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                           <option value="RECLASSEMENT">Reclassement</option>
                         </select>
                         {(odType === 'PROVISION' || odType === 'RECLASSEMENT') && (
-                          <input value={odCounterpart} onChange={(e) => setOdCounterpart(e.target.value)} placeholder="Contrepartie (ex 681500)" className="num px-2 py-1.5 rounded-lg border border-[#dce6d2] bg-white dark:bg-forest-950" />
+                          <>
+                            <input value={odCounterpart} onChange={(e) => setOdCounterpart(e.target.value)} placeholder="Contrepartie (ex 681500)" className="num px-2 py-1.5 rounded-lg border border-[#dce6d2] bg-white dark:bg-forest-950" />
+                            <select value={odDirection} onChange={(e) => setOdDirection(e.target.value as any)} className="px-2 py-1.5 rounded-lg border border-[#dce6d2] bg-white dark:bg-forest-950">
+                              <option value="CREDIT_ACCOUNT">Créditer {workpaper.account_num}</option>
+                              <option value="DEBIT_ACCOUNT">Débiter {workpaper.account_num}</option>
+                            </select>
+                          </>
+                        )}
+                        {(odType === 'FNP' || odType === 'FAE') && (
+                          <select value={odTvaRate} onChange={(e) => setOdTvaRate(e.target.value)} className="num px-2 py-1.5 rounded-lg border border-[#dce6d2] bg-white dark:bg-forest-950">
+                            {FRENCH_TVA_RATES.map((r) => (
+                              <option key={r.value} value={String(r.value)}>
+                                {r.label}
+                              </option>
+                            ))}
+                          </select>
                         )}
                         <input required value={odLabel} onChange={(e) => setOdLabel(e.target.value)} placeholder="Libellé de l'OD..." className="px-2 py-1.5 rounded-lg border border-[#dce6d2] bg-white dark:bg-forest-950" />
-                        <input required type="number" step="0.01" value={odAmount} onChange={(e) => setOdAmount(e.target.value)} placeholder="Montant HT (€)" className="num px-2 py-1.5 rounded-lg border border-[#dce6d2] bg-white dark:bg-forest-950" />
+                        <input required type="number" step="0.01" min="0.01" value={odAmount} onChange={(e) => setOdAmount(e.target.value)} placeholder="Montant HT (€)" className="num px-2 py-1.5 rounded-lg border border-[#dce6d2] bg-white dark:bg-forest-950" />
                       </div>
-                      <div className="flex justify-end gap-2">
-                        <button type="button" onClick={() => setShowOdForm(false)} className="px-3 py-1 rounded-lg text-[#5c7361] cursor-pointer">Annuler</button>
-                        <button type="submit" className="px-3 py-1 rounded-lg bg-pistache-600 text-white font-semibold cursor-pointer">Comptabiliser l'OD</button>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {['CCA', 'PCA', 'FNP', 'FAE'].includes(odType) ? (
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-[#445949] dark:text-slate-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={odAutoExtourne}
+                              onChange={(e) => setOdAutoExtourne(e.target.checked)}
+                              className="rounded border-[#dce6d2] text-pistache-600"
+                            />
+                            Extourne automatique au 1er jour de N+1
+                          </label>
+                        ) : (
+                          <span />
+                        )}
+                        <div className="flex gap-2">
+                          <button type="button" onClick={() => setShowOdForm(false)} className="px-3 py-1 rounded-lg text-[#5c7361] cursor-pointer">Annuler</button>
+                          <button type="submit" className="px-3 py-1 rounded-lg bg-pistache-600 text-white font-semibold cursor-pointer">Comptabiliser l'OD</button>
+                        </div>
                       </div>
                     </form>
                   )}
@@ -1040,76 +1414,147 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                       </table>
                     </div>
                   ) : (
-                    <div className="flex-1 min-h-[320px] overflow-auto border border-[#eef3e8] dark:border-forest-800 rounded-xl">
-                      <table className="w-full text-xs">
-                        <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase text-[#5c7361] sticky top-0">
-                          <tr>
-                            <th className="px-2.5 py-2 text-center">P</th>
-                            <th className="px-2 py-2 text-center">Let.</th>
-                            <th className="px-2.5 py-2 text-left">Date / Pièce</th>
-                            <th className="px-2.5 py-2 text-left">Libellé</th>
-                            <th className="px-2.5 py-2 text-right">Débit</th>
-                            <th className="px-2.5 py-2 text-right">Crédit</th>
-                            <th className="px-2.5 py-2 text-right">Action</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#f1f5ec] dark:divide-forest-800">
-                          {workpaper.movements.map((m: any) => (
-                            <tr key={m.line_id} className={m.is_pointed ? 'bg-pistache-50/40 dark:bg-pistache-500/5' : ''}>
-                              <td className="px-2.5 py-2 text-center">
-                                <button
-                                  onClick={() => handleTogglePoint(m.line_id)}
-                                  title="Pointer / dépointer cette ligne"
-                                  className="cursor-pointer text-pistache-700 dark:text-pistache-400"
-                                >
-                                  {m.is_pointed ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-slate-400" />}
-                                </button>
-                              </td>
-                              <td className="px-2 py-2 text-center">
-                                {m.ecriture_let ? (
-                                  <span className="num text-[10px] font-bold px-1.5 py-0.5 rounded bg-pistache-100 dark:bg-pistache-500/20 text-pistache-800">
-                                    {m.ecriture_let}
-                                  </span>
-                                ) : (
-                                  <input
-                                    type="checkbox"
-                                    checked={selectedLines.includes(m.line_id)}
-                                    onChange={() =>
-                                      setSelectedLines((prev) =>
-                                        prev.includes(m.line_id) ? prev.filter((x) => x !== m.line_id) : [...prev, m.line_id]
-                                      )
-                                    }
-                                  />
-                                )}
-                              </td>
-                              <td className="px-2.5 py-2 num whitespace-nowrap">
-                                <div>{m.ecriture_date}</div>
-                                <div className="text-[10px] text-[#7a8f7e]">{m.journal_code} • {m.piece_ref}</div>
-                              </td>
-                              <td className="px-2.5 py-2">
-                                <div className="font-medium">{m.line_label}</div>
-                                {m.comp_aux_lib && !workpaper.comp_aux_num && (
-                                  <div className="text-[10px] text-[#7a8f7e]">{m.comp_aux_num} — {m.comp_aux_lib}</div>
-                                )}
-                              </td>
-                              <td className="px-2.5 py-2 num text-right">{m.debit > 0 ? fmtEur(m.debit) : ''}</td>
-                              <td className="px-2.5 py-2 num text-right">{m.credit > 0 ? fmtEur(m.credit) : ''}</td>
-                              <td className="px-2.5 py-2 text-right">
-                                {m.can_reclassify ? (
-                                  <button
-                                    onClick={() => openReclassifyModal(m.line_id, workpaper.account_num, m.line_label)}
-                                    className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded border border-[#dce6d2] hover:bg-pistache-100 text-[10px] font-semibold cursor-pointer"
-                                  >
-                                    <ArrowRightLeft className="w-3 h-3" /> Réimputer
-                                  </button>
-                                ) : (
-                                  <span className="text-[10px] text-[#7a8f7e]">Scellée</span>
-                                )}
-                              </td>
-                            </tr>
+                    <div className="flex-1 min-h-[320px] flex flex-col border border-[#eef3e8] dark:border-forest-800 rounded-xl overflow-hidden">
+                      <div className="px-3 py-2 bg-[#fafcf8] dark:bg-forest-900 border-b border-[#eef3e8] dark:border-forest-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="relative flex-1 min-w-[160px] max-w-xs">
+                          <Search className="w-3 h-3 text-[#7a8f7e] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            value={moveSearch}
+                            onChange={(e) => setMoveSearch(e.target.value)}
+                            placeholder="Filtrer libellé, pièce, date..."
+                            className="w-full pl-7 pr-2.5 py-1 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-950 text-[11px]"
+                          />
+                        </div>
+                        <div className="inline-flex gap-1 text-[11px]">
+                          {(
+                            [
+                              ['ALL', 'Tous'],
+                              ['UNPOINTED', 'Non pointés'],
+                              ...(workpaper.is_lettrable ? [['UNLETTRED', 'Non lettrés']] : []),
+                            ] as const
+                          ).map(([fCode, fLbl]) => (
+                            <button
+                              key={fCode}
+                              type="button"
+                              onClick={() => setMoveFilter(fCode as any)}
+                              className={`px-2 py-1 rounded-lg font-semibold border cursor-pointer ${
+                                moveFilter === fCode
+                                  ? 'bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 border-[#14291a]'
+                                  : 'bg-white dark:bg-forest-950 border-[#dce6d2] dark:border-forest-700 text-[#5c7361]'
+                              }`}
+                            >
+                              {fLbl}
+                            </button>
                           ))}
-                        </tbody>
-                      </table>
+                        </div>
+                      </div>
+                      <div className="flex-1 overflow-auto">
+                        <table className="w-full text-xs">
+                          <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase text-[#5c7361] sticky top-0">
+                            <tr>
+                              <th className="px-2.5 py-2 text-center">P</th>
+                              {workpaper.is_lettrable && <th className="px-2 py-2 text-center">Let.</th>}
+                              <th className="px-2.5 py-2 text-left">Date / Pièce</th>
+                              <th className="px-2.5 py-2 text-left">Libellé</th>
+                              <th className="px-2.5 py-2 text-right">Débit</th>
+                              <th className="px-2.5 py-2 text-right">Crédit</th>
+                              <th className="px-2.5 py-2 text-right">Solde cumulé</th>
+                              <th className="px-2.5 py-2 text-right">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#f1f5ec] dark:divide-forest-800">
+                            {filteredMovements.map((m: any) => (
+                              <tr key={m.line_id} className={m.is_pointed ? 'bg-pistache-50/40 dark:bg-pistache-500/5' : ''}>
+                                <td className="px-2.5 py-2 text-center">
+                                  <button
+                                    onClick={() => handleTogglePoint(m.line_id)}
+                                    title="Pointer / dépointer cette ligne"
+                                    className="cursor-pointer text-pistache-700 dark:text-pistache-400"
+                                  >
+                                    {m.is_pointed ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-slate-400" />}
+                                  </button>
+                                </td>
+                                {workpaper.is_lettrable && (
+                                  <td className="px-2 py-2 text-center">
+                                    {m.ecriture_let ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUnlettrage(m.ecriture_let)}
+                                        title={`Cliquer pour délettrer ${m.ecriture_let}`}
+                                        className="num text-[10px] font-bold px-1.5 py-0.5 rounded bg-pistache-100 dark:bg-pistache-500/20 text-pistache-800 hover:bg-red-100 hover:text-red-800 cursor-pointer"
+                                      >
+                                        {m.ecriture_let} ×
+                                      </button>
+                                    ) : (
+                                      <input
+                                        type="checkbox"
+                                        checked={selectedLines.includes(m.line_id)}
+                                        onChange={() =>
+                                          setSelectedLines((prev) =>
+                                            prev.includes(m.line_id) ? prev.filter((x) => x !== m.line_id) : [...prev, m.line_id]
+                                          )
+                                        }
+                                      />
+                                    )}
+                                  </td>
+                                )}
+                                <td className="px-2.5 py-2 num whitespace-nowrap">
+                                  <div>{m.ecriture_date}</div>
+                                  <div className="text-[10px] text-[#7a8f7e]">{m.journal_code} • {m.piece_ref}</div>
+                                </td>
+                                <td className="px-2.5 py-2">
+                                  <div className="font-medium flex items-center gap-1.5">
+                                    <span>{m.line_label}</span>
+                                    {m.ged_doc_id && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenGedPreview(m.ged_doc_id, m.ged_filename || m.piece_ref)}
+                                        title={`Voir la pièce GED : ${m.ged_filename || ''}`}
+                                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#eef3e8] hover:bg-pistache-100 text-pistache-800 text-[10px] font-semibold cursor-pointer shrink-0"
+                                      >
+                                        <Paperclip className="w-2.5 h-2.5" /> Pièce
+                                      </button>
+                                    )}
+                                  </div>
+                                  {m.comp_aux_lib && !workpaper.comp_aux_num && (
+                                    <div className="text-[10px] text-[#7a8f7e]">{m.comp_aux_num} — {m.comp_aux_lib}</div>
+                                  )}
+                                </td>
+                                <td className="px-2.5 py-2 num text-right whitespace-nowrap">{m.debit > 0 ? fmtEur(m.debit) : ''}</td>
+                                <td className="px-2.5 py-2 num text-right whitespace-nowrap">{m.credit > 0 ? fmtEur(m.credit) : ''}</td>
+                                <td className="px-2.5 py-2 num text-right font-semibold text-[#445949] dark:text-slate-300 whitespace-nowrap">
+                                  {fmtEur(m.solde_cumule)}
+                                </td>
+                                <td className="px-2.5 py-2 text-right">
+                                  {m.can_reclassify ? (
+                                    <button
+                                      onClick={() => openReclassifyModal(m.line_id, workpaper.account_num, m.line_label)}
+                                      className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded border border-[#dce6d2] hover:bg-pistache-100 text-[10px] font-semibold cursor-pointer"
+                                    >
+                                      <ArrowRightLeft className="w-3 h-3" /> Réimputer
+                                    </button>
+                                  ) : (
+                                    <span className="text-[10px] text-[#7a8f7e]">Scellée</span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                          <tfoot className="bg-[#f5f8f1] dark:bg-forest-800 border-t border-[#dce6d2] dark:border-forest-700 font-bold text-[11px] num sticky bottom-0">
+                            <tr>
+                              <td colSpan={workpaper.is_lettrable ? 4 : 3} className="px-3 py-2 text-left text-[#14291a] dark:text-white">
+                                Totaux ({filteredMovements.length}/{workpaper.movements.length} mvt)
+                              </td>
+                              <td className="px-2.5 py-2 text-right whitespace-nowrap">{fmtEur(workpaper.total_debit)}</td>
+                              <td className="px-2.5 py-2 text-right whitespace-nowrap">{fmtEur(workpaper.total_credit)}</td>
+                              <td className="px-2.5 py-2 text-right text-pistache-800 dark:text-pistache-300 whitespace-nowrap">
+                                {fmtEur(workpaper.solde_n)}
+                              </td>
+                              <td />
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
                     </div>
                   )}
               </div>
@@ -1135,16 +1580,22 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                 </div>
 
                 <div>
-                  <label className="font-bold block mb-1.5 text-[#14291a] dark:text-white">
-                    Note de révision —{' '}
-                    {workpaper.comp_aux_num
-                      ? `${workpaper.comp_aux_lib} (${workpaper.comp_aux_num})`
-                      : `Compte ${workpaper.account_num}`}
+                  <label className="font-bold flex items-center justify-between gap-1.5 mb-1.5 text-[#14291a] dark:text-white">
+                    <span>
+                      Note de révision —{' '}
+                      {workpaper.comp_aux_num
+                        ? `${workpaper.comp_aux_lib} (${workpaper.comp_aux_num})`
+                        : `Compte ${workpaper.account_num}`}
+                    </span>
+                    {noteDirty && <span className="text-[10px] font-semibold text-amber-700">Non enregistrée</span>}
                   </label>
                   <textarea
-                    rows={5}
+                    rows={4}
                     value={accNote}
-                    onChange={(e) => setAccNote(e.target.value)}
+                    onChange={(e) => {
+                      setAccNote(e.target.value)
+                      setNoteDirty(true)
+                    }}
                     placeholder="Conclusion de contrôle, justification du solde..."
                     className="w-full p-2.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 resize-y"
                   />
@@ -1155,13 +1606,41 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                     <MessageSquare className="w-3.5 h-3.5 text-pistache-600" /> Question au dirigeant
                   </label>
                   <textarea
-                    rows={4}
+                    rows={2}
                     value={accQuestion}
-                    onChange={(e) => setAccQuestion(e.target.value)}
+                    onChange={(e) => {
+                      setAccQuestion(e.target.value)
+                      setNoteDirty(true)
+                    }}
                     placeholder="Demande de pièce justificative ou d'explication..."
                     className="w-full p-2.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 resize-y"
                   />
                 </div>
+
+                <div>
+                  <label className="font-bold block mb-1.5 text-[#14291a] dark:text-white">
+                    Réponse du dirigeant
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={accAnswer}
+                    onChange={(e) => {
+                      setAccAnswer(e.target.value)
+                      setNoteDirty(true)
+                    }}
+                    placeholder="Réponse client / justificatif reçu (lève l'alerte si renseigné)..."
+                    className="w-full p-2.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 resize-y"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={savingNote}
+                  onClick={handleSaveAccountNoteOnly}
+                  className="w-full px-3 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafcf8] dark:bg-forest-800 hover:bg-[#f0f5ea] text-[#14291a] dark:text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {savingNote ? 'Enregistrement...' : 'Enregistrer note / Q&R'}
+                </button>
 
                 {activeCycle && (
                   <button
@@ -1237,6 +1716,14 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
         const byRate: any[] = tva.by_rate || []
         const collectedAccs: any[] = tva.collected_accounts || []
         const deductibleAccs: any[] = tva.deductible_accounts || []
+        const collectedOnlyNums = collectedAccs
+          .filter((a) => a.category === 'COLLECTEE')
+          .map((a) => a.account_num)
+        const collectedLabel = collectedOnlyNums.length > 0 ? collectedOnlyNums.join(', ') : '445710'
+        const collectedAllLabel =
+          collectedAccs.length > 0 ? collectedAccs.map((a) => a.account_num).join(', ') : '445710'
+        const deductibleAllLabel =
+          deductibleAccs.length > 0 ? deductibleAccs.map((a) => a.account_num).join(', ') : '445620, 445660'
         const ecart = Number(tva.ecart_collectee || 0)
         const isOk = tva.status_collectee === 'OK'
 
@@ -1250,6 +1737,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
               mode,
               period_label: tvaOdPeriod || `Clôture ${fy.millesime}`,
               od_date: tvaOdDate || fy.end_date,
+              round_to_euro: mode === 'CA3' ? tvaRoundToEuro : false,
             })
             setDossier((prev: any) => (prev ? { ...prev, cadrage_tva: res.cadrage_tva } : prev))
             setMsg(
@@ -1306,9 +1794,6 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-[#5c7361] mt-1">
-                    Croisement automatique des produits (classe 7 par taux 20 % / 10 % / 5,5 % / 2,1 % / 0 %) avec la TVA collectée (4457*) et déductible (4456*).
-                  </p>
                 </div>
 
                 {/* 1-Click OD Controls */}
@@ -1325,6 +1810,15 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                     onChange={(e) => setTvaOdDate(e.target.value)}
                     className="num px-2.5 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
                   />
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-[11px] font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={tvaRoundToEuro}
+                      onChange={(e) => setTvaRoundToEuro(e.target.checked)}
+                      className="accent-pistache-600"
+                    />
+                    Arrondi DGFiP €
+                  </label>
                   <button
                     type="button"
                     disabled={!tva.can_generate_regularisation || tvaBusy !== ''}
@@ -1345,8 +1839,8 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                     onClick={() => handleGenerateTvaOd('CA3')}
                     title={
                       tva.can_generate_ca3
-                        ? 'Liquide les comptes 4457* et 4456* vers 445510 (TVA à décaisser) ou 445670 (Crédit TVA)'
-                        : 'Les comptes 4457* et 4456* sont déjà soldés'
+                        ? `Liquide les comptes ${collectedAllLabel} et ${deductibleAllLabel} vers 445510 (TVA à décaisser) ou 445670 (Crédit TVA)`
+                        : 'Les comptes de TVA collectée et déductible sont déjà soldés'
                     }
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
@@ -1384,17 +1878,18 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                 </div>
 
                 <div className="p-4 rounded-xl bg-[#fafbf8] dark:bg-forest-800 border border-[#eef3e8] dark:border-forest-700">
-                  <div className="text-[#5c7361] font-medium">TVA Collectée (4457*)</div>
+                  <div className="text-[#5c7361] font-medium">TVA Collectée ({collectedAllLabel})</div>
                   <div className="num text-lg font-extrabold text-pistache-700 dark:text-pistache-400 mt-1">
-                    {fmtEur(tva.tva_collectee_total ?? tva.tva_collectee_44571)}
+                    {fmtEur(tva.tva_brute_totale ?? tva.tva_collectee_total ?? tva.tva_collectee_44571)}
                   </div>
                   <div className="text-[11px] text-[#5c7361] num mt-0.5">
                     Solde restant à liquider : <strong>{fmtEur(tva.tva_collectee_solde_restant ?? 0)}</strong>
+                    {(tva.tva_intracom_due_4452 || 0) !== 0 && ` • UE 4452 : ${fmtEur(tva.tva_intracom_due_4452)}`}
                   </div>
                 </div>
 
                 <div className="p-4 rounded-xl bg-[#fafbf8] dark:bg-forest-800 border border-[#eef3e8] dark:border-forest-700">
-                  <div className="text-[#5c7361] font-medium">TVA Déductible (44562 / 44566)</div>
+                  <div className="text-[#5c7361] font-medium">TVA Déductible ({deductibleAllLabel})</div>
                   <div className="num text-lg font-extrabold text-[#14291a] dark:text-white mt-1">
                     {fmtEur(tva.tva_deductible_total ?? (Number(tva.tva_deductible_abs_44566 || 0) + Number(tva.tva_deductible_immo_44562 || 0)))}
                   </div>
@@ -1432,7 +1927,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                   1. Contrôle de la TVA Collectée — Ventilation des Produits (Classe 7) par Taux
                 </h3>
                 <span className="text-[11px] text-[#5c7361]">
-                  TVA théorique vs TVA comptabilisée (4457*)
+                  TVA théorique vs TVA comptabilisée ({collectedLabel})
                 </span>
               </div>
               <div className="overflow-x-auto">
@@ -1450,7 +1945,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                       <tr key={row.rate} className={row.base_ht === 0 ? 'opacity-55' : ''}>
                         <td className="px-4 py-2.5 font-bold text-[#14291a] dark:text-white whitespace-nowrap">
                           <span className="num px-2 py-0.5 rounded-md bg-pistache-100 dark:bg-pistache-500/20 text-pistache-900 dark:text-pistache-300 mr-2">
-                            {row.rate.toFixed(1)} %
+                            {formatTvaRate(row.rate)}
                           </span>
                           <span className="font-medium text-[#5c7361]">{row.label}</span>
                         </td>
@@ -1490,7 +1985,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                     </tr>
                     <tr className="bg-white dark:bg-forest-900">
                       <td colSpan={3} className="px-4 py-2 text-right text-[#5c7361]">
-                        TVA Collectée comptabilisée (4457* cumul exercice hors OD CA3)
+                        TVA Collectée comptabilisée ({collectedLabel} — cumul exercice hors OD CA3)
                       </td>
                       <td className="px-4 py-2 text-right num text-pistache-700 dark:text-pistache-400">
                         {fmtEur(tva.tva_collectee_total ?? tva.tva_collectee_44571)}
@@ -1509,12 +2004,12 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
               </div>
             </div>
 
-            {/* Tableau 2 : Détail des comptes 4457* (Collectée) & 4456* (Déductible) */}
+            {/* Tableau 2 : Détail des comptes Collectée & Déductible */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 overflow-hidden shadow-xs">
                 <div className="px-4 py-3 border-b border-[#eef3e8] dark:border-forest-800 bg-[#fafcf8] dark:bg-forest-800/50 flex items-center justify-between text-xs">
                   <h3 className="font-bold text-[#14291a] dark:text-white">
-                    2. Comptes TVA Collectée (4457* & 44587)
+                    2. Comptes TVA Collectée ({collectedAllLabel})
                   </h3>
                   <span className="num text-[11px] font-semibold text-[#5c7361]">
                     44551 déjà déclaré : {fmtEur(tva.tva_declaree_44551 || 0)}
@@ -1533,7 +2028,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                     {collectedAccs.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="px-4 py-6 text-center text-[#5c7361]">
-                          Aucun mouvement sur les comptes 4457* / 44587.
+                          Aucun mouvement sur les comptes de TVA collectée.
                         </td>
                       </tr>
                     ) : (
@@ -1544,6 +2039,11 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                           </td>
                           <td className="px-3 py-2">
                             <span>{a.account_label}</span>
+                            {a.category === 'INTRACOM_4452' && (
+                              <span className="ml-1.5 px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-800 text-[9px] font-bold">
+                                Intracom UE
+                              </span>
+                            )}
                             {a.category === 'ATTENTE_FAE' && (
                               <span className="ml-1.5 px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 text-[9px] font-bold">
                                 FAE en attente
@@ -1562,7 +2062,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
               <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 overflow-hidden shadow-xs">
                 <div className="px-4 py-3 border-b border-[#eef3e8] dark:border-forest-800 bg-[#fafcf8] dark:bg-forest-800/50 flex items-center justify-between text-xs">
                   <h3 className="font-bold text-[#14291a] dark:text-white">
-                    3. Comptes TVA Déductible (44562 / 44566 / 44567 / 44586)
+                    3. Comptes TVA Déductible ({deductibleAllLabel})
                   </h3>
                   <span className="num text-[11px] font-semibold text-[#5c7361]">
                     Reste CA3 : {fmtEur(tva.tva_deductible_solde_restant || 0)}
@@ -1581,7 +2081,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                     {deductibleAccs.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="px-4 py-6 text-center text-[#5c7361]">
-                          Aucun mouvement sur les comptes 4456* / 44586.
+                          Aucun mouvement sur les comptes de TVA déductible.
                         </td>
                       </tr>
                     ) : (
@@ -1595,6 +2095,16 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                             {a.category === 'IMMOBILISATIONS' && (
                               <span className="ml-1.5 px-1.5 py-0.2 rounded bg-sky-100 text-sky-900 text-[9px] font-bold">
                                 Immo
+                              </span>
+                            )}
+                            {a.category === 'ACOMPTE_CA12' && (
+                              <span className="ml-1.5 px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-900 text-[9px] font-bold">
+                                Acompte CA12
+                              </span>
+                            )}
+                            {a.category === 'REMBOURSEMENT_3519' && (
+                              <span className="ml-1.5 px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[9px] font-bold">
+                                Remb. 3519
                               </span>
                             )}
                             {a.category === 'ATTENTE_FNP' && (
@@ -1617,7 +2127,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
       })()}
 
       {tab === 'IMPORTS' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="max-w-4xl">
           <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-bold flex items-center gap-2">
@@ -1810,22 +2320,6 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
               </div>
             )}
           </div>
-
-          <form onSubmit={handlePayroll} className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 space-y-3">
-            <h2 className="text-base font-bold flex items-center gap-2">
-              <ClipboardCheck className="w-4 h-4 text-pistache-600" /> Import OD de Paie (Silae / DSN)
-            </h2>
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <input value={payPeriod} onChange={(e) => setPayPeriod(e.target.value)} placeholder="Période" className="col-span-2 px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
-              <input type="number" value={brut} onChange={(e) => setBrut(e.target.value)} placeholder="Salaires bruts (641)" className="num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
-              <input type="number" value={pat} onChange={(e) => setPat(e.target.value)} placeholder="Charges patronales (645)" className="num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
-              <input type="number" value={sal} onChange={(e) => setSal(e.target.value)} placeholder="Charges salariales" className="num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
-              <input type="number" value={pas} onChange={(e) => setPas(e.target.value)} placeholder="PAS Impôt source (4421)" className="num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
-            </div>
-            <button type="submit" className="w-full py-2 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white text-xs font-semibold cursor-pointer">
-              Comptabiliser l'OD de Paie équilibrée
-            </button>
-          </form>
         </div>
       )}
 
@@ -1891,6 +2385,41 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {gedPreviewDoc && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+          onClick={() => setGedPreviewDoc(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[85vh] bg-white dark:bg-forest-900 rounded-2xl border border-[#dce6d2] dark:border-forest-700 shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="px-4 py-3 bg-[#f5f8f1] dark:bg-forest-800 border-b border-[#e6ece0] dark:border-forest-700 flex items-center justify-between">
+              <div className="font-bold text-xs text-[#14291a] dark:text-white flex items-center gap-1.5 truncate">
+                <Paperclip className="w-4 h-4 text-pistache-600 shrink-0" />
+                <span className="truncate">{gedPreviewDoc.filename}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGedPreviewDoc(null)}
+                className="p-1 rounded-lg hover:bg-black/5 text-[#5c7361] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-3 bg-[#f8faf6] dark:bg-forest-950">
+              {gedPreviewDoc.pages.map((src, idx) => (
+                <img
+                  key={idx}
+                  src={src}
+                  alt={`${gedPreviewDoc.filename} page ${idx + 1}`}
+                  className="w-full rounded-xl border border-[#e6ece0] dark:border-forest-800 bg-white"
+                />
+              ))}
+            </div>
+          </div>
         </div>
       )}
       <EdiTransmitModal

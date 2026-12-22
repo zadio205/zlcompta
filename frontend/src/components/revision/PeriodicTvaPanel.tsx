@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
 import { Company, FiscalYear } from '../../types'
+import { formatTvaRate } from '../../utils/tvaRates'
 
 interface Props {
   company: Company
@@ -32,6 +33,8 @@ export const PeriodicTvaPanel: React.FC<Props> = ({ company, fy, onNotify }) => 
   const [data, setData] = useState<any>(null)
   const [loading, setLoading] = useState(false)
   const [busyLock, setBusyLock] = useState(false)
+  const [busyOd, setBusyOd] = useState(false)
+  const [roundToEuro, setRoundToEuro] = useState(false)
   const [err, setErr] = useState('')
 
   const load = async (p = periodCode, ex = exigibilite) => {
@@ -83,11 +86,33 @@ export const PeriodicTvaPanel: React.FC<Props> = ({ company, fy, onNotify }) => 
     }
   }
 
+  const handleGeneratePeriodOd = async () => {
+    setBusyOd(true)
+    setErr('')
+    try {
+      const res = await api.generateTvaOd(company.id, {
+        fiscal_year_id: fy.id,
+        mode: 'CA3',
+        period_code: periodCode,
+        period_label: data?.period_label,
+        od_date: data?.end_date,
+        round_to_euro: roundToEuro,
+      })
+      onNotify?.(`OD TVA ${res.ecriture_num} générée pour ${periodCode}${roundToEuro ? ' (arrondi DGFiP €)' : ''} ✓`)
+      await load(periodCode, exigibilite)
+    } catch (e: any) {
+      setErr(e.message || `Impossible de générer l’OD CA3 pour ${periodCode}.`)
+    } finally {
+      setBusyOd(false)
+    }
+  }
+
   const totals = data?.totals || {}
   const locks: any[] = data?.locks || []
   const byRate: any[] = data?.by_rate || []
+  const enc411 = data?.cadrage_encaissements_411
   const ecart = Number(totals.ecart_collectee || 0)
-  const isOk = Math.abs(ecart) <= 1.0
+  const isOk = Math.abs(ecart) < 1.0
 
   return (
     <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 space-y-4 shadow-xs">
@@ -108,11 +133,6 @@ export const PeriodicTvaPanel: React.FC<Props> = ({ company, fy, onNotify }) => 
               </span>
             )}
           </div>
-          <p className="text-xs text-[#5c7361] mt-1">
-            {data
-              ? `${data.period_label} (${data.start_date} → ${data.end_date}) • ${data.entries_count} écriture(s) analysée(s)`
-              : 'Sélectionnez une période fiscale et le régime d’exigibilité.'}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -133,6 +153,26 @@ export const PeriodicTvaPanel: React.FC<Props> = ({ company, fy, onNotify }) => 
               </button>
             ))}
           </div>
+
+          <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-[11px] font-medium cursor-pointer">
+            <input
+              type="checkbox"
+              checked={roundToEuro}
+              onChange={(e) => setRoundToEuro(e.target.checked)}
+              className="accent-pistache-600"
+            />
+            Arrondi DGFiP €
+          </label>
+
+          <button
+            type="button"
+            disabled={busyOd || !data || data?.is_locked}
+            onClick={handleGeneratePeriodOd}
+            title="Génère l’OD de liquidation CA3 pour la période sélectionnée"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-pistache-400 bg-pistache-50 hover:bg-pistache-100 text-pistache-950 font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {busyOd ? 'OD...' : `OD CA3 ${periodCode}`}
+          </button>
 
           <button
             type="button"
@@ -204,14 +244,25 @@ export const PeriodicTvaPanel: React.FC<Props> = ({ company, fy, onNotify }) => 
         </div>
       )}
 
-      {exigibilite === 'ENCAISSEMENTS' && Number(data?.excluded_unpaid_ca || 0) > 0 && (
-        <div className="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 text-xs text-sky-900 dark:text-sky-200 flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 shrink-0" />
-          <span>
-            Mode <strong>TVA sur les encaissements</strong> :{' '}
-            <strong className="num">{fmtEur(data.excluded_unpaid_ca)}</strong> de CA HT sur factures de ventes (VE)
-            non encore lettrées/encaissées sont automatiquement exclus de la base exigible.
-          </span>
+      {exigibilite === 'ENCAISSEMENTS' && (Number(data?.excluded_unpaid_ca || 0) > 0 || enc411) && (
+        <div className="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 text-xs text-sky-900 dark:text-sky-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>
+              Mode <strong>TVA sur les encaissements (CGI art. 269-2-c)</strong> : exigible selon la date de règlement
+              {Number(data?.excluded_unpaid_ca || 0) > 0 && (
+                <>
+                  {' '}• <strong className="num">{fmtEur(data.excluded_unpaid_ca)}</strong> de CA HT non encore encaissé sur la période exclu
+                </>
+              )}
+              .
+            </span>
+          </div>
+          {enc411 && (
+            <span className="num text-[11px] font-semibold">
+              Cadrage 411 TTC : Début {fmtEur(enc411.solde_411_debut)} + Ventes {fmtEur(enc411.ventes_ttc_periode)} − Fin {fmtEur(enc411.solde_411_fin)} = Encaissé {fmtEur(enc411.encaissements_ttc_theoriques)}
+            </span>
+          )}
         </div>
       )}
 
@@ -227,13 +278,18 @@ export const PeriodicTvaPanel: React.FC<Props> = ({ company, fy, onNotify }) => 
               <div className="text-[10px] text-[#5c7361] num">TVA théo : {fmtEur(totals.tva_theorique)}</div>
             </div>
             <div className="p-3 rounded-xl bg-[#fafbf8] dark:bg-forest-800 border border-[#eef3e8] dark:border-forest-700">
-              <div className="text-[11px] text-[#5c7361]">TVA Collectée (4457*)</div>
+              <div className="text-[11px] text-[#5c7361]">
+                {Array.isArray(data?.collected_account_nums) && data.collected_account_nums.length > 0
+                  ? `TVA Collectée (${data.collected_account_nums.join(', ')})`
+                  : 'TVA Collectée'}
+              </div>
               <div className="num text-base font-extrabold text-pistache-700 dark:text-pistache-400 mt-0.5">
-                {fmtEur(totals.tva_collectee)}
+                {fmtEur(totals.tva_brute_totale ?? totals.tva_collectee)}
               </div>
               <div className={`text-[10px] num font-bold ${isOk ? 'text-pistache-700' : 'text-amber-700'}`}>
                 Écart : {ecart >= 0 ? '+' : ''}
                 {fmtEur(ecart)}
+                {Number(totals.tva_intracom_due_4452 || 0) !== 0 && ` • UE ${fmtEur(totals.tva_intracom_due_4452)}`}
               </div>
             </div>
             <div className="p-3 rounded-xl bg-[#fafbf8] dark:bg-forest-800 border border-[#eef3e8] dark:border-forest-700">
@@ -255,7 +311,9 @@ export const PeriodicTvaPanel: React.FC<Props> = ({ company, fy, onNotify }) => 
                   : fmtEur(totals.tva_nette_a_payer)}
               </div>
               <div className="text-[10px] text-[#5c7361] num">
-                Déjà déclaré 4455 : {fmtEur(totals.tva_deja_declaree_4455)}
+                Arrondi DGFiP : {Number(totals.credit_tva_degage || 0) > 0
+                  ? `${totals.credit_tva_arrondi_euro ?? 0} €`
+                  : `${totals.tva_nette_a_payer_arrondie_euro ?? 0} €`} • Déclaré 4455 : {fmtEur(totals.tva_deja_declaree_4455)}
               </div>
             </div>
             <div className="p-3 rounded-xl bg-[#fafbf8] dark:bg-forest-800 border border-[#eef3e8] dark:border-forest-700 flex flex-col justify-between">
@@ -297,7 +355,7 @@ export const PeriodicTvaPanel: React.FC<Props> = ({ company, fy, onNotify }) => 
                     <tr key={r.rate}>
                       <td className="px-3 py-1.5 font-semibold text-[#14291a] dark:text-white">
                         <span className="num px-1.5 py-0.5 rounded bg-pistache-100 dark:bg-pistache-500/20 text-pistache-900 dark:text-pistache-300 mr-2">
-                          {Number(r.rate).toFixed(1)} %
+                          {formatTvaRate(Number(r.rate))}
                         </span>
                         <span className="text-[#5c7361] font-normal">{r.label}</span>
                       </td>

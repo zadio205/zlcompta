@@ -1,6 +1,7 @@
 """Router FastAPI pour l'Agent IA Multi-Modules (Cloud & Local) et le statut OCR gratuit."""
 from typing import List, Optional
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,7 @@ from ..services.ai_agent import (
     save_ai_config,
     serialize_ai_config,
 )
+from ..services.documents_ia import nom_affiche, retrouver_document, type_mime
 from ..services.ocr_engine import get_ocr_engine_status
 
 router = APIRouter(prefix="/api/ai", tags=["Agent IA Multi-Modules & OCR Gratuit"])
@@ -99,6 +101,53 @@ def api_ai_chat(payload: AiChatReq, db: Session = Depends(get_db)):
         active_page=payload.active_page,
         model_override=payload.model_override,
     )
+
+
+@router.get("/documents/{jeton}")
+def api_ai_document(jeton: str):
+    """Télécharge un document généré par l'assistant (conservé 7 jours)."""
+    chemin = retrouver_document(jeton)
+    if not chemin:
+        raise HTTPException(status_code=404, detail="Document introuvable ou expiré : demandez à l'assistant de le générer à nouveau.")
+    return FileResponse(chemin, media_type=type_mime(chemin), filename=nom_affiche(chemin))
+
+
+class AiWorkflowApplyReq(BaseModel):
+    selected_actions: Optional[List[str]] = None
+
+
+@router.get("/workflows/proposals")
+def api_list_workflow_proposals(
+    company_id: int,
+    fiscal_year_id: Optional[int] = None,
+    limit: int = 20,
+    db: Session = Depends(get_db),
+):
+    from ..services.ai_workflows import list_workflow_proposals
+
+    return list_workflow_proposals(db, company_id=company_id, fiscal_year_id=fiscal_year_id, limit=limit)
+
+
+@router.post("/workflows/proposals/{proposal_id}/apply")
+def api_apply_workflow_proposal(
+    proposal_id: int,
+    payload: Optional[AiWorkflowApplyReq] = None,
+    db: Session = Depends(get_db),
+):
+    from ..services.ai_workflows import apply_workflow_proposal
+
+    selected = payload.selected_actions if payload else None
+    return apply_workflow_proposal(db, proposal_id=proposal_id, selected_actions=selected)
+
+
+@router.post("/workflows/proposals/{proposal_id}/reject")
+def api_reject_workflow_proposal(
+    proposal_id: int,
+    db: Session = Depends(get_db),
+):
+    from ..services.ai_workflows import reject_workflow_proposal
+
+    return reject_workflow_proposal(db, proposal_id=proposal_id)
 
 
 @router.get("/ocr-status")

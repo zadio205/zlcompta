@@ -6,8 +6,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from .database import Base, SessionLocal, engine
-from .routers import accounting, ai_agent, assets_tax_pdf, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite
+from .routers import accounting, ai_agent, assets_tax_pdf, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite, veille
 from .seed import seed_database
+from .services.storage import migrate_ged_to_dossier_layout
+from .services.veille.scheduler import start_scheduler, stop_scheduler
 
 
 def _should_seed_demo() -> bool:
@@ -74,6 +76,18 @@ def _run_lightweight_migrations():
                 if col_name not in leasing_cols:
                     conn.execute(text(f"ALTER TABLE leasing_contracts ADD COLUMN {col_name} {col_def}"))
             conn.commit()
+        bank_conn_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(bank_connections)")).fetchall()]
+        if bank_conn_cols:
+            for col_name, col_def in (
+                ("account_num", "VARCHAR(20) DEFAULT '512000'"),
+                ("config_client_secret", "VARCHAR(200) DEFAULT ''"),
+                ("access_token", "TEXT DEFAULT ''"),
+                ("powens_account_id", "VARCHAR(80) DEFAULT ''"),
+                ("redirect_uri", "VARCHAR(300) DEFAULT ''"),
+            ):
+                if col_name not in bank_conn_cols:
+                    conn.execute(text(f"ALTER TABLE bank_connections ADD COLUMN {col_name} {col_def}"))
+            conn.commit()
 
 
 @asynccontextmanager
@@ -83,9 +97,12 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         seed_database(db, seed_demo=_should_seed_demo())
+        migrate_ged_to_dossier_layout(db)
     finally:
         db.close()
+    start_scheduler()
     yield
+    stop_scheduler()
 
 
 app = FastAPI(
@@ -128,6 +145,7 @@ app.include_router(crm_mzc.router)
 app.include_router(ai_agent.router)
 app.include_router(system.router)
 app.include_router(mcp_admin.router)
+app.include_router(veille.router)
 
 
 @app.get("/api/health")

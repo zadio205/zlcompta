@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
-import { FileWarning, Loader2, ZoomIn, ZoomOut } from 'lucide-react'
+import { Download, FileWarning, Loader2, ZoomIn, ZoomOut } from 'lucide-react'
+import { downloadBlobFromUrl } from '../api/client'
 
 interface Props {
   url: string
@@ -37,6 +38,21 @@ export const GedFilePreview: React.FC<Props> = ({ url, filename, mimeType, class
   const [zoom, setZoom] = useState<number>(1.0)
   const [loading, setLoading] = useState<boolean>(true)
   const [error, setError] = useState<string>('')
+  const [brokenPages, setBrokenPages] = useState<Record<string, boolean>>({})
+  const [imgBroken, setImgBroken] = useState<boolean>(false)
+  const [downloading, setDownloading] = useState<boolean>(false)
+
+  const handleDownload = async () => {
+    setDownloading(true)
+    setError('')
+    try {
+      await downloadBlobFromUrl(url, filename)
+    } catch (err: any) {
+      setError(err?.message || 'Erreur lors du téléchargement du fichier.')
+    } finally {
+      setDownloading(false)
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -57,6 +73,8 @@ export const GedFilePreview: React.FC<Props> = ({ url, filename, mimeType, class
     setPdfPageUrls([])
     setTextContent(null)
     setZoom(1.0)
+    setBrokenPages({})
+    setImgBroken(false)
 
     ;(async () => {
       try {
@@ -142,6 +160,15 @@ export const GedFilePreview: React.FC<Props> = ({ url, filename, mimeType, class
           <div className="flex items-center gap-1">
             <button
               type="button"
+              onClick={handleDownload}
+              disabled={downloading}
+              title="Télécharger la pièce"
+              className="inline-flex items-center gap-1 px-2 py-0.5 mr-1 rounded border border-[#dce6d2] bg-white hover:bg-pistache-50 text-[#14291a] dark:bg-forest-800 dark:text-slate-200 text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3 h-3" /> {downloading ? '…' : 'Télécharger'}
+            </button>
+            <button
+              type="button"
               onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.2).toFixed(1))))}
               aria-label="Réduire le zoom"
               className="p-1 rounded hover:bg-pistache-50 text-[#14291a] dark:text-slate-200"
@@ -162,15 +189,26 @@ export const GedFilePreview: React.FC<Props> = ({ url, filename, mimeType, class
           </div>
         </div>
         <div className="flex-1 overflow-auto p-3 space-y-3">
-          {pdfPageUrls.map((pageUrl, idx) => (
-            <img
-              key={pageUrl}
-              src={pageUrl}
-              alt={`${filename} — page ${idx + 1}`}
-              style={{ width: `${Math.round(zoom * 100)}%` }}
-              className="mx-auto max-w-none bg-white rounded-lg shadow-sm border border-[#dce6d2] block"
-            />
-          ))}
+          {pdfPageUrls.map((pageUrl, idx) =>
+            brokenPages[pageUrl] ? (
+              <div
+                key={pageUrl}
+                className="mx-auto p-6 rounded-lg bg-amber-50 border border-amber-200 text-center text-xs text-amber-900"
+              >
+                <FileWarning className="w-5 h-5 mx-auto mb-1" />
+                Page {idx + 1} indisponible à l’affichage. Utilisez le bouton « Télécharger ».
+              </div>
+            ) : (
+              <img
+                key={pageUrl}
+                src={pageUrl}
+                alt={`${filename} — page ${idx + 1}`}
+                style={{ width: `${Math.round(zoom * 100)}%` }}
+                onError={() => setBrokenPages((prev) => ({ ...prev, [pageUrl]: true }))}
+                className="mx-auto max-w-none bg-white rounded-lg shadow-sm border border-[#dce6d2] block"
+              />
+            )
+          )}
         </div>
       </div>
     )
@@ -178,23 +216,69 @@ export const GedFilePreview: React.FC<Props> = ({ url, filename, mimeType, class
 
   if (kind === 'image' && blobUrl) {
     return (
-      <div className={`${className} rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 flex items-center justify-center overflow-auto p-2`}>
-        <img src={blobUrl} alt={filename} className="max-w-full max-h-full object-contain rounded-lg" />
+      <div className={`${className} flex flex-col overflow-hidden rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900`}>
+        <div className="shrink-0 flex items-center justify-between px-3 py-1.5 bg-[#f7faf4] dark:bg-forest-900 border-b border-[#dce6d2] dark:border-forest-800 text-[11px] text-[#5c7361]">
+          <span className="truncate pr-2 font-semibold">{filename}</span>
+          <button
+            type="button"
+            onClick={handleDownload}
+            disabled={downloading}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#dce6d2] bg-white hover:bg-pistache-50 text-[#14291a] text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+          >
+            <Download className="w-3 h-3" /> {downloading ? '…' : 'Télécharger'}
+          </button>
+        </div>
+        <div className="flex-1 flex items-center justify-center overflow-auto p-2">
+          {imgBroken ? (
+            <div className="text-center text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-4">
+              <FileWarning className="w-5 h-5 mx-auto mb-1" />
+              Impossible d’afficher cette image. Utilisez « Télécharger ».
+            </div>
+          ) : (
+            <img
+              src={blobUrl}
+              alt={filename}
+              onError={() => setImgBroken(true)}
+              className="max-w-full max-h-full object-contain rounded-lg"
+            />
+          )}
+        </div>
       </div>
     )
   }
 
   if (kind === 'text' && textContent !== null) {
     return (
-      <pre className={`${className} rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 p-4 overflow-auto text-[11px] font-mono leading-relaxed text-[#14291a] dark:text-slate-200 whitespace-pre-wrap`}>
-        {textContent}
-      </pre>
+      <div className={`${className} flex flex-col overflow-hidden rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900`}>
+        <div className="shrink-0 flex items-center justify-between px-3 py-1.5 bg-[#f7faf4] dark:bg-forest-900 border-b border-[#dce6d2] dark:border-forest-800 text-[11px] text-[#5c7361]">
+          <span className="truncate pr-2 font-semibold">{filename}</span>
+          <button
+            type="button"
+            onClick={handleDownload}
+            disabled={downloading}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#dce6d2] bg-white hover:bg-pistache-50 text-[#14291a] text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+          >
+            <Download className="w-3 h-3" /> {downloading ? '…' : 'Télécharger'}
+          </button>
+        </div>
+        <pre className="flex-1 p-4 overflow-auto text-[11px] font-mono leading-relaxed text-[#14291a] dark:text-slate-200 whitespace-pre-wrap">
+          {textContent}
+        </pre>
+      </div>
     )
   }
 
   return (
-    <div className={`${className} rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 flex items-center justify-center p-4 text-xs text-[#5c7361]`}>
-      Aperçu indisponible pour « {filename} ».
+    <div className={`${className} rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 flex flex-col items-center justify-center gap-2 p-4 text-xs text-[#5c7361]`}>
+      <span>Aperçu indisponible pour « {filename} ».</span>
+      <button
+        type="button"
+        onClick={handleDownload}
+        disabled={downloading}
+        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#dce6d2] bg-[#f7faf4] hover:bg-pistache-50 text-[#14291a] text-xs font-semibold cursor-pointer disabled:opacity-50"
+      >
+        <Download className="w-3.5 h-3.5" /> {downloading ? 'Téléchargement…' : 'Télécharger la pièce'}
+      </button>
     </div>
   )
 }

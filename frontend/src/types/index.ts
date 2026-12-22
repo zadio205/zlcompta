@@ -447,6 +447,7 @@ export type PageId =
   | 'audit'
   | 'continuous'
   | 'carbon'
+  | 'veille'
   | 'facturx'
 
 export interface AnomalyItem {

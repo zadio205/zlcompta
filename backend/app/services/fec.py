@@ -11,6 +11,7 @@ from typing import Dict, List, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ..models import Company, FiscalYear, GedDocument, JournalEntry
+from .storage import resolve_ged_path
 
 FEC_HEADERS = [
     "JournalCode",
@@ -114,11 +115,20 @@ def _generate_fec_core(
     warnings = []
     line_count = 0
 
+    def _clean_fec(val: str) -> str:
+        return (val or "").replace("\t", " ").replace("|", " ").replace("\r", " ").replace("\n", " ").strip()
+
+    seen_nums = set()
     for entry in entries:
         e_debit = round(sum(l.debit for l in entry.lines), 2)
         e_credit = round(sum(l.credit for l in entry.lines), 2)
         if abs(e_debit - e_credit) > 0.009:
             errors.append(f"Écriture {entry.ecriture_num} déséquilibrée ({e_debit} vs {e_credit}).")
+        if entry.ecriture_num in seen_nums:
+            errors.append(f"Numéro d'écriture FEC en doublon : {entry.ecriture_num}.")
+        seen_nums.add(entry.ecriture_num)
+        if not (entry.piece_ref or "").strip():
+            warnings.append(f"Écriture {entry.ecriture_num} sans référence de pièce (PieceRef vide).")
         if entry.status != "VALIDE" or not entry.valid_date:
             warnings.append(f"Écriture {entry.ecriture_num} en brouillard (ValidDate absente — à valider avant contrôle fiscal).")
         if entry.ecriture_date < fy.start_date or entry.ecriture_date > fy.end_date:
@@ -128,29 +138,32 @@ def _generate_fec_core(
             line_count += 1
             total_debit += l.debit
             total_credit += l.credit
+            if (l.ecriture_let or "") and not l.date_let:
+                warnings.append(f"Ligne lettrée ({l.ecriture_let}) sans DateLet sur {entry.ecriture_num}.")
             row = [
-                entry.journal_code,
-                entry.journal_label,
-                entry.ecriture_num,
+                _clean_fec(entry.journal_code),
+                _clean_fec(entry.journal_label),
+                _clean_fec(entry.ecriture_num),
                 _fmt_date(entry.ecriture_date),
-                l.account_num,
-                l.account_label,
-                l.comp_aux_num or "",
-                l.comp_aux_lib or "",
-                entry.piece_ref,
+                _clean_fec(l.account_num),
+                _clean_fec(l.account_label),
+                _clean_fec(l.comp_aux_num or ""),
+                _clean_fec(l.comp_aux_lib or ""),
+                _clean_fec(entry.piece_ref),
                 _fmt_date(entry.piece_date),
-                l.line_label.replace("\t", " ").replace("|", " "),
+                _clean_fec(l.line_label),
                 _fmt_amount(l.debit),
                 _fmt_amount(l.credit),
-                l.ecriture_let or "",
+                _clean_fec(l.ecriture_let or ""),
                 _fmt_date(l.date_let),
                 _fmt_date(entry.valid_date),
                 _fmt_amount(l.montant_devise) if l.montant_devise is not None else "",
-                l.idevise or "",
+                _clean_fec(l.idevise or ""),
             ]
             lines_out.append(separator.join(row))
 
-    filename = f"{company.siren}FEC{fy.end_date.strftime('%Y%m%d')}.txt"
+    clean_siren = re.sub(r"\D", "", company.siren or "") or "000000000"
+    filename = f"{clean_siren}FEC{fy.end_date.strftime('%Y%m%d')}.txt"
     content = "\r\n".join(lines_out)
 
     attached_pairs = _collect_fec_attached_documents(db, company_id, entries)
@@ -160,7 +173,7 @@ def _generate_fec_core(
     attached_documents_total_bytes = 0
 
     for doc, entry in attached_pairs:
-        file_path = Path(doc.file_path) if doc.file_path else None
+        file_path = resolve_ged_path(doc.file_path, company_id)
         if file_path and file_path.is_file():
             attached_documents_count += 1
             attached_entries_ids.add(entry.id)
@@ -224,7 +237,7 @@ def generate_fec_with_documents_zip(
         zf.writestr(fec_filename, fec_content.encode("utf-8"))
 
         for doc, entry in attached_pairs:
-            file_path = Path(doc.file_path) if doc.file_path else None
+            file_path = resolve_ged_path(doc.file_path, company_id)
             entry_label = (entry.label or "").replace("\r", " ").replace("\n", " ")
 
             if not file_path or not file_path.is_file():

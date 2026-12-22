@@ -16,7 +16,7 @@ ICON = str(ROOT / "build" / "windows" / "zlcompta.ico")
 
 # ----------------------------------------------------------------- moteur
 datas = [(str(BACKEND / "data" / "edi"), "data/edi")]
-for pkg in ("facturx", "reportlab", "certifi", "iso4217", "stdnum", "pikepdf", "openpyxl", "mcp"):
+for pkg in ("facturx", "reportlab", "certifi", "iso4217", "stdnum", "pikepdf", "openpyxl", "docx", "mcp"):
     try:
         datas += collect_data_files(pkg)
     except Exception:
@@ -49,7 +49,7 @@ hiddenimports = [
     "PIL._imaging",
 ]
 for pkg in ("app", "uvicorn", "fastapi", "starlette", "pydantic", "facturx", "reportlab", "pikepdf", "pypdf",
-            "openpyxl", "mcp", "mcp_types", "sse_starlette", "jsonschema", "httpx", "httpx2", "jwt", "opentelemetry"):
+            "openpyxl", "docx", "mcp", "mcp_types", "sse_starlette", "jsonschema", "httpx", "httpx2", "jwt", "opentelemetry"):
     try:
         hiddenimports += collect_submodules(pkg)
     except Exception:

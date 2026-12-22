@@ -34,3 +34,9 @@ backend/data/*.db-wal
 backend/data/backups/
 backend/data/logs/
 backend/data/ged/
+backend/data/dossiers/
+backend/data/documents_ia/
+.claude/
+
+# Données générées pour l'entraînement IA (volumineuses, régénérables)
+entrainement-ia/sortie/

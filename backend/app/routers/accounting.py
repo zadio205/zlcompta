@@ -9,6 +9,7 @@ from ..schemas import (
     AccountCreate,
     AccountOut,
     GuidedInvoiceCreate,
+    JournalCreate,
     JournalEntryCreate,
     JournalEntryOut,
     JournalOut,
@@ -70,7 +71,60 @@ def create_account(company_id: int, payload: AccountCreate, db: Session = Depend
 
 @router.get("/journals", response_model=List[JournalOut])
 def list_journals(company_id: int, db: Session = Depends(get_db)):
-    return db.query(Journal).filter(Journal.company_id == company_id).all()
+    return db.query(Journal).filter(Journal.company_id == company_id).order_by(Journal.code.asc()).all()
+
+
+@router.post("/journals", response_model=JournalOut)
+def create_journal(company_id: int, payload: JournalCreate, db: Session = Depends(get_db)):
+    import re
+
+    code = (payload.code or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{2,10}", code):
+        raise HTTPException(status_code=400, detail="Code journal invalide (2 à 10 caractères alphanumériques majuscules).")
+    jtype = (payload.journal_type or "OD").strip().upper()
+    if jtype not in ("ACHAT", "VENTE", "BANQUE", "CAISSE", "OD", "AN"):
+        raise HTTPException(status_code=400, detail="Type de journal invalide (ACHAT, VENTE, BANQUE, CAISSE, OD, AN).")
+    existing = db.query(Journal).filter(Journal.company_id == company_id, Journal.code == code).first()
+    if existing:
+        raise HTTPException(status_code=400, detail=f"Le journal {code} existe déjà.")
+    label = (payload.label or "").strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="Le libellé du journal est obligatoire.")
+    j = Journal(company_id=company_id, code=code, label=label[:120], journal_type=jtype)
+    db.add(j)
+    db.commit()
+    db.refresh(j)
+    return j
+
+
+@router.put("/journals/{code}", response_model=JournalOut)
+def update_journal(company_id: int, code: str, payload: JournalCreate, db: Session = Depends(get_db)):
+    j = db.query(Journal).filter(Journal.company_id == company_id, Journal.code == code.upper()).first()
+    if not j:
+        raise HTTPException(status_code=404, detail="Journal introuvable.")
+    jtype = (payload.journal_type or j.journal_type).strip().upper()
+    if jtype not in ("ACHAT", "VENTE", "BANQUE", "CAISSE", "OD", "AN"):
+        raise HTTPException(status_code=400, detail="Type de journal invalide.")
+    if payload.label and payload.label.strip():
+        j.label = payload.label.strip()[:120]
+    j.journal_type = jtype
+    db.commit()
+    db.refresh(j)
+    return j
+
+
+@router.delete("/journals/{code}")
+def delete_journal(company_id: int, code: str, db: Session = Depends(get_db)):
+    jcode = code.upper()
+    j = db.query(Journal).filter(Journal.company_id == company_id, Journal.code == jcode).first()
+    if not j:
+        raise HTTPException(status_code=404, detail="Journal introuvable.")
+    used = db.query(JournalEntry).filter(JournalEntry.company_id == company_id, JournalEntry.journal_code == jcode).count()
+    if used > 0:
+        raise HTTPException(status_code=400, detail=f"Impossible de supprimer le journal {jcode} : {used} écriture(s) l'utilisent.")
+    db.delete(j)
+    db.commit()
+    return {"deleted": True, "code": jcode}
 
 
 @router.get("/entries", response_model=List[JournalEntryOut])

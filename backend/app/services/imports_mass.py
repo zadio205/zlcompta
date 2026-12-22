@@ -44,6 +44,7 @@ from ..schemas import JournalEntryCreate
 from .accounting import create_journal_entry
 from .crm_billing import lookup_siren_insee
 from .paf import append_audit_block
+from .storage import get_dossier_ged_dir
 
 GED_DIR = DATA_DIR / "ged"
 GED_DIR.mkdir(parents=True, exist_ok=True)
@@ -753,8 +754,7 @@ def _attach_documents_by_piece_ref(
             "unmatched_documents": [],
         }
 
-    comp_ged_dir = GED_DIR / str(company_id)
-    comp_ged_dir.mkdir(parents=True, exist_ok=True)
+    comp_ged_dir = get_dossier_ged_dir(company_id)
 
     attached_details: List[dict] = []
     unmatched_documents: List[str] = []
@@ -783,7 +783,7 @@ def _attach_documents_by_piece_ref(
             category=category,
             filename=fname,
             mime_type=mime,
-            file_path=str(dest_path),
+            file_path=str(dest_path.resolve()),
             ocr_summary=json.dumps(
                 {
                     "source": "IMPORT_FEC_PIECE_REF_MATCH",
@@ -1311,12 +1311,13 @@ def detect_fec_post_import_suggestions(db: Session, company_id: int, fiscal_year
             if (acc, val) in existing_asset_sigs or clean_name.lower() in existing_asset_names:
                 continue
             existing_asset_sigs.add((acc, val))
+            from .assets import derive_depreciation_account
             asset_suggestions.append({
                 "key": f"AST-{line.id}",
                 "origin": "A_NOUVEAU" if is_an else "ACQUISITION",
                 "name": clean_name,
                 "asset_account": acc,
-                "depreciation_account": f"28{acc[1:]}"[:20],
+                "depreciation_account": derive_depreciation_account(acc),
                 "expense_account": "681110" if acc.startswith("20") else "681120",
                 "acquisition_date": str(entry.ecriture_date),
                 "acquisition_value": val,
@@ -1443,7 +1444,9 @@ def apply_fec_post_import_suggestions(
         if val <= 0 or (acc, val, name.lower()) in existing_assets:
             continue
         dt = _parse_fec_date(str(it.get("acquisition_date") or "")) or date.today()
-        dep_acc = str(it.get("depreciation_account") or f"28{acc[1:]}").strip()[:20]
+        from .assets import derive_depreciation_account
+        raw_dep = str(it.get("depreciation_account") or "").strip()
+        dep_acc = derive_depreciation_account(acc) if (not raw_dep or len(raw_dep) > 6) else raw_dep[:20]
         exp_acc = str(it.get("expense_account") or ("681110" if acc.startswith("20") else "681120")).strip()[:20]
         years = max(1, int(it.get("useful_life_years") or 5))
         method = str(it.get("method") or "LINEAIRE").upper()

@@ -39,11 +39,49 @@ def get_continuous_dashboard(company_id: int, fiscal_year_id: int = Query(...), 
 
 @router.post("/continuous/assets")
 def create_asset(company_id: int, payload: FixedAssetCreate, db: Session = Depends(get_db)):
-    asset = FixedAsset(company_id=company_id, **payload.model_dump())
+    from ..services.assets import derive_depreciation_account, is_non_depreciable_account
+
+    data = payload.model_dump()
+    acc = (data.get("asset_account") or "").strip()
+    if not acc.startswith("2"):
+        raise HTTPException(status_code=400, detail="Le compte d'immobilisation doit appartenir à la classe 2.")
+    val = float(data.get("acquisition_value") or 0.0)
+    res_val = float(data.get("residual_value") or 0.0)
+    if val <= 0:
+        raise HTTPException(status_code=400, detail="La valeur d'acquisition HT doit être strictement positive.")
+    if res_val < 0 or res_val >= val:
+        raise HTTPException(status_code=400, detail="La valeur résiduelle doit être comprise entre 0 et la valeur brute.")
+    years = int(data.get("useful_life_years") or 5)
+    if years < 1 or years > 50:
+        raise HTTPException(status_code=400, detail="La durée d'amortissement doit être comprise entre 1 et 50 ans.")
+    method = (data.get("method") or "LINEAIRE").upper()
+    if method not in ("LINEAIRE", "DEGRESSIF", "DEROGATOIRE", "NON_AMORTISSABLE"):
+        raise HTTPException(status_code=400, detail="Mode d'amortissement invalide.")
+    if is_non_depreciable_account(acc, method):
+        method = "NON_AMORTISSABLE"
+    raw_dep = (data.get("depreciation_account") or "").strip()
+    if method == "NON_AMORTISSABLE":
+        dep_acc = ""
+    elif not raw_dep or len(raw_dep) > 6:
+        dep_acc = derive_depreciation_account(acc, method)
+    else:
+        dep_acc = raw_dep
+    data["asset_account"] = acc
+    data["depreciation_account"] = dep_acc
+    data["method"] = method
+    data["expense_account"] = (data.get("expense_account") or ("681110" if acc.startswith("20") else "681120")).strip()
+    asset = FixedAsset(company_id=company_id, **data)
     db.add(asset)
     db.commit()
     db.refresh(asset)
-    return {"id": asset.id, "name": asset.name, "acquisition_value": asset.acquisition_value}
+    return {
+        "id": asset.id,
+        "name": asset.name,
+        "asset_account": asset.asset_account,
+        "depreciation_account": asset.depreciation_account,
+        "acquisition_value": asset.acquisition_value,
+        "method": asset.method,
+    }
 
 
 @router.post("/continuous/run-depreciation")

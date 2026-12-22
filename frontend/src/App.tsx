@@ -31,6 +31,7 @@ import { EdiTeletransmissionPage } from './pages/EdiTeletransmissionPage'
 import { AuditPafPage } from './pages/AuditPafPage'
 import { ContinuousClosePage } from './pages/ContinuousClosePage'
 import { CarbonCarePage } from './pages/CarbonCarePage'
+import { VeillePage } from './pages/VeillePage'
 import { FacturXPage } from './pages/FacturXPage'
 
 export function App() {
@@ -260,6 +261,7 @@ export function App() {
               {activePage === 'audit' && <AuditPafPage company={selectedCompany} fy={selectedFy} />}
               {activePage === 'continuous' && <ContinuousClosePage company={selectedCompany} fy={selectedFy} />}
               {activePage === 'carbon' && <CarbonCarePage company={selectedCompany} fy={selectedFy} />}
+              {activePage === 'veille' && <VeillePage />}
               {activePage === 'facturx' && <FacturXPage company={selectedCompany} fy={selectedFy} />}
             </>
           ) : loading ? (
@@ -376,6 +378,7 @@ export function App() {
 
       {showBackups && (
         <BackupRestoreModal
+          activeCompanyId={selectedCompany?.id}
           onClose={() => setShowBackups(false)}
           onDataChanged={(selectId) => {
             loadCompanies(selectId)

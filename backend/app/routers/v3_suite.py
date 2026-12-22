@@ -49,6 +49,7 @@ from ..services.ged_ocr import (
     save_ged_document,
     upsert_supplier_ocr_rule,
 )
+from ..services.storage import get_dossier_previews_dir, resolve_ged_path
 from ..services.ocr_engine import (
     _FALSE_INVOICE_WORDS,
     extract_invoice_number_from_text,
@@ -87,6 +88,7 @@ from ..services.nfe_fx_conso_lab import (
     compute_ik_amount,
     get_or_create_lab,
 )
+from ..services.paf import append_audit_block
 from ..services.pdf_engine import _eur, build_table_pdf
 from ..services.revision import (
     compute_detailed_tva_cadrage,
@@ -119,7 +121,14 @@ def api_get_revision(company_id: int, fiscal_year_id: int = Query(...), db: Sess
 
 
 @router.patch("/companies/{company_id}/v3/revision/cycles/{cycle_id}")
-def api_patch_cycle(company_id: int, cycle_id: int, payload: RevisionUpdateReq, db: Session = Depends(get_db)):
+def api_patch_cycle(
+    company_id: int,
+    cycle_id: int,
+    payload: RevisionUpdateReq,
+    x_zl_actor: Optional[str] = Header(default=None),
+    x_zl_role: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
     return update_revision_cycle(
         db,
         company_id,
@@ -129,6 +138,8 @@ def api_patch_cycle(company_id: int, cycle_id: int, payload: RevisionUpdateReq, 
         payload.client_question,
         payload.client_answer,
         payload.guide_items,
+        actor_name=(x_zl_actor or "Cabinet").strip(),
+        role=x_zl_role,
     )
 
 
@@ -137,6 +148,8 @@ class TvaOdGenerateReq(BaseModel):
     mode: str = "CA3"  # CA3 | REGULARISATION
     period_label: Optional[str] = None
     od_date: Optional[date] = None
+    period_code: Optional[str] = None
+    round_to_euro: bool = False
 
 
 @router.get("/companies/{company_id}/v3/revision/tva/cadrage")
@@ -160,6 +173,8 @@ def api_generate_tva_od(
         period_label=payload.period_label,
         od_date=payload.od_date,
         actor_name=actor,
+        period_code=payload.period_code,
+        round_to_euro=payload.round_to_euro,
     )
 
 
@@ -184,6 +199,8 @@ class CutoffProrataReq(BaseModel):
     period_end: Optional[date] = None
     tva_rate: float = 0.0
     auto_extourne_n1: bool = True
+    comp_aux_num: Optional[str] = None
+    comp_aux_lib: Optional[str] = None
 
 
 class DoubtfulReceivableReq(BaseModel):
@@ -193,6 +210,20 @@ class DoubtfulReceivableReq(BaseModel):
     tva_rate: float = 20.0
     provision_pct: float = 50.0
     comp_aux_num: Optional[str] = None
+    action: str = "RECLASS_AND_PROVISION"
+    client_account: str = "411000"
+
+
+class StockVariationReq(BaseModel):
+    fiscal_year_id: int
+    stock_account: str
+    initial_stock: float = 0.0
+    final_stock: float = 0.0
+    label: str = "Inventaire physique des stocks"
+    variation_account: Optional[str] = None
+    initial_depreciation: float = 0.0
+    final_depreciation: float = 0.0
+    depreciation_account: Optional[str] = None
 
 
 @router.get("/companies/{company_id}/v3/revision/settings")
@@ -256,14 +287,20 @@ def api_unlock_tva_period(
     company_id: int,
     lock_id: int,
     x_zl_actor: Optional[str] = Header(default="Cabinet"),
+    x_zl_role: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
     from ..services.revision_pro import unlock_tva_period
-    return unlock_tva_period(db, company_id, lock_id, actor=(x_zl_actor or "Cabinet").strip())
+    return unlock_tva_period(db, company_id, lock_id, actor=(x_zl_actor or "Cabinet").strip(), role=x_zl_role)
 
 
 @router.post("/companies/{company_id}/v3/revision/cutoff-prorata")
-def api_cutoff_prorata(company_id: int, payload: CutoffProrataReq, db: Session = Depends(get_db)):
+def api_cutoff_prorata(
+    company_id: int,
+    payload: CutoffProrataReq,
+    x_zl_actor: Optional[str] = Header(default="Cabinet"),
+    db: Session = Depends(get_db),
+):
     from ..services.revision_pro import generate_cutoff_prorata_with_extourne
     return generate_cutoff_prorata_with_extourne(
         db,
@@ -277,11 +314,19 @@ def api_cutoff_prorata(company_id: int, payload: CutoffProrataReq, db: Session =
         payload.period_end,
         payload.tva_rate,
         payload.auto_extourne_n1,
+        comp_aux_num=payload.comp_aux_num,
+        comp_aux_lib=payload.comp_aux_lib,
+        actor=(x_zl_actor or "Cabinet").strip(),
     )
 
 
 @router.post("/companies/{company_id}/v3/revision/doubtful-receivable")
-def api_doubtful_receivable(company_id: int, payload: DoubtfulReceivableReq, db: Session = Depends(get_db)):
+def api_doubtful_receivable(
+    company_id: int,
+    payload: DoubtfulReceivableReq,
+    x_zl_actor: Optional[str] = Header(default="Cabinet"),
+    db: Session = Depends(get_db),
+):
     from ..services.revision_pro import post_doubtful_receivable_od
     return post_doubtful_receivable_od(
         db,
@@ -292,7 +337,61 @@ def api_doubtful_receivable(company_id: int, payload: DoubtfulReceivableReq, db:
         payload.tva_rate,
         payload.provision_pct,
         payload.comp_aux_num,
+        action=payload.action,
+        client_account=payload.client_account,
+        actor=(x_zl_actor or "Cabinet").strip(),
     )
+
+
+@router.post("/companies/{company_id}/v3/revision/stock-variation")
+def api_stock_variation(
+    company_id: int,
+    payload: StockVariationReq,
+    x_zl_actor: Optional[str] = Header(default="Cabinet"),
+    db: Session = Depends(get_db),
+):
+    from ..services.revision_pro import post_stock_variation_od
+    return post_stock_variation_od(
+        db,
+        company_id,
+        payload.fiscal_year_id,
+        payload.stock_account,
+        payload.initial_stock,
+        payload.final_stock,
+        payload.label,
+        payload.variation_account,
+        initial_depreciation=payload.initial_depreciation,
+        final_depreciation=payload.final_depreciation,
+        depreciation_account=payload.depreciation_account,
+        actor=(x_zl_actor or "Cabinet").strip(),
+    )
+
+
+@router.get("/companies/{company_id}/v3/revision/cutoff-proposals")
+def api_cutoff_proposals(
+    company_id: int,
+    fiscal_year_id: int = Query(...),
+    db: Session = Depends(get_db),
+):
+    from ..services.revision_pro import compute_cutoff_proposals
+    return compute_cutoff_proposals(db, company_id, fiscal_year_id)
+
+
+@router.get("/companies/{company_id}/v3/revision/doubtful-proposals")
+def api_doubtful_proposals(
+    company_id: int,
+    fiscal_year_id: int = Query(...),
+    min_age_days: int = Query(default=365, ge=0, le=3650),
+    db: Session = Depends(get_db),
+):
+    from ..services.revision_pro import compute_doubtful_receivable_proposals
+    return compute_doubtful_receivable_proposals(db, company_id, fiscal_year_id, min_age_days=min_age_days)
+
+
+@router.get("/companies/{company_id}/v3/revision/inventory-entries")
+def api_list_inventory_entries(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    from ..services.revision_pro import list_inventory_cutoff_entries
+    return list_inventory_cutoff_entries(db, company_id, fiscal_year_id)
 
 
 @router.get("/companies/{company_id}/v3/revision/dossier-pdf")
@@ -442,7 +541,8 @@ class GedFixDirectionsReq(BaseModel):
 
 def _delete_ged_doc_row_and_files(db: Session, doc: GedDocument) -> None:
     doc_id = doc.id
-    p = Path(doc.file_path) if doc.file_path else None
+    company_id = doc.company_id
+    p = resolve_ged_path(doc.file_path, company_id)
     db.delete(doc)
     db.commit()
     if p and p.exists():
@@ -450,6 +550,7 @@ def _delete_ged_doc_row_and_files(db: Session, doc: GedDocument) -> None:
             p.unlink()
         except OSError:
             pass
+    shutil.rmtree(get_dossier_previews_dir(company_id, doc_id), ignore_errors=True)
     shutil.rmtree(GED_DIR / "_previews" / f"doc_{doc_id}", ignore_errors=True)
 
 
@@ -507,7 +608,7 @@ def _serialize_ged_doc(
     dup_info: Optional[dict] = None,
     direction_info: Optional[dict] = None,
 ) -> dict:
-    p = Path(d.file_path) if d.file_path else None
+    p = resolve_ged_path(d.file_path, d.company_id)
     file_size = p.stat().st_size if (p and p.exists()) else 0
     ocr_data = json.loads(d.ocr_summary or "{}")
     if isinstance(ocr_data, dict):
@@ -559,7 +660,12 @@ def _serialize_supplier_rule(r: SupplierOcrRule) -> dict:
 
 
 @router.get("/companies/{company_id}/v3/ged")
-def api_list_ged(company_id: int, folder: Optional[str] = None, db: Session = Depends(get_db)):
+def api_list_ged(
+    company_id: int,
+    folder: Optional[str] = None,
+    fiscal_year_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+):
     all_docs = (
         db.query(GedDocument)
         .filter(GedDocument.company_id == company_id)
@@ -575,9 +681,14 @@ def api_list_ged(company_id: int, folder: Optional[str] = None, db: Session = De
                 "journal_code": (e.journal_code or "").upper(),
                 "ecriture_num": e.ecriture_num,
                 "total_ttc": round(sum(float(l.debit or 0.0) for l in e.lines), 2),
+                "status": e.status,
             }
     dup_map = compute_company_ged_duplicates_map(all_docs)
-    docs = [d for d in all_docs if d.folder == folder] if folder else all_docs
+    docs = all_docs
+    if folder:
+        docs = [d for d in docs if d.folder == folder]
+    if fiscal_year_id is not None:
+        docs = [d for d in docs if d.fiscal_year_id is None or d.fiscal_year_id == fiscal_year_id]
     out = []
     for d in docs:
         try:
@@ -587,7 +698,10 @@ def api_list_ged(company_id: int, folder: Optional[str] = None, db: Session = De
         except Exception:
             ocr_dict = {}
         dir_info = _compute_doc_direction_info(d, ocr_dict, company, entry_by_id)
-        out.append(_serialize_ged_doc(d, dup_map.get(d.id), dir_info))
+        ser = _serialize_ged_doc(d, dup_map.get(d.id), dir_info)
+        ser["fiscal_year_id"] = d.fiscal_year_id
+        ser["linked_entry_status"] = entry_by_id.get(d.linked_entry_id, {}).get("status") if d.linked_entry_id else None
+        out.append(ser)
     return out
 
 
@@ -601,15 +715,18 @@ def api_fix_ged_directions(
     company_id: int,
     payload: Optional[GedFixDirectionsReq] = None,
     x_zl_actor: Optional[str] = Header(default=None),
+    x_zl_role: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
     actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    role = (x_zl_role or "EXPERT_COMPTABLE").strip()
     return audit_and_fix_ged_directions(
         db,
         company_id,
         apply_fix=True,
         doc_ids=payload.doc_ids if payload else None,
         actor_name=actor,
+        actor_role=role,
     )
 
 
@@ -622,11 +739,52 @@ async def api_upload_ged(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
+    if fiscal_year_id is not None and (folder or "ANNUEL").upper() == "ANNUEL":
+        fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+        if not fy:
+            raise HTTPException(status_code=404, detail="Exercice introuvable.")
+        if fy.is_closed:
+            raise HTTPException(status_code=400, detail="Exercice clôturé : dépôt de document annuel interdit.")
     raw = await file.read()
     doc = save_ged_document(db, company_id, fiscal_year_id, folder, category, file.filename or "document.pdf", file.content_type or "application/pdf", raw, run_ocr=(category.upper() in ("FACTURE", "ACHATS", "VENTES")))
     all_docs = db.query(GedDocument).filter(GedDocument.company_id == company_id).all()
     dup_map = compute_company_ged_duplicates_map(all_docs)
-    return _serialize_ged_doc(doc, dup_map.get(doc.id))
+    ser = _serialize_ged_doc(doc, dup_map.get(doc.id))
+    ser["fiscal_year_id"] = doc.fiscal_year_id
+    return ser
+
+
+@router.post("/companies/{company_id}/v3/ged/{doc_id}/re-ocr")
+def api_re_ocr_ged(company_id: int, doc_id: int, db: Session = Depends(get_db)):
+    from ..services.ocr_engine import extract_invoice_with_free_ocr
+
+    doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
+    p = resolve_ged_path(doc.file_path, company_id) if doc else None
+    if not doc or not p or not p.exists():
+        raise HTTPException(status_code=404, detail="Fichier GED introuvable.")
+    company = db.query(Company).filter(Company.id == company_id).first()
+    raw_bytes = p.read_bytes()
+    ocr = extract_invoice_with_free_ocr(
+        raw_bytes,
+        doc.filename or "document.pdf",
+        db=db,
+        company_name=company.name if company else "",
+        company_siren=company.siren if company else "",
+        upload_category=doc.category or "",
+    )
+    try:
+        prev = json.loads(doc.ocr_summary or "{}")
+    except Exception:
+        prev = {}
+    for k in ("file_sha256", "duplicate_decision", "duplicate_kept_ids"):
+        if k in prev:
+            ocr[k] = prev[k]
+    doc.ocr_summary = json.dumps(ocr, ensure_ascii=False)
+    if not doc.linked_entry_id and doc.status != "ARCHIVEE":
+        doc.status = "A_VALIDER" if is_ged_doc_prefilled(ocr) else "A_TRAITER"
+    db.commit()
+    db.refresh(doc)
+    return _serialize_ged_doc(doc)
 
 
 @router.patch("/companies/{company_id}/v3/ged/{doc_id}")
@@ -648,43 +806,105 @@ def api_update_ged(company_id: int, doc_id: int, payload: GedUpdateReq, db: Sess
 
 
 @router.post("/companies/{company_id}/v3/ged/{doc_id}/attach")
-def api_attach_ged(company_id: int, doc_id: int, payload: GedAttachReq, db: Session = Depends(get_db)):
+def api_attach_ged(
+    company_id: int,
+    doc_id: int,
+    payload: GedAttachReq,
+    x_zl_actor: Optional[str] = Header(default=None),
+    x_zl_role: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
     doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Pièce GED introuvable.")
     entry = db.query(JournalEntry).filter(JournalEntry.id == payload.entry_id, JournalEntry.company_id == company_id).first()
     if not entry:
         raise HTTPException(status_code=404, detail="Écriture comptable introuvable.")
+    fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
+    if fy and fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : rattachement interdit.")
     doc.linked_entry_id = entry.id
     doc.status = "RATTACHEE"
+    append_audit_block(
+        db,
+        company_id=company_id,
+        event_type="GED_ATTACH",
+        reference=entry.ecriture_num,
+        payload={"doc_id": doc.id, "filename": doc.filename, "entry_id": entry.id},
+        actor_name=(x_zl_actor or "Claire Moreau (EC)").strip(),
+        actor_role=(x_zl_role or "EXPERT_COMPTABLE").strip(),
+    )
     db.commit()
     db.refresh(doc)
     return _serialize_ged_doc(doc)
 
 
 @router.post("/companies/{company_id}/v3/ged/{doc_id}/detach")
-def api_detach_ged(company_id: int, doc_id: int, db: Session = Depends(get_db)):
+def api_detach_ged(
+    company_id: int,
+    doc_id: int,
+    x_zl_actor: Optional[str] = Header(default=None),
+    x_zl_role: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
     doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Pièce GED introuvable.")
+    old_eid = doc.linked_entry_id
+    if old_eid:
+        entry = db.query(JournalEntry).filter(JournalEntry.id == old_eid, JournalEntry.company_id == company_id).first()
+        if entry:
+            fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
+            if fy and fy.is_closed:
+                raise HTTPException(status_code=400, detail="Exercice clôturé : détachement interdit.")
+            if (entry.status or "").upper() == "VALIDE":
+                raise HTTPException(status_code=400, detail="Intangibilité PAF (Art. L.102 B LPF) : impossible de détacher un justificatif d'une écriture validée.")
     doc.linked_entry_id = None
     try:
         ocr_data = json.loads(doc.ocr_summary or "{}")
     except Exception:
         ocr_data = {}
     doc.status = "A_VALIDER" if is_ged_doc_prefilled(ocr_data) else "A_TRAITER"
+    append_audit_block(
+        db,
+        company_id=company_id,
+        event_type="GED_DETACH",
+        reference=f"GED-{doc.id}",
+        payload={"doc_id": doc.id, "filename": doc.filename, "old_entry_id": old_eid},
+        actor_name=(x_zl_actor or "Claire Moreau (EC)").strip(),
+        actor_role=(x_zl_role or "EXPERT_COMPTABLE").strip(),
+    )
     db.commit()
     db.refresh(doc)
     return _serialize_ged_doc(doc)
 
 
 @router.delete("/companies/{company_id}/v3/ged/{doc_id}")
-def api_delete_ged(company_id: int, doc_id: int, db: Session = Depends(get_db)):
+def api_delete_ged(
+    company_id: int,
+    doc_id: int,
+    x_zl_actor: Optional[str] = Header(default=None),
+    x_zl_role: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
     doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Pièce GED introuvable.")
     if doc.linked_entry_id:
         raise HTTPException(status_code=400, detail="Détachez d'abord la pièce de son écriture avant de la supprimer.")
+    if doc.fiscal_year_id:
+        fy = db.query(FiscalYear).filter(FiscalYear.id == doc.fiscal_year_id).first()
+        if fy and fy.is_closed:
+            raise HTTPException(status_code=400, detail="Exercice clôturé : suppression d'archive GED interdite.")
+    append_audit_block(
+        db,
+        company_id=company_id,
+        event_type="GED_DELETE",
+        reference=f"GED-{doc.id}",
+        payload={"doc_id": doc.id, "filename": doc.filename},
+        actor_name=(x_zl_actor or "Claire Moreau (EC)").strip(),
+        actor_role=(x_zl_role or "EXPERT_COMPTABLE").strip(),
+    )
     _delete_ged_doc_row_and_files(db, doc)
     return {"deleted": True, "id": doc_id}
 
@@ -704,6 +924,14 @@ def api_ged_duplicate_decision(
         raise HTTPException(status_code=404, detail="Pièce GED introuvable.")
 
     if decision == "DELETE":
+        if doc.linked_entry_id:
+            linked_e = db.query(JournalEntry).filter(JournalEntry.id == doc.linked_entry_id, JournalEntry.company_id == company_id).first()
+            if linked_e:
+                fy_e = db.query(FiscalYear).filter(FiscalYear.id == linked_e.fiscal_year_id).first()
+                if fy_e and fy_e.is_closed:
+                    raise HTTPException(status_code=400, detail="Exercice clôturé : suppression de doublon interdite.")
+                if (linked_e.status or "").upper() == "VALIDE":
+                    raise HTTPException(status_code=400, detail="Intangibilité PAF : pièce rattachée à une écriture validée.")
         if doc.linked_entry_id and not payload.detach_if_linked:
             raise HTTPException(
                 status_code=400,
@@ -713,6 +941,13 @@ def api_ged_duplicate_decision(
             doc.linked_entry_id = None
             doc.status = "A_TRAITER"
             db.flush()
+        append_audit_block(
+            db,
+            company_id=company_id,
+            event_type="GED_DUPLICATE_DELETE",
+            reference=f"GED-{doc.id}",
+            payload={"doc_id": doc.id, "filename": doc.filename},
+        )
         _delete_ged_doc_row_and_files(db, doc)
         return {"decision": "DELETE", "deleted": True, "id": doc_id}
 
@@ -744,12 +979,18 @@ def api_ged_duplicate_decision(
 @router.post("/companies/{company_id}/v3/ged/auto-match")
 def api_auto_match_ged(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
     """Rapprochement automatique sûr des pièces GED 'À traiter' avec les écritures comptables par montant TTC unique."""
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not fy:
+        raise HTTPException(status_code=404, detail="Exercice introuvable.")
+    if fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : rapprochement automatique interdit.")
     pending_docs = (
         db.query(GedDocument)
         .filter(
             GedDocument.company_id == company_id,
             GedDocument.linked_entry_id.is_(None),
             GedDocument.status.in_(["A_TRAITER", "A_VALIDER", None]),
+            (GedDocument.fiscal_year_id == fiscal_year_id) | (GedDocument.fiscal_year_id.is_(None)),
         )
         .all()
     )
@@ -801,6 +1042,12 @@ async def api_upload_ged_batch(
     files: List[UploadFile] = File(...),
     db: Session = Depends(get_db),
 ):
+    if fiscal_year_id is not None and (folder or "ANNUEL").upper() == "ANNUEL":
+        fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+        if not fy:
+            raise HTTPException(status_code=404, detail="Exercice introuvable.")
+        if fy.is_closed:
+            raise HTTPException(status_code=400, detail="Exercice clôturé : dépôt par lot interdit.")
     saved_docs = []
     for f in files:
         raw = await f.read()
@@ -828,15 +1075,18 @@ def api_book_ged_batch(
     company_id: int,
     payload: GedBatchBookReq,
     x_zl_actor: Optional[str] = Header(default=None),
+    x_zl_role: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
     actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    role = (x_zl_role or "EXPERT_COMPTABLE").strip()
     return book_ged_documents_batch(
         db=db,
         company_id=company_id,
         fiscal_year_id=payload.fiscal_year_id,
         items=[it.model_dump() for it in payload.items],
         actor_name=actor,
+        actor_role=role,
     )
 
 
@@ -883,24 +1133,28 @@ def api_delete_supplier_rule(company_id: int, rule_id: int, db: Session = Depend
 @router.get("/companies/{company_id}/v3/ged/{doc_id}/file")
 def api_download_ged_file(company_id: int, doc_id: int, db: Session = Depends(get_db)):
     doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
-    if not doc or not Path(doc.file_path).exists():
+    p = resolve_ged_path(doc.file_path, company_id) if doc else None
+    if not doc or not p or not p.exists():
         raise HTTPException(status_code=404, detail="Fichier GED introuvable.")
     media_type = (doc.mime_type or "").strip()
     if not media_type or media_type == "application/octet-stream":
         media_type = mimetypes.guess_type(doc.filename or "")[0] or "application/pdf"
+    # Sécurité XSS : forcer attachment sur les fichiers SVG
+    is_svg = "svg" in media_type.lower() or (doc.filename or "").lower().endswith(".svg")
     return FileResponse(
-        doc.file_path,
+        str(p),
         media_type=media_type,
         filename=doc.filename,
-        content_disposition_type="inline",
-        headers={"Cache-Control": "private, max-age=60"},
+        content_disposition_type="attachment" if is_svg else "inline",
+        headers={"Cache-Control": "private, max-age=60", "X-Content-Type-Options": "nosniff"},
     )
 
 
 @router.get("/companies/{company_id}/v3/ged/{doc_id}/preview-info")
 def api_ged_preview_info(company_id: int, doc_id: int, db: Session = Depends(get_db)):
     doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
-    if not doc or not Path(doc.file_path).exists():
+    p = resolve_ged_path(doc.file_path, company_id) if doc else None
+    if not doc or not p or not p.exists():
         raise HTTPException(status_code=404, detail="Fichier GED introuvable.")
     media_type = (doc.mime_type or "").strip()
     if not media_type or media_type == "application/octet-stream":
@@ -922,7 +1176,7 @@ def api_ged_preview_info(company_id: int, doc_id: int, db: Session = Depends(get
             "filename": doc.filename,
             "mime_type": media_type,
         }
-    pages = render_ged_pdf_preview_pages(doc.id, Path(doc.file_path), max_pages=10)
+    pages = render_ged_pdf_preview_pages(doc.id, p, max_pages=10, company_id=company_id)
     return {
         "kind": "pdf",
         "page_count": len(pages),
@@ -937,9 +1191,10 @@ def api_ged_preview_page(company_id: int, doc_id: int, page_num: int, db: Sessio
     if page_num < 1:
         raise HTTPException(status_code=404, detail="Numéro de page invalide.")
     doc = db.query(GedDocument).filter(GedDocument.id == doc_id, GedDocument.company_id == company_id).first()
-    if not doc or not Path(doc.file_path).exists():
+    p = resolve_ged_path(doc.file_path, company_id) if doc else None
+    if not doc or not p or not p.exists():
         raise HTTPException(status_code=404, detail="Fichier GED introuvable.")
-    pages = render_ged_pdf_preview_pages(doc.id, Path(doc.file_path), max_pages=max(10, page_num))
+    pages = render_ged_pdf_preview_pages(doc.id, p, max_pages=max(10, page_num), company_id=company_id)
     if page_num > len(pages) or not pages[page_num - 1].exists():
         raise HTTPException(status_code=404, detail="Page d'aperçu introuvable.")
     return FileResponse(
@@ -1482,6 +1737,7 @@ class ExpenseReq(BaseModel):
     description: str
     km_distance: float = 0.0
     vehicle_cv: int = 5
+    is_electric: bool = False
     amount_ttc: float = 0.0
     tva_recoverable: float = 0.0
 
@@ -1515,7 +1771,9 @@ def api_get_governance(company_id: int, fiscal_year_id: int = Query(...), db: Se
         .all()
     )
     fx = compute_fx_revaluation(db, company_id, fiscal_year_id)
-    conso = compute_group_consolidation(db, millesime=2025)
+    fy_obj = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    conso_millesime = fy_obj.millesime if fy_obj else 2025
+    conso = compute_group_consolidation(db, millesime=conso_millesime)
     lab = get_or_create_lab(db, company_id)
     return {
         "expenses": [
@@ -1550,14 +1808,35 @@ def api_get_governance(company_id: int, fiscal_year_id: int = Query(...), db: Se
 
 @router.post("/companies/{company_id}/v3/expenses")
 def api_add_expense(company_id: int, payload: ExpenseReq, db: Session = Depends(get_db)):
-    amt = compute_ik_amount(payload.km_distance, payload.vehicle_cv) if payload.expense_type == "IK" else payload.amount_ttc
-    tva = 0.0 if payload.expense_type == "IK" else payload.tva_recoverable
+    fy = db.query(FiscalYear).filter(FiscalYear.id == payload.fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not fy:
+        raise HTTPException(status_code=404, detail="Exercice introuvable.")
+    if fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : ajout NDF interdit.")
+    etype = (payload.expense_type or "REPAS").strip().upper()
+    if etype == "IK":
+        if (payload.km_distance or 0.0) <= 0:
+            raise HTTPException(status_code=400, detail="La distance kilométrique doit être strictement positive.")
+        is_elec = bool(getattr(payload, "is_electric", False))
+        amt = compute_ik_amount(payload.km_distance, payload.vehicle_cv, is_electric=is_elec)
+        tva = 0.0
+    else:
+        amt = round(float(payload.amount_ttc or 0.0), 2)
+        if amt <= 0:
+            raise HTTPException(status_code=400, detail="Le montant TTC doit être strictement positif.")
+        # Règle fiscale FR : pas de TVA récupérable sur hôtel/transport/IK
+        if etype in ("HOTEL", "TRANSPORT"):
+            tva = 0.0
+        else:
+            tva = round(float(payload.tva_recoverable or 0.0), 2)
+            if tva < 0 or tva >= amt:
+                raise HTTPException(status_code=400, detail="TVA récupérable invalide.")
     rep = ExpenseReport(
         company_id=company_id,
         fiscal_year_id=payload.fiscal_year_id,
         employee_name=payload.employee_name,
         report_date=payload.report_date,
-        expense_type=payload.expense_type,
+        expense_type=etype,
         description=payload.description,
         km_distance=payload.km_distance,
         vehicle_cv=payload.vehicle_cv,
@@ -1567,7 +1846,22 @@ def api_add_expense(company_id: int, payload: ExpenseReq, db: Session = Depends(
     db.add(rep)
     db.commit()
     db.refresh(rep)
-    return {"id": rep.id, "amount_ttc": rep.amount_ttc}
+    return {"id": rep.id, "amount_ttc": rep.amount_ttc, "tva_recoverable": rep.tva_recoverable}
+
+
+@router.delete("/companies/{company_id}/v3/expenses/{rep_id}")
+def api_delete_expense(company_id: int, rep_id: int, db: Session = Depends(get_db)):
+    rep = db.query(ExpenseReport).filter(ExpenseReport.id == rep_id, ExpenseReport.company_id == company_id).first()
+    if not rep:
+        raise HTTPException(status_code=404, detail="Note de frais introuvable.")
+    if rep.status == "COMPTABILISE":
+        raise HTTPException(status_code=400, detail="Impossible de supprimer une note de frais déjà comptabilisée.")
+    fy = db.query(FiscalYear).filter(FiscalYear.id == rep.fiscal_year_id).first()
+    if fy and fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : suppression interdite.")
+    db.delete(rep)
+    db.commit()
+    return {"deleted": True, "id": rep_id}
 
 
 @router.post("/companies/{company_id}/v3/expenses/{rep_id}/book")
@@ -1577,10 +1871,30 @@ def api_book_expense(company_id: int, rep_id: int, db: Session = Depends(get_db)
 
 @router.post("/companies/{company_id}/v3/fx")
 def api_add_fx(company_id: int, payload: FxOpReq, db: Session = Depends(get_db)):
+    fy = db.query(FiscalYear).filter(FiscalYear.id == payload.fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not fy:
+        raise HTTPException(status_code=404, detail="Exercice introuvable.")
+    if fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : ajout d'opération devise interdit.")
+    if payload.amount_fx <= 0 or payload.booking_rate <= 0 or payload.closing_rate <= 0:
+        raise HTTPException(status_code=400, detail="Le montant en devise et les taux de change doivent être strictement positifs.")
     op = FxOperation(company_id=company_id, **payload.model_dump())
     db.add(op)
     db.commit()
     return {"id": op.id, "reference": op.reference}
+
+
+@router.delete("/companies/{company_id}/v3/fx/{op_id}")
+def api_delete_fx(company_id: int, op_id: int, db: Session = Depends(get_db)):
+    op = db.query(FxOperation).filter(FxOperation.id == op_id, FxOperation.company_id == company_id).first()
+    if not op:
+        raise HTTPException(status_code=404, detail="Opération devise introuvable.")
+    fy = db.query(FiscalYear).filter(FiscalYear.id == op.fiscal_year_id).first()
+    if fy and fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : suppression interdite.")
+    db.delete(op)
+    db.commit()
+    return {"deleted": True, "id": op_id}
 
 
 @router.post("/companies/{company_id}/v3/fx/book-conversion")
@@ -1589,7 +1903,13 @@ def api_book_fx(company_id: int, fiscal_year_id: int = Query(...), db: Session =
 
 
 @router.put("/companies/{company_id}/v3/lab")
-def api_update_lab(company_id: int, payload: LabUpdateReq, db: Session = Depends(get_db)):
+def api_update_lab(
+    company_id: int,
+    payload: LabUpdateReq,
+    x_zl_actor: Optional[str] = Header(default=None),
+    x_zl_role: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
     lab = get_or_create_lab(db, company_id)
     lab.beneficial_owner = payload.beneficial_owner
     lab.rbe_verified = payload.rbe_verified
@@ -1601,6 +1921,15 @@ def api_update_lab(company_id: int, payload: LabUpdateReq, db: Session = Depends
     lab.risk_score = min(100, score)
     lab.vigilance_level = "RENFORCEE" if score >= 50 else ("NORMALE" if score >= 20 else "SIMPLIFIEE")
     lab.updated_at = datetime.utcnow()
+    append_audit_block(
+        db,
+        company_id=company_id,
+        event_type="LAB_KYC_UPDATE",
+        reference=f"LAB-{company_id}",
+        payload={"vigilance_level": lab.vigilance_level, "risk_score": lab.risk_score, "rbe_verified": lab.rbe_verified},
+        actor_name=(x_zl_actor or "Claire Moreau (EC)").strip(),
+        actor_role=(x_zl_role or "EXPERT_COMPTABLE").strip(),
+    )
     db.commit()
     return {"risk_score": lab.risk_score, "vigilance_level": lab.vigilance_level}
 
@@ -1608,6 +1937,8 @@ def api_update_lab(company_id: int, payload: LabUpdateReq, db: Session = Depends
 @router.get("/companies/{company_id}/v3/lab/pdf")
 def api_lab_pdf(company_id: int, db: Session = Depends(get_db)):
     company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Dossier introuvable.")
     lab = get_or_create_lab(db, company_id)
     pdf = build_table_pdf(
         title="FICHE DE VIGILANCE LAB / KYC (NORME OEC)",
@@ -1632,7 +1963,7 @@ class AccountRevisionReq(BaseModel):
     note: Optional[str] = None
     client_question: Optional[str] = None
     client_answer: Optional[str] = None
-    reviewed_by: str = "Claire Moreau (EC)"
+    reviewed_by: Optional[str] = None
 
 
 class ReclassifyLineReq(BaseModel):
@@ -1647,6 +1978,8 @@ class RevisionOdReq(BaseModel):
     label: str
     amount_ht: float
     tva_rate: float = 0.0
+    auto_extourne_n1: bool = True
+    direction: str = "CREDIT_ACCOUNT"
 
 
 @router.get("/companies/{company_id}/v3/revision/accounts/{account_num}")
@@ -1667,8 +2000,11 @@ def api_patch_account_revision(
     fiscal_year_id: int = Query(...),
     comp_aux_num: Optional[str] = Query(None),
     payload: AccountRevisionReq = ...,
+    x_zl_actor: Optional[str] = Header(default=None),
+    x_zl_role: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
+    actor = (payload.reviewed_by or x_zl_actor or "Claire Moreau (EC)").strip()
     return update_account_revision_state(
         db,
         company_id,
@@ -1678,8 +2014,9 @@ def api_patch_account_revision(
         note=payload.note,
         client_question=payload.client_question,
         client_answer=payload.client_answer,
-        reviewed_by=payload.reviewed_by,
+        reviewed_by=actor,
         comp_aux_num=comp_aux_num,
+        role=x_zl_role,
     )
 
 
@@ -1701,12 +2038,23 @@ def api_point_all(
 
 
 @router.post("/companies/{company_id}/v3/revision/lines/{line_id}/reclassify")
-def api_reclassify_line(company_id: int, line_id: int, payload: ReclassifyLineReq, db: Session = Depends(get_db)):
-    return reclassify_single_line(db, company_id, line_id, payload.new_account_num)
+def api_reclassify_line(
+    company_id: int,
+    line_id: int,
+    payload: ReclassifyLineReq,
+    x_zl_actor: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    return reclassify_single_line(db, company_id, line_id, payload.new_account_num, actor_name=(x_zl_actor or "Cabinet").strip())
 
 
 @router.post("/companies/{company_id}/v3/revision/od")
-def api_post_revision_od(company_id: int, payload: RevisionOdReq, db: Session = Depends(get_db)):
+def api_post_revision_od(
+    company_id: int,
+    payload: RevisionOdReq,
+    x_zl_actor: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
     return post_revision_od_for_account(
         db,
         company_id,
@@ -1717,6 +2065,9 @@ def api_post_revision_od(company_id: int, payload: RevisionOdReq, db: Session = 
         payload.label,
         payload.amount_ht,
         payload.tva_rate,
+        auto_extourne_n1=payload.auto_extourne_n1,
+        direction=payload.direction,
+        actor_name=(x_zl_actor or "Cabinet").strip(),
     )
 
 

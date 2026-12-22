@@ -920,7 +920,7 @@ def load_modular_schemas(year: int, pack_names: Optional[List[str]] = None) -> D
         if isinstance(forms, dict):
             for fc, fschema in forms.items():
                 merged[fc] = fschema
-    return merged
+    return _ensure_stock_production_zones(merged)
 
 
 def _bootstrap_files():
@@ -965,6 +965,46 @@ def _ensure_plaquette_registry_entries(forms_registry: List[dict]) -> List[dict]
     return reg
 
 
+def _ensure_stock_production_zones(tables_schema: Dict[str, dict]) -> Dict[str, dict]:
+    """Ajoute de manière non destructive les zones officielles 71x/72x (FM/FN sur 2052-SD, 222/224/226 sur 2033-B-SD)."""
+    if not isinstance(tables_schema, dict):
+        return tables_schema
+
+    f2052 = tables_schema.get("2052-SD")
+    if isinstance(f2052, dict) and isinstance(f2052.get("fields"), list):
+        fields_2052 = f2052["fields"]
+        if not any(fld.get("zone_code") == "FM" for fld in fields_2052):
+            fm_field = {"zone_code": "FM", "column": "MONTANT", "label": "Production stockée (71)", "type": "NUMERIC", "pcg_rules": [{"prefixes": ["71"], "side": "CREDIT"}]}
+            fn_field = {"zone_code": "FN", "column": "MONTANT", "label": "Production immobilisée (72)", "type": "NUMERIC", "pcg_rules": [{"prefixes": ["72"], "side": "CREDIT"}]}
+            fl_idx = next((idx for idx, fld in enumerate(fields_2052) if fld.get("zone_code") == "FL"), -1)
+            ins_idx = fl_idx + 1 if fl_idx >= 0 else 0
+            fields_2052.insert(ins_idx, fm_field)
+            fields_2052.insert(ins_idx + 1, fn_field)
+        for fld in fields_2052:
+            if fld.get("zone_code") == "FR" and fld.get("formula") == "FL + FO + FQ":
+                fld["formula"] = "FL + FM + FN + FO + FQ"
+
+    f2033b = tables_schema.get("2033-B-SD")
+    if isinstance(f2033b, dict) and isinstance(f2033b.get("fields"), list):
+        fields_2033b = f2033b["fields"]
+        if not any(fld.get("zone_code") == "222" for fld in fields_2033b):
+            z222 = {"zone_code": "222", "column": "MONTANT", "label": "Production stockée (71)", "type": "NUMERIC", "pcg_rules": [{"prefixes": ["71"], "side": "CREDIT"}]}
+            z224 = {"zone_code": "224", "column": "MONTANT", "label": "Production immobilisée (72)", "type": "NUMERIC", "pcg_rules": [{"prefixes": ["72"], "side": "CREDIT"}]}
+            z226 = {"zone_code": "226", "column": "MONTANT", "label": "Subventions d'exploitation reçues (74)", "type": "NUMERIC", "pcg_rules": [{"prefixes": ["74"], "side": "CREDIT"}]}
+            old_224_idx = next((idx for idx, fld in enumerate(fields_2033b) if fld.get("zone_code") == "224"), -1)
+            if old_224_idx >= 0:
+                fields_2033b[old_224_idx:old_224_idx + 1] = [z222, z224, z226]
+            else:
+                z218_idx = next((idx for idx, fld in enumerate(fields_2033b) if fld.get("zone_code") == "218"), -1)
+                ins_idx = z218_idx + 1 if z218_idx >= 0 else 0
+                fields_2033b[ins_idx:ins_idx] = [z222, z224, z226]
+        for fld in fields_2033b:
+            if fld.get("zone_code") == "232" and fld.get("formula") == "210 + 218 + 224 + 230":
+                fld["formula"] = "210 + 218 + 222 + 224 + 226 + 230"
+
+    return tables_schema
+
+
 def _load_all() -> Dict[int, dict]:
     _bootstrap_files()
     result: Dict[int, dict] = {}
@@ -992,6 +1032,7 @@ def _load_all() -> Dict[int, dict]:
                     for fc, fschema in forms_s.items():
                         if fc not in obj["tables_schema"]:
                             obj["tables_schema"][fc] = fschema
+            _ensure_stock_production_zones(obj["tables_schema"])
             result[yr] = obj
         except Exception:
             continue
@@ -1119,5 +1160,3 @@ def compute_is_french(resultat_fiscal: float, millesime: int, pme_eligible: bool
 def compute_corporate_tax_is(resultat_fiscal: float, millesime: int, pme_eligible: bool = True) -> dict:
     return compute_is_french(resultat_fiscal, millesime, pme_eligible)
 
-
-MILLESIMES = DEFAULT_MILLESIMES

@@ -11,6 +11,8 @@ else:
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "zlcompta.db"
+DOSSIERS_DIR = DATA_DIR / "dossiers"
+DOSSIERS_DIR.mkdir(parents=True, exist_ok=True)
 BACKUPS_DIR = DATA_DIR / "backups"
 BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
 LOGS_DIR = DATA_DIR / "logs"

@@ -60,7 +60,10 @@ def test_entries_list_and_unletter_handle_null_ecriture_let():
     with TestClient(app) as client:
         companies = client.get("/api/companies").json()
         cid = companies[0]["id"]
-        fy_id = companies[0]["fiscal_years"][0]["id"]
+        fy_id = next(
+            (f["id"] for f in companies[0]["fiscal_years"] if f["millesime"] == 2025),
+            companies[0]["fiscal_years"][0]["id"],
+        )
 
         created = client.post(
             f"/api/companies/{cid}/entries",
@@ -155,7 +158,10 @@ def test_ged_inline_preview_ocr_invoice_number_and_auto_book():
     with TestClient(app) as client:
         companies = client.get("/api/companies").json()
         cid = companies[0]["id"]
-        fy_id = companies[0]["fiscal_years"][0]["id"]
+        fy_id = next(
+            (f["id"] for f in companies[0]["fiscal_years"] if f["millesime"] == 2025),
+            companies[0]["fiscal_years"][0]["id"],
+        )
 
         # Dépôt vrai PDF dans la GED
         up = client.post(
@@ -274,7 +280,10 @@ def test_ged_duplicate_detection_keep_and_delete_decisions():
     with TestClient(app) as client:
         companies = client.get("/api/companies").json()
         cid = companies[0]["id"]
-        fy_id = companies[0]["fiscal_years"][0]["id"]
+        fy_id = next(
+            (f["id"] for f in companies[0]["fiscal_years"] if f["millesime"] == 2025),
+            companies[0]["fiscal_years"][0]["id"],
+        )
 
         # 1. Dépôt original -> pas un doublon
         r1 = client.post(

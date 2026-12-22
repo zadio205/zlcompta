@@ -141,6 +141,7 @@ export const SaisiePieceModal: React.FC<Props> = ({
   const [gedSearch, setGedSearch] = useState('')
   const [quitConfirm, setQuitConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [lastFailedLines, setLastFailedLines] = useState<PLigne[] | null>(null)
   const [previewDoc, setPreviewDoc] = useState<any | null>(null)
 
   const refs = {
@@ -240,8 +241,15 @@ export const SaisiePieceModal: React.FC<Props> = ({
   )
 
   const years = useMemo(() => {
-    const set = new Set<string>([fy.start_date.slice(0, 4), fy.end_date.slice(0, 4)])
-    return Array.from(set).sort()
+    const startY = parseInt(fy.start_date.slice(0, 4), 10)
+    const endY = parseInt(fy.end_date.slice(0, 4), 10)
+    const out: string[] = []
+    if (Number.isFinite(startY) && Number.isFinite(endY) && endY >= startY) {
+      for (let y = startY; y <= endY; y += 1) out.push(String(y))
+    } else {
+      out.push(fy.start_date.slice(0, 4), fy.end_date.slice(0, 4))
+    }
+    return Array.from(new Set(out)).sort()
   }, [fy.start_date, fy.end_date])
 
   const focus = (f: Champ) => {
@@ -354,17 +362,32 @@ export const SaisiePieceModal: React.FC<Props> = ({
 
   const savePiece = async (ls: PLigne[]) => {
     const dt = `${ym}-${pad2(ls[0].jour)}`
+    if (dt < fy.start_date || dt > fy.end_date) {
+      setLastFailedLines(ls)
+      setMsg({ kind: 'err', text: `Date hors exercice (${dt} non comprise entre ${fy.start_date} et ${fy.end_date}).` })
+      focus('jour')
+      return
+    }
     const mainLib = ls.find((l) => l.comp_aux_num)?.line_label || ls[0].line_label || 'Écriture comptable'
     setLines(ls)
+    setLastFailedLines(null)
     setBusy(true)
     try {
-      // Auto-create any unknown PCG account cleanly
+      // Auto-create any unknown PCG account cleanly with accurate category
       const missingAccounts = Array.from(new Set(ls.map((l) => l.account_num).filter((c) => !planMap.has(c))))
+      const inferCategory = (accNum: string) => {
+        if (accNum.startsWith('6')) return 'CHARGE'
+        if (accNum.startsWith('7')) return 'PRODUIT'
+        if (accNum.startsWith('1')) return 'PASSIF'
+        if (accNum.startsWith('2') || accNum.startsWith('3') || accNum.startsWith('5')) return 'ACTIF'
+        if (accNum.startsWith('41') || accNum.startsWith('4456') || accNum.startsWith('486')) return 'ACTIF'
+        return 'PASSIF'
+      }
       for (const accNum of missingAccounts) {
         await api.createAccount(company.id, {
           number: accNum,
           label: `Compte ${accNum}`,
-          category: accNum.startsWith('6') ? 'CHARGE' : accNum.startsWith('7') ? 'PRODUIT' : 'TIERS',
+          category: inferCategory(accNum),
         })
       }
 
@@ -403,10 +426,11 @@ export const SaisiePieceModal: React.FC<Props> = ({
       setLines([])
       setAttachedDocs([])
       setPieceRef('')
+      setLastFailedLines(null)
       setCur(blank(ls[0].jour))
       focus('jour')
     } catch (err: any) {
-      setCur(blank(ls[0].jour))
+      setLastFailedLines(ls)
       setMsg({ kind: 'err', text: err.message || 'Erreur lors de l’enregistrement de la pièce.' })
       focus('compte')
     } finally {
@@ -414,10 +438,16 @@ export const SaisiePieceModal: React.FC<Props> = ({
     }
   }
 
-  // Ventilation TVA automatique en mode pièce (comme MZC Expert)
-  const ventilerTva = (base: Omit<PLigne, 'debit' | 'credit'>, montant: number, reste: number, vente: boolean): PLigne[] => {
-    const cTva = vente ? '445710' : base.account_num.startsWith('2') ? '445620' : '445660'
-    const side = (v: number) => (vente ? { debit: 0, credit: v } : { debit: v, credit: 0 })
+  // Ventilation TVA automatique en mode pièce (factures ET avoirs)
+  const ventilerTva = (
+    base: Omit<PLigne, 'debit' | 'credit'>,
+    montant: number,
+    reste: number,
+    isCreditSide: boolean,
+    isSaleJournal: boolean
+  ): PLigne[] => {
+    const cTva = isSaleJournal ? '445710' : base.account_num.startsWith('2') ? '445620' : '445660'
+    const side = (v: number) => (isCreditSide ? { debit: 0, credit: v } : { debit: v, credit: 0 })
     if (!taux || reste <= 0) return [{ ...base, ...side(montant) }]
     if (Math.abs(montant - reste) <= 0.02) {
       const ht = round2(reste / (1 + taux / 100))
@@ -470,11 +500,16 @@ export const SaisiePieceModal: React.FC<Props> = ({
       comp_aux_lib: r.comp_aux_lib,
       line_label: cur.lib.trim() || r.label || r.account_num,
     }
-    const achatLine = isAchat && db > 0 && /^[26]/.test(r.account_num)
-    const venteLine = isVente && cr > 0 && /^7/.test(r.account_num)
+    const achatDebit = isAchat && db > 0 && /^[26]/.test(r.account_num)
+    const achatAvoirCredit = isAchat && cr > 0 && /^[26]/.test(r.account_num)
+    const venteCredit = isVente && cr > 0 && /^7/.test(r.account_num)
+    const venteAvoirDebit = isVente && db > 0 && /^7/.test(r.account_num)
+    const autoTva = achatDebit || achatAvoirCredit || venteCredit || venteAvoirDebit
+    const isCreditSide = venteCredit || achatAvoirCredit
+    const resteToVent = isCreditSide ? solde : -solde
     const added =
-      taux > 0 && (achatLine || venteLine)
-        ? ventilerTva(base, db || cr, achatLine ? -solde : solde, venteLine)
+      taux > 0 && autoTva
+        ? ventilerTva(base, db || cr, resteToVent, isCreditSide, isVente)
         : [{ ...base, debit: db, credit: cr }]
 
     const nextLines = [...lines, ...added]
@@ -689,14 +724,18 @@ export const SaisiePieceModal: React.FC<Props> = ({
   const pickGedDoc = async (d: any) => {
     const o = d.ocr_data || {}
     if (attachTargetEntry) {
-      await api.attachGedDoc(company.id, d.id, attachTargetEntry.id)
-      setDocPick(false)
-      setAttachTargetEntry(null)
-      setMsg({
-        kind: 'ok',
-        text: `Document « ${d.filename} » rattaché à ${attachTargetEntry.ecriture_num} ✓`,
-      })
-      await onSaved()
+      try {
+        await api.attachGedDoc(company.id, d.id, attachTargetEntry.id)
+        setDocPick(false)
+        setAttachTargetEntry(null)
+        setMsg({
+          kind: 'ok',
+          text: `Document « ${d.filename} » rattaché à ${attachTargetEntry.ecriture_num} ✓`,
+        })
+        await onSaved()
+      } catch (err: any) {
+        setMsg({ kind: 'err', text: err?.message || 'Erreur lors du rattachement du document.' })
+      }
       return
     }
     setAttachedDocs((prev) => (prev.some((x) => x.id === d.id) ? prev : [...prev, d]))
@@ -1299,6 +1338,15 @@ export const SaisiePieceModal: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {lastFailedLines && !busy && (
+              <button
+                type="button"
+                onClick={() => void savePiece(lastFailedLines)}
+                className="px-3 py-1.5 rounded-lg bg-pistache-600 text-white font-bold cursor-pointer hover:bg-pistache-700"
+              >
+                Réessayer l’enregistrement
+              </button>
+            )}
             {lines.length > 0 && (
               <button
                 type="button"

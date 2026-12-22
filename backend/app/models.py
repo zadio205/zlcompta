@@ -206,6 +206,10 @@ class BankConnection(Base):
     account_num = Column(String(20), default="512000")
     config_domain = Column(String(150), default="")  # Powens domain or jedeclare login@jedeclare.com
     config_client_id = Column(String(150), default="")
+    config_client_secret = Column(String(200), default="")
+    access_token = Column(Text, default="")
+    powens_account_id = Column(String(80), default="")
+    redirect_uri = Column(String(300), default="")
     webhook_secret = Column(String(150), default="zlcompta-local-hmac-secret")
     status = Column(String(30), default="CONNECTED")  # CONNECTED, SCA_REQUIRED, DISCONNECTED
     last_sync_at = Column(DateTime, nullable=True)
@@ -958,3 +962,20 @@ class McpCallLog(Base):
     error_message = Column(Text, default="")
     duration_ms = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class AiWorkflowProposal(Base):
+    """Proposition persistée de workflow autonome Palier 2 (simulation → validation 1 clic)."""
+    __tablename__ = "ai_workflow_proposals"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    workflow_type = Column(String(40), nullable=False, index=True)  # GED_BATCH | REVISION_PREP
+    status = Column(String(20), default="PENDING", index=True)  # PENDING | APPLIED | REJECTED
+    title = Column(String(250), nullable=False, default="")
+    summary_json = Column(Text, default="{}")
+    items_json = Column(Text, default="[]")
+    result_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    decided_at = Column(DateTime, nullable=True)

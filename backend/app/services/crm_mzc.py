@@ -80,15 +80,6 @@ ORIGINE_LABELS = {
     "autre": "Autre",
 }
 
-DECLENCHEUR_LABELS = {
-    "prospect_cree": "Nouveau prospect créé",
-    "opportunite_gagnee": "Opportunité gagnée",
-    "proposition_envoyee": "Proposition envoyée",
-    "proposition_acceptee": "Proposition acceptée",
-    "facture_en_retard": "Facture client en retard",
-    "reclamation_ouverte": "Réclamation client ouverte",
-}
-
 
 def _norm(s: Optional[str]) -> str:
     txt = (s or "").strip().lower()

@@ -33,6 +33,7 @@ export const SCREENS = [
   ['Benford & Chaîne PAF', 'audit'],
   ['Clôture Continue & Cash', 'cloture-continue'],
   ['Carbone & Bilan CARE', 'carbone'],
+  ['Veille réglementaire', 'veille'],
 ];
 
 const browser = await chromium.launch();

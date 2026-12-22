@@ -379,7 +379,8 @@ export const SaisieGuideeModal: React.FC<Props> = ({
     }
 
     const imp = matchedCode || matchedName ? findImputation(matchedCode, matchedName, String(o.siren || ''), nextType) : null
-    const acc = o.rule_matched && imp ? imp.compte : (o.suggested_account || (nextType === 'vente' ? '706000' : imp?.compte || '607000'))
+    const defaultFallback = nextType === 'vente' || nextType === 'avoir_vente' ? '706000' : imp?.compte || '607000'
+    const acc = o.rule_matched && imp ? imp.compte : (o.suggested_account || defaultFallback)
     const rate = o.tva_rate !== undefined && o.tva_rate !== null ? Number(o.tva_rate) : (imp?.taux ?? 20)
     const rawHt = Number(o.amount_ht || 0)
     const rawTva = Number(o.amount_tva || 0)
@@ -495,16 +496,19 @@ export const SaisieGuideeModal: React.FC<Props> = ({
       tva_rate?: number
     }> = []
     const side = (v: number, credit: boolean) => (credit ? { debit: 0, credit: v } : { debit: v, credit: 0 })
+    const isImmoPurchase =
+      T.partyType === 'FOURNISSEUR' && lines.some((l) => l.c.trim().startsWith('2') && (pa(l.ht) > 0 || pa(l.ttc) > 0))
+    const collectif = isImmoPurchase ? '404000' : T.collectif
     if (sum.ttc > 0) {
       out.push({
-        account_num: T.collectif,
+        account_num: collectif,
         comp_aux_num: tiersCode || '',
         comp_aux_lib: nomTiers,
         line_label: libelle,
         ...side(sum.ttc, T.tiersCredit),
       })
     }
-    const byTva = new Map<string, number>()
+    const byTva = new Map<string, { acc: string; rate: number; amt: number }>()
     for (const l of lines) {
       const c = l.c.trim()
       const htVal = pa(l.ht)
@@ -519,14 +523,18 @@ export const SaisieGuideeModal: React.FC<Props> = ({
       }
       if (tvaVal > 0) {
         const tvaAcc = T.partyType === 'FOURNISSEUR' && c.startsWith('2') ? '445620' : T.tvaAccount
-        byTva.set(tvaAcc, round2((byTva.get(tvaAcc) || 0) + tvaVal))
+        const key = `${tvaAcc}|${l.taux}`
+        const prev = byTva.get(key)
+        if (prev) prev.amt = round2(prev.amt + tvaVal)
+        else byTva.set(key, { acc: tvaAcc, rate: l.taux, amt: tvaVal })
       }
     }
-    for (const [acc, amt] of byTva.entries()) {
+    for (const item of byTva.values()) {
       out.push({
-        account_num: acc,
-        line_label: `TVA — ${libelle}`,
-        ...side(amt, !T.tiersCredit),
+        account_num: item.acc,
+        line_label: `TVA ${item.rate}% — ${libelle}`,
+        ...side(item.amt, !T.tiersCredit),
+        tva_rate: item.rate,
       })
     }
     return out
@@ -534,11 +542,17 @@ export const SaisieGuideeModal: React.FC<Props> = ({
 
   const errors: string[] = []
   if (!nomTiers) errors.push(`Choisissez ou créez un ${T.partyType === 'FOURNISSEUR' ? 'fournisseur' : 'client'}.`)
-  if (!ttc || ttc <= 0) errors.push('Saisissez le montant TTC de la facture.')
+  if (!date || date < fy.start_date || date > fy.end_date) {
+    errors.push(`La date de la facture doit être dans l’exercice (${fy.start_date} → ${fy.end_date}).`)
+  }
+  if (!ttc || ttc <= 0) errors.push('Saisissez le montant TTC positif de la facture.')
   if (ttc > 0 && Math.abs(reste) > 0.01) {
     errors.push(`Ventilation incomplète : ${fmtEur(Math.abs(reste))} ${reste > 0 ? 'restent à ventiler' : 'ventilés en trop'}.`)
   }
   lines.forEach((l, i) => {
+    if (pa(l.ht) < 0 || pa(l.tva) < 0 || pa(l.ttc) < 0) {
+      errors.push(`Ligne ${i + 1} : montants négatifs interdits (utilisez « Avoir »).`)
+    }
     if ((pa(l.ht) || pa(l.tva)) && !/^\d{6,10}$/.test(l.c.trim())) {
       errors.push(`Ligne ${i + 1} : numéro de compte PCG invalide (6 chiffres min).`)
     }
@@ -630,6 +644,7 @@ export const SaisieGuideeModal: React.FC<Props> = ({
           name: newTiers.nom,
           siren: tiersSiren,
         })
+        setNewTiers(null)
       }
 
       const pieceRefVal = numero.trim() || `${T.journal}-${Date.now().toString().slice(-4)}`
@@ -651,6 +666,7 @@ export const SaisieGuideeModal: React.FC<Props> = ({
 
       const normTiersSiren = tiersSiren.replace(/\D/g, '').slice(0, 9)
       const normCompanySiren = (company.siren || '').replace(/\D/g, '').slice(0, 9)
+      let ruleWarning = ''
       if (memo && normTiersSiren.length === 9 && normTiersSiren !== normCompanySiren && lines[0]?.c.trim()) {
         try {
           await api.upsertSupplierOcrRule(company.id, {
@@ -660,12 +676,16 @@ export const SaisieGuideeModal: React.FC<Props> = ({
             default_journal_code: T.journal,
             default_tva_rate: lines[0].taux,
           })
-        } catch {
-          // Non-bloquant
+        } catch (ruleErr: any) {
+          ruleWarning = `Écriture créée, mais la mémorisation de la règle OCR a échoué : ${ruleErr?.message || 'erreur'}`
         }
       }
 
       await onSaved()
+      if (ruleWarning) {
+        setErrMsg(ruleWarning)
+        return
+      }
       if (openNext && nextPendingDoc) {
         openDocInForm(nextPendingDoc)
         return
@@ -678,20 +698,27 @@ export const SaisieGuideeModal: React.FC<Props> = ({
     }
   }
 
+  const saveHandlerRef = useRef(handleSave)
+  saveHandlerRef.current = handleSave
+  const tOpenRef = useRef(tOpen)
+  tOpenRef.current = tOpen
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault()
-        void handleSave(true, false)
+        void saveHandlerRef.current(false, false)
       }
-      if (e.key === 'Escape' && !tOpen) {
+      if (e.key === 'Escape' && !tOpenRef.current) {
         e.preventDefault()
-        onClose()
+        onCloseRef.current()
       }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  })
+  }, [])
 
   const lab = T.partyType === 'FOURNISSEUR' ? 'Fournisseur' : 'Client'
   const impInfo = tiersCode ? findImputation(tiersCode, nomTiers, tiersSiren) : null
@@ -1344,7 +1371,7 @@ export const SaisieGuideeModal: React.FC<Props> = ({
                 {errors[0]} {errors.length > 1 ? `(+${errors.length - 1})` : ''}
               </span>
             ) : (
-              <span className="text-[#5c7361]">Ctrl + Entrée : valider • Échap : fermer</span>
+              <span className="text-[#5c7361]">Ctrl + Entrée : brouillard • Échap : fermer</span>
             )}
           </div>
 

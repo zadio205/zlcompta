@@ -112,6 +112,82 @@ def get_ocr_engine_status() -> dict:
     }
 
 
+def _parse_facturx_xml_bytes(xml_bytes: bytes) -> Optional[dict]:
+    """Parse un flux XML Factur-X / ZUGFeRD (CII) en dictionnaire structuré."""
+    try:
+        root = ET.fromstring(xml_bytes)
+
+        def _find_text(tags: tuple[str, ...]) -> str:
+            for el in root.iter():
+                local = el.tag.split("}")[-1]
+                if local in tags and el.text and el.text.strip():
+                    return el.text.strip()
+            return ""
+
+        inv_num = _find_text(("ID",))
+        type_code = _find_text(("TypeCode",))
+        is_credit_note = type_code == "381"
+        ht_str = _find_text(("TaxBasisTotalAmount", "LineTotalAmount"))
+        tva_str = _find_text(("TaxTotalAmount",))
+        ttc_str = _find_text(("GrandTotalAmount", "DuePayableAmount"))
+        supplier = ""
+        siren = ""
+        buyer_name = ""
+        buyer_siren = ""
+        for el in root.iter():
+            local = el.tag.split("}")[-1]
+            if local == "SellerTradeParty":
+                for sub in el.iter():
+                    sl = sub.tag.split("}")[-1]
+                    if sl == "Name" and sub.text and not supplier:
+                        supplier = sub.text.strip()
+                    elif sl == "ID" and sub.text:
+                        digits = re.sub(r"\D", "", sub.text)
+                        if len(digits) in (9, 14) and not siren:
+                            siren = digits[:9]
+            elif local == "BuyerTradeParty":
+                for sub in el.iter():
+                    sl = sub.tag.split("}")[-1]
+                    if sl == "Name" and sub.text and not buyer_name:
+                        buyer_name = sub.text.strip()
+                    elif sl == "ID" and sub.text:
+                        digits = re.sub(r"\D", "", sub.text)
+                        if len(digits) in (9, 14) and not buyer_siren:
+                            buyer_siren = digits[:9]
+        if not (ttc_str or ht_str):
+            return None
+        ht = abs(round(float(ht_str.replace(",", ".")), 2)) if ht_str else 0.0
+        tva = abs(round(float(tva_str.replace(",", ".")), 2)) if tva_str else 0.0
+        ttc = abs(round(float(ttc_str.replace(",", ".")), 2)) if ttc_str else round(ht + tva, 2)
+        rate = round((tva / ht) * 100.0, 2) if ht > 0 and tva >= 0 else 20.0
+        raw_dt = _find_text(("DateTimeString",))
+        issue_date = (
+            f"{raw_dt[0:4]}-{raw_dt[4:6]}-{raw_dt[6:8]}"
+            if len(raw_dt) == 8 and raw_dt.isdigit()
+            else str(date.today())
+        )
+        return {
+            "ocr_engine": "facturx_xml",
+            "ocr_confidence": 1.0,
+            "invoice_number": inv_num or f"FX-{date.today().strftime('%Y%m%d')}",
+            "siren": siren,
+            "issuer_name": supplier or "Fournisseur Factur-X",
+            "issuer_siren": siren,
+            "buyer_name": buyer_name,
+            "buyer_siren": buyer_siren,
+            "supplier_name": supplier or "Fournisseur Factur-X",
+            "issue_date": issue_date,
+            "amount_ht": ht,
+            "amount_tva": tva,
+            "amount_ttc": ttc,
+            "tva_rate": rate,
+            "is_credit_note": is_credit_note,
+            "raw_excerpt": f"[Factur-X XML] {supplier} — {'Avoir' if is_credit_note else 'Facture'} {inv_num} — TTC {ttc:.2f} €",
+        }
+    except Exception:
+        return None
+
+
 def _extract_facturx_xml_from_pdf(file_bytes: bytes) -> Optional[dict]:
     """Tente d'extraire les données exactes d'un PDF/A-3 hybride Factur-X / ZUGFeRD."""
     try:
@@ -133,72 +209,7 @@ def _extract_facturx_xml_from_pdf(file_bytes: bytes) -> Optional[dict]:
                         break
             if not xml_bytes:
                 return None
-            root = ET.fromstring(xml_bytes)
-
-            def _find_text(tags: tuple[str, ...]) -> str:
-                for el in root.iter():
-                    local = el.tag.split("}")[-1]
-                    if local in tags and el.text and el.text.strip():
-                        return el.text.strip()
-                return ""
-
-            inv_num = _find_text(("ID",))
-            ht_str = _find_text(("TaxBasisTotalAmount", "LineTotalAmount"))
-            tva_str = _find_text(("TaxTotalAmount",))
-            ttc_str = _find_text(("GrandTotalAmount", "DuePayableAmount"))
-            supplier = ""
-            siren = ""
-            buyer_name = ""
-            buyer_siren = ""
-            for el in root.iter():
-                local = el.tag.split("}")[-1]
-                if local == "SellerTradeParty":
-                    for sub in el.iter():
-                        sl = sub.tag.split("}")[-1]
-                        if sl == "Name" and sub.text and not supplier:
-                            supplier = sub.text.strip()
-                        elif sl == "ID" and sub.text:
-                            digits = re.sub(r"\D", "", sub.text)
-                            if len(digits) in (9, 14) and not siren:
-                                siren = digits[:9]
-                elif local == "BuyerTradeParty":
-                    for sub in el.iter():
-                        sl = sub.tag.split("}")[-1]
-                        if sl == "Name" and sub.text and not buyer_name:
-                            buyer_name = sub.text.strip()
-                        elif sl == "ID" and sub.text:
-                            digits = re.sub(r"\D", "", sub.text)
-                            if len(digits) in (9, 14) and not buyer_siren:
-                                buyer_siren = digits[:9]
-            if not (ttc_str or ht_str):
-                return None
-            ht = round(float(ht_str.replace(",", ".")), 2) if ht_str else 0.0
-            tva = round(float(tva_str.replace(",", ".")), 2) if tva_str else 0.0
-            ttc = round(float(ttc_str.replace(",", ".")), 2) if ttc_str else round(ht + tva, 2)
-            rate = round((tva / ht) * 100.0, 1) if ht > 0 and tva >= 0 else 20.0
-            raw_dt = _find_text(("DateTimeString",))
-            issue_date = (
-                f"{raw_dt[0:4]}-{raw_dt[4:6]}-{raw_dt[6:8]}"
-                if len(raw_dt) == 8 and raw_dt.isdigit()
-                else str(date.today())
-            )
-            return {
-                "ocr_engine": "facturx_xml",
-                "ocr_confidence": 1.0,
-                "invoice_number": inv_num or f"FX-{date.today().strftime('%Y%m%d')}",
-                "siren": siren,
-                "issuer_name": supplier or "Fournisseur Factur-X",
-                "issuer_siren": siren,
-                "buyer_name": buyer_name,
-                "buyer_siren": buyer_siren,
-                "supplier_name": supplier or "Fournisseur Factur-X",
-                "issue_date": issue_date,
-                "amount_ht": ht,
-                "amount_tva": tva,
-                "amount_ttc": ttc,
-                "tva_rate": rate,
-                "raw_excerpt": f"[Factur-X XML] {supplier} — Facture {inv_num} — TTC {ttc:.2f} €",
-            }
+            return _parse_facturx_xml_bytes(xml_bytes)
     except Exception:
         return None
 
@@ -348,33 +359,38 @@ def _parse_amount_fr(raw: str) -> Optional[float]:
     s = re.sub(r"[\s\u00a0\u202f]", "", raw or "").replace(",", ".")
     try:
         val = float(s)
-        return round(val, 2) if val >= 0 else None
+        return round(abs(val), 2)
     except ValueError:
         return None
 
 
 def _parse_french_date_from_text(text: str) -> str:
     # DD/MM/YYYY ou DD-MM-YYYY
-    m1 = re.search(r"\b(\d{2})[/\-\.](\d{2})[/\-\.](20\d{2})\b", text)
-    if m1:
+    for m1 in re.finditer(r"\b(\d{2})[/\-\.](\d{2})[/\-\.](20\d{2})\b", text):
         dd, mm, yy = int(m1.group(1)), int(m1.group(2)), int(m1.group(3))
-        if 1 <= mm <= 12 and 1 <= dd <= 31:
-            return f"{yy:04d}-{mm:02d}-{dd:02d}"
+        try:
+            return date(yy, mm, dd).isoformat()
+        except ValueError:
+            continue
     # YYYY-MM-DD
-    m2 = re.search(r"\b(20\d{2})-(\d{2})-(\d{2})\b", text)
-    if m2:
-        return m2.group(0)
+    for m2 in re.finditer(r"\b(20\d{2})-(\d{2})-(\d{2})\b", text):
+        try:
+            return date.fromisoformat(m2.group(0)).isoformat()
+        except ValueError:
+            continue
     # 15 juin 2025
-    m3 = re.search(
+    for m3 in re.finditer(
         r"\b(\d{1,2})\s+(" + "|".join(_FRENCH_MONTHS.keys()) + r")\.?\s+(20\d{2})\b",
         text,
         re.IGNORECASE,
-    )
-    if m3:
+    ):
         dd = int(m3.group(1))
-        mm = _FRENCH_MONTHS.get(m3.group(2).lower(), "01")
+        mm = int(_FRENCH_MONTHS.get(m3.group(2).lower(), "01"))
         yy = int(m3.group(3))
-        return f"{yy:04d}-{mm}-{dd:02d}"
+        try:
+            return date(yy, mm, dd).isoformat()
+        except ValueError:
+            continue
     return str(date.today())
 
 
@@ -678,13 +694,13 @@ def parse_french_invoice_fields(
 ) -> dict:
     """Parseur expert de factures françaises (émetteur, destinataire, sens Achat/Vente, montants)."""
     issuer, buyer, body_zone = _extract_issuer_and_buyer(text, filename)
-    is_credit_note = bool(re.search(r"(?im)^\s*(?:AVOIR|FACTURE\s+D['’]AVOIR|NOTE\s+DE\s+CR[ÉE]DIT)\b", text or ""))
+    is_credit_note = bool(re.search(r"(?im)\b(?:AVOIR|FACTURE\s+D['’]AVOIR|NOTE\s+DE\s+CR[ÉE]DIT|CREDIT\s+NOTE)\b", text or ""))
 
     # Numéro de facture (recherche sur la même ligne uniquement, avec chiffre obligatoire)
     invoice_number = extract_invoice_number_from_text(text, filename)
 
-    # Montants étiquetés (HT / TVA / TTC)
-    amt_pat = r"(\d{1,3}(?:[\s\u00a0\u202f]\d{3})*[.,]\d{2})\s*(?:€|EUR)?"
+    # Montants étiquetés (HT / TVA / TTC — accepte aussi un signe négatif pour les avoirs)
+    amt_pat = r"(-?\d{1,3}(?:[\s\u00a0\u202f]\d{3})*[.,]\d{2})\s*(?:€|EUR)?"
     ttc_m = re.search(r"(?:NET\s*[ÀA]\s*PAYER|TOTAL\s*TTC|MONTANT\s*TTC|TTC)\s*[:=]?\s*" + amt_pat, text, re.IGNORECASE)
     ht_m = re.search(r"(?:TOTAL\s*HT|MONTANT\s*HT|SOUS[- ]TOTAL\s*HT|BASE\s*HT)\s*[:=]?\s*" + amt_pat, text, re.IGNORECASE)
     tva_m = re.search(
@@ -692,6 +708,9 @@ def parse_french_invoice_fields(
         text,
         re.IGNORECASE,
     )
+
+    if ttc_m and ttc_m.group(1).strip().startswith("-"):
+        is_credit_note = True
 
     all_amounts = sorted(
         set(a for m in re.findall(amt_pat, text) if (a := _parse_amount_fr(m)) is not None and a > 0)
@@ -701,38 +720,53 @@ def parse_french_invoice_fields(
     ht = _parse_amount_fr(ht_m.group(1)) if ht_m else None
     tva = _parse_amount_fr(tva_m.group(1)) if tva_m else None
 
+    has_zero_tva_mention = bool(
+        re.search(
+            r"(?:tva\s+non\s+applicable|art\.?\s*293\s*b|exon[ée]r[ée]|autoliquidation|franchise\s+en\s+base|\btva\s*[:=]?\s*0(?:[.,]0+)?\s*%)",
+            text or "",
+            re.IGNORECASE,
+        )
+    )
+
     if ttc is None and ht is not None and tva is not None:
         ttc = round(ht + tva, 2)
     elif ttc is None:
-        ttc = all_amounts[-1] if all_amounts else 1200.0
+        # Ne JAMAIS inventer un montant fantôme 1200 € si le document n'a aucun montant lisible
+        ttc = all_amounts[-1] if all_amounts else 0.0
 
-    if ht is None:
-        if tva is not None and ttc >= tva:
-            ht = round(ttc - tva, 2)
-        else:
-            # Cherche un montant HT cohérent avec les taux légaux français (Métropole, DOM, Corse)
-            found_ht = None
-            for rate in (0.20, 0.13, 0.10, 0.085, 0.055, 0.021, 0.0175, 0.0105, 0.009):
-                for cand in all_amounts:
-                    if abs(cand * (1.0 + rate) - ttc) <= 0.15:
-                        found_ht = cand
+    if ttc <= 0:
+        ht = 0.0
+        tva = 0.0
+        tva_rate = 0.0 if has_zero_tva_mention else 20.0
+    else:
+        if ht is None:
+            if tva is not None and ttc >= tva:
+                ht = round(ttc - tva, 2)
+            elif has_zero_tva_mention:
+                ht = ttc
+                tva = 0.0
+            else:
+                found_ht = None
+                for rate in (0.20, 0.13, 0.10, 0.085, 0.055, 0.021, 0.0175, 0.0105, 0.009):
+                    for cand in all_amounts:
+                        if abs(cand * (1.0 + rate) - ttc) <= 0.15:
+                            found_ht = cand
+                            break
+                    if found_ht is not None:
                         break
-                if found_ht is not None:
+                ht = found_ht if found_ht is not None else round(ttc / 1.20, 2)
+
+        if tva is None:
+            tva = round(max(0.0, ttc - ht), 2)
+
+        tva_rate = round((tva / ht) * 100.0, 2) if ht > 0 else (0.0 if has_zero_tva_mention else 20.0)
+        legal_rates = (20.0, 13.0, 10.0, 8.5, 5.5, 2.1, 1.75, 1.05, 0.9, 0.0)
+        if tva_rate not in legal_rates:
+            for legal in legal_rates:
+                tol = 0.12 if legal <= 2.5 else 0.35
+                if abs(tva_rate - legal) <= tol:
+                    tva_rate = legal
                     break
-            ht = found_ht if found_ht is not None else round(ttc / 1.20, 2)
-
-    if tva is None:
-        tva = round(max(0.0, ttc - ht), 2)
-
-    tva_rate = round((tva / ht) * 100.0, 2) if ht > 0 else 20.0
-    legal_rates = (20.0, 13.0, 10.0, 8.5, 5.5, 2.1, 1.75, 1.05, 0.9, 0.0)
-    if tva_rate not in legal_rates:
-        # Snap au taux légal français le plus proche avec tolérance serrée sur les petits taux DOM/Corse
-        for legal in legal_rates:
-            tol = 0.12 if legal <= 2.5 else 0.35
-            if abs(tva_rate - legal) <= tol:
-                tva_rate = legal
-                break
 
     base_parsed = {
         "ocr_engine": engine,
@@ -781,6 +815,18 @@ def extract_invoice_with_free_ocr(
     -> Raffinement optionnel par l'Agent IA connecté (si activé).
     """
     low = (filename or "").lower()
+    if low.endswith(".xml") or file_bytes.lstrip()[:5] == b"<?xml":
+        fx = _parse_facturx_xml_bytes(file_bytes)
+        if fx:
+            fx.setdefault("rule_matched", False)
+            return resolve_invoice_direction(
+                fx,
+                company_name=company_name,
+                company_siren=company_siren,
+                upload_category=upload_category,
+                body_text=fx.get("raw_excerpt", ""),
+                issuer_text=fx.get("issuer_name", ""),
+            )
     if low.endswith(".pdf") or file_bytes[:5] == b"%PDF-":
         fx = _extract_facturx_xml_from_pdf(file_bytes)
         if fx:
@@ -814,6 +860,14 @@ def extract_invoice_with_free_ocr(
             if ai_refined:
                 parsed.update(ai_refined)
                 parsed["ocr_engine"] = f"{engine}+ai_llm"
+                parsed = resolve_invoice_direction(
+                    parsed,
+                    company_name=company_name,
+                    company_siren=company_siren,
+                    upload_category=upload_category,
+                    body_text=text,
+                    issuer_text=parsed.get("issuer_name", ""),
+                )
         except Exception:
             pass
 

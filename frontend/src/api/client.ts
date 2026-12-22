@@ -24,7 +24,56 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return res.json()
 }
 
+export async function downloadBlobFromUrl(url: string, fallbackFilename: string): Promise<void> {
+  const res = await fetch(url, {
+    headers: {
+      'X-ZL-Actor': currentActor.name,
+      'X-ZL-Role': currentActor.role,
+    },
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }))
+    throw new Error(err.detail || `Erreur téléchargement (${res.status})`)
+  }
+  let filename = fallbackFilename
+  const disp = res.headers.get('content-disposition') || ''
+  const utf8Match = disp.match(/filename\*=UTF-8''([^;]+)/i)
+  const plainMatch = disp.match(/filename="?([^";]+)"?/i)
+  if (utf8Match?.[1]) {
+    try {
+      filename = decodeURIComponent(utf8Match[1])
+    } catch {
+      filename = utf8Match[1]
+    }
+  } else if (plainMatch?.[1]) {
+    filename = plainMatch[1]
+  }
+  const blob = await res.blob()
+  const blobUrl = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = blobUrl
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 5000)
+}
+
 export const api = {
+  // Document généré par l'assistant IA (url renvoyée par l'outil generer_document : /api/ai/documents/<jeton>)
+  downloadAiDocument: (url: string, filename: string) =>
+    downloadBlobFromUrl(`${API_BASE}${url.replace(/^\/api(?=\/)/, '')}`, filename),
+  listAiWorkflowProposals: (companyId: number, fiscalYearId?: number | null) =>
+    request<any[]>(
+      `/ai/workflows/proposals?company_id=${companyId}${fiscalYearId ? `&fiscal_year_id=${fiscalYearId}` : ''}`
+    ),
+  applyAiWorkflowProposal: (proposalId: number, selectedActions?: string[]) =>
+    request<any>(`/ai/workflows/proposals/${proposalId}/apply`, {
+      method: 'POST',
+      body: JSON.stringify(selectedActions ? { selected_actions: selectedActions } : {}),
+    }),
+  rejectAiWorkflowProposal: (proposalId: number) =>
+    request<any>(`/ai/workflows/proposals/${proposalId}/reject`, { method: 'POST' }),
   // Serveur MCP (connecteur assistants IA)
   getMcpInfo: () => request<any>('/mcp/info'),
   listMcpTokens: () => request<any[]>('/mcp/tokens'),
@@ -72,6 +121,12 @@ export const api = {
   createAccount: (companyId: number, data: { number: string; label: string; category?: string; tva_default_rate?: number }) =>
     request<any>(`/companies/${companyId}/accounts`, { method: 'POST', body: JSON.stringify(data) }),
   listJournals: (companyId: number) => request<any[]>(`/companies/${companyId}/journals`),
+  createJournal: (companyId: number, data: { code: string; label: string; journal_type: string }) =>
+    request<any>(`/companies/${companyId}/journals`, { method: 'POST', body: JSON.stringify(data) }),
+  updateJournal: (companyId: number, code: string, data: { code: string; label: string; journal_type: string }) =>
+    request<any>(`/companies/${companyId}/journals/${encodeURIComponent(code)}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteJournal: (companyId: number, code: string) =>
+    request<any>(`/companies/${companyId}/journals/${encodeURIComponent(code)}`, { method: 'DELETE' }),
   listEntries: (companyId: number, fyId: number, journalCode?: string) =>
     request<any[]>(
       `/companies/${companyId}/entries?fiscal_year_id=${fyId}${journalCode ? `&journal_code=${journalCode}` : ''}`
@@ -109,17 +164,23 @@ export const api = {
   // Financial Statements, PDFs, FEC & Closing
   getStatements: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/financial-statements?fiscal_year_id=${fyId}`),
-  getStatementPdfUrl: (companyId: number, fyId: number, docType: string) =>
-    `${API_BASE}/companies/${companyId}/statements/pdf/${docType}?fiscal_year_id=${fyId}`,
-  getFecDownloadUrl: (
+  downloadStatementPdf: (companyId: number, fyId: number, docType: string, filename?: string) =>
+    downloadBlobFromUrl(
+      `${API_BASE}/companies/${companyId}/statements/pdf/${docType}?fiscal_year_id=${fyId}`,
+      filename || `${docType}-${companyId}-${fyId}.pdf`
+    ),
+  downloadFecFile: (
     companyId: number,
     fyId: number,
     includeDocuments = false,
     naming: 'piece_ref' | 'original' = 'piece_ref'
   ) =>
-    `${API_BASE}/companies/${companyId}/fec/download?fiscal_year_id=${fyId}${
-      includeDocuments ? `&include_documents=true&naming=${naming}` : ''
-    }`,
+    downloadBlobFromUrl(
+      `${API_BASE}/companies/${companyId}/fec/download?fiscal_year_id=${fyId}${
+        includeDocuments ? `&include_documents=true&naming=${naming}` : ''
+      }`,
+      includeDocuments ? `FEC_documents_${companyId}_${fyId}.zip` : `FEC_${companyId}_${fyId}.txt`
+    ),
   validateFec: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/fec/validate?fiscal_year_id=${fyId}`),
   getPreClose: (companyId: number, fyId: number) =>
@@ -132,12 +193,48 @@ export const api = {
     request<any>(`/companies/${companyId}/assets/full?fiscal_year_id=${fyId}`),
   createAsset: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/continuous/assets`, { method: 'POST', body: JSON.stringify(data) }),
+  updateAsset: (companyId: number, assetId: number, data: any) =>
+    request<any>(`/companies/${companyId}/assets/${assetId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteAsset: (companyId: number, assetId: number, fyId?: number) =>
+    request<any>(`/companies/${companyId}/assets/${assetId}${fyId ? `?fiscal_year_id=${fyId}` : ''}`, { method: 'DELETE' }),
+  bookAssetDepreciations: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/assets/book-depreciations?fiscal_year_id=${fyId}`, { method: 'POST' }),
   disposeAsset: (companyId: number, assetId: number, data: any) =>
     request<any>(`/companies/${companyId}/assets/${assetId}/dispose`, { method: 'POST', body: JSON.stringify(data) }),
-  getAssetPdfUrl: (companyId: number, fyId: number, reportType: string) =>
-    `${API_BASE}/companies/${companyId}/assets/pdf/${reportType}?fiscal_year_id=${fyId}`,
-  getAssetImportTemplateUrl: (companyId: number) =>
-    `${API_BASE}/companies/${companyId}/assets/import-template`,
+  downloadAssetPdf: async (companyId: number, fyId: number, reportType: string, filename?: string) => {
+    const res = await fetch(`${API_BASE}/companies/${companyId}/assets/pdf/${reportType}?fiscal_year_id=${fyId}`, {
+      headers: { 'X-ZL-Actor': currentActor.name, 'X-ZL-Role': currentActor.role },
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }))
+      throw new Error(err.detail || `Erreur téléchargement PDF (${res.status})`)
+    }
+    const blob = await res.blob()
+    const blobUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = blobUrl
+    link.download = filename || `immo-${reportType}-${companyId}.pdf`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000)
+  },
+  downloadAssetImportTemplate: async (companyId: number) => {
+    const res = await fetch(`${API_BASE}/companies/${companyId}/assets/import-template`)
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }))
+      throw new Error(err.detail || `Erreur téléchargement modèle CSV (${res.status})`)
+    }
+    const blob = await res.blob()
+    const blobUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = blobUrl
+    link.download = 'modele_immobilisations_zlcompta.csv'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000)
+  },
   importAssetsFile: (companyId: number, file: File) => {
     const fd = new FormData()
     fd.append('file', file)
@@ -145,20 +242,52 @@ export const api = {
   },
 
   // Banking (Powens & EBICS jedeclare)
-  getBankingState: (companyId: number, fyId: number) =>
-    request<any>(`/companies/${companyId}/banking/state?fiscal_year_id=${fyId}`),
+  getBankingState: (companyId: number, fyId: number, includeAllYears = false) =>
+    request<any>(`/companies/${companyId}/banking/state?fiscal_year_id=${fyId}${includeAllYears ? '&include_all_years=true' : ''}`),
+  createBankConnection: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/banking/connections`, { method: 'POST', body: JSON.stringify(data) }),
+  updateBankConnection: (companyId: number, connId: number, data: any) =>
+    request<any>(`/companies/${companyId}/banking/connections/${connId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  deleteBankConnection: (companyId: number, connId: number) =>
+    request<any>(`/companies/${companyId}/banking/connections/${connId}`, { method: 'DELETE' }),
+  getPowensWebviewUrl: (companyId: number, connId: number) =>
+    request<{ webview_url: string; mode: string }>(`/companies/${companyId}/banking/connections/${connId}/powens-webview-url`),
+  exchangePowensCode: (companyId: number, connId: number, code: string) =>
+    request<any>(`/companies/${companyId}/banking/connections/${connId}/powens-exchange-code`, {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
   syncBankConnection: (companyId: number, connId: number) =>
     request<any>(`/companies/${companyId}/banking/connections/${connId}/sync`, { method: 'POST' }),
-  importBankStatement: (companyId: number, formatType: string, file: File) => {
+  unreconcileBankTx: (companyId: number, txId: number) =>
+    request<any>(`/companies/${companyId}/banking/transactions/${txId}/unreconcile`, { method: 'POST' }),
+  importBankStatement: (companyId: number, formatType: string, file: File, connectionId?: number) => {
     const fd = new FormData()
     fd.append('file', file)
-    return request<any>(`/companies/${companyId}/banking/import-statement?format_type=${formatType}`, {
+    const connQ = connectionId ? `&connection_id=${connectionId}` : ''
+    return request<any>(`/companies/${companyId}/banking/import-statement?format_type=${formatType}${connQ}`, {
       method: 'POST',
       body: fd,
     })
   },
-  getBankReconciliationPdfUrl: (companyId: number, fyId: number) =>
-    `${API_BASE}/companies/${companyId}/banking/reconciliation/pdf?fiscal_year_id=${fyId}`,
+  downloadBankReconciliationPdf: async (companyId: number, fyId: number) => {
+    const res = await fetch(`${API_BASE}/companies/${companyId}/banking/reconciliation/pdf?fiscal_year_id=${fyId}`, {
+      headers: { 'X-ZL-Actor': currentActor.name, 'X-ZL-Role': currentActor.role },
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }))
+      throw new Error(err.detail || `Erreur téléchargement PDF (${res.status})`)
+    }
+    const blob = await res.blob()
+    const blobUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = blobUrl
+    link.download = `etat-rapprochement-bancaire-${companyId}.pdf`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000)
+  },
 
   // EDI & Full Tax Forms
   getTva: (companyId: number, fyId: number) =>
@@ -355,6 +484,20 @@ export const api = {
     request<any>(`/companies/${companyId}/continuous/run-depreciation?fiscal_year_id=${fyId}`, { method: 'POST' }),
   createCutoff: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/continuous/cutoff`, { method: 'POST', body: JSON.stringify(data) }),
+  // Veille réglementaire (fiscal, social, juridique, comptable, gestion, analytique)
+  getVeilleSources: () => request<any>('/veille/sources'),
+  getVeilleStatus: () => request<any>('/veille/status'),
+  refreshVeille: (sources?: string[]) =>
+    request<any>('/veille/refresh', { method: 'POST', body: JSON.stringify({ sources: sources || null }) }),
+  toggleVeilleSource: (sourceId: string, enabled: boolean) =>
+    request<any>(`/veille/sources/${sourceId}`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
+  searchVeille: (params: { q?: string; domaine?: string; depuis_jours?: number; limite?: number }) => {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v))
+    })
+    return request<any>(`/veille/articles?${qs.toString()}`)
+  },
   getCarbonCare: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/carbon-care?fiscal_year_id=${fyId}`),
   addCareItem: (companyId: number, data: any) =>
@@ -412,14 +555,40 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/revision/od`, { method: 'POST', body: JSON.stringify(data) }),
   generateTvaOd: (
     companyId: number,
-    data: { fiscal_year_id: number; mode: 'CA3' | 'REGULARISATION'; period_label?: string; od_date?: string }
+    data: {
+      fiscal_year_id: number
+      mode: 'CA3' | 'REGULARISATION'
+      period_label?: string
+      od_date?: string
+      period_code?: string
+      round_to_euro?: boolean
+    }
   ) =>
     request<any>(`/companies/${companyId}/v3/revision/tva/generate-od`, {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  getRevisionCyclePdfUrl: (companyId: number, fyId: number, cycleCode: string) =>
-    `${API_BASE}/companies/${companyId}/v3/revision/cycles/${cycleCode}/pdf?fiscal_year_id=${fyId}`,
+  downloadRevisionCyclePdf: async (companyId: number, fyId: number, cycleCode: string, filename?: string): Promise<void> => {
+    const res = await fetch(`${API_BASE}/companies/${companyId}/v3/revision/cycles/${cycleCode}/pdf?fiscal_year_id=${fyId}`, {
+      headers: {
+        'X-ZL-Actor': currentActor.name,
+        'X-ZL-Role': currentActor.role,
+      },
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }))
+      throw new Error(err.detail || `Erreur téléchargement PDF Cycle ${cycleCode} (${res.status})`)
+    }
+    const blob = await res.blob()
+    const blobUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = blobUrl
+    link.download = filename || `cycle-${cycleCode}-revision-${companyId}-${fyId}.pdf`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000)
+  },
   bookLoanInstallment: (companyId: number, loanId: number, fyId: number, installmentNum: number) =>
     request<any>(`/companies/${companyId}/v3/loans/${loanId}/book-installment?fiscal_year_id=${fyId}&installment_num=${installmentNum}`, {
       method: 'POST',
@@ -524,13 +693,18 @@ export const api = {
     }
     return request<any>(`/companies/${companyId}/v3/import-fec?fiscal_year_id=${fyId}`, { method: 'POST', body: fd })
   },
-  importPayroll: (companyId: number, data: any) =>
-    request<any>(`/companies/${companyId}/v3/import-payroll`, { method: 'POST', body: JSON.stringify(data) }),
   autoLettrage: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/v3/auto-lettrage?fiscal_year_id=${fyId}`, { method: 'POST' }),
 
-  listGed: (companyId: number, folder?: string) =>
-    request<any[]>(`/companies/${companyId}/v3/ged${folder ? `?folder=${folder}` : ''}`),
+  listGed: (companyId: number, folder?: string, fiscalYearId?: number) => {
+    const qs = new URLSearchParams()
+    if (folder) qs.set('folder', folder)
+    if (fiscalYearId) qs.set('fiscal_year_id', String(fiscalYearId))
+    const s = qs.toString()
+    return request<any[]>(`/companies/${companyId}/v3/ged${s ? `?${s}` : ''}`)
+  },
+  reOcrGedDocument: (companyId: number, docId: number) =>
+    request<any>(`/companies/${companyId}/v3/ged/${docId}/re-ocr`, { method: 'POST' }),
   uploadGed: (companyId: number, fyId: number, folder: string, category: string, file: File) => {
     const fd = new FormData()
     fd.append('file', file)
@@ -894,23 +1068,45 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/governance?fiscal_year_id=${fyId}`),
   addExpense: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/v3/expenses`, { method: 'POST', body: JSON.stringify(data) }),
+  deleteExpense: (companyId: number, repId: number) =>
+    request<any>(`/companies/${companyId}/v3/expenses/${repId}`, { method: 'DELETE' }),
   bookExpense: (companyId: number, repId: number) =>
     request<any>(`/companies/${companyId}/v3/expenses/${repId}/book`, { method: 'POST' }),
   addFx: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/v3/fx`, { method: 'POST', body: JSON.stringify(data) }),
+  deleteFxOp: (companyId: number, opId: number) =>
+    request<any>(`/companies/${companyId}/v3/fx/${opId}`, { method: 'DELETE' }),
   bookFxConversion: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/v3/fx/book-conversion?fiscal_year_id=${fyId}`, { method: 'POST' }),
   updateLab: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/v3/lab`, { method: 'PUT', body: JSON.stringify(data) }),
-  getLabPdfUrl: (companyId: number) => `${API_BASE}/companies/${companyId}/v3/lab/pdf`,
+  downloadLabPdf: (companyId: number, filename?: string) =>
+    downloadBlobFromUrl(
+      `${API_BASE}/companies/${companyId}/v3/lab/pdf`,
+      filename || `fiche-lab-kyc-${companyId}.pdf`
+    ),
 
   // Système, Production & Sauvegardes
   getSystemInfo: () => request<any>('/system/info'),
+  getDossiersStorage: () => request<any>('/system/dossiers/storage'),
+  migrateDossiersStorage: () => request<any>('/system/dossiers/migrate-storage', { method: 'POST' }),
   seedDemoCompanies: () => request<any>('/system/seed-demo', { method: 'POST' }),
   createLocalBackup: () => request<any>('/system/backup/create-local', { method: 'POST' }),
   getBackupDownloadUrl: (format: 'zip' | 'db' = 'zip') => `${API_BASE}/system/backup/download?format=${format}`,
-  getLocalBackupDownloadUrl: (filename: string) =>
-    `${API_BASE}/system/backups/${encodeURIComponent(filename)}`,
+  createDossiersLocalBackup: (companyIds: number[]) =>
+    request<any>('/system/backup/dossiers/create-local', {
+      method: 'POST',
+      body: JSON.stringify({ company_ids: companyIds }),
+    }),
+  getDossiersBackupDownloadUrl: (companyIds: number[]) =>
+    `${API_BASE}/system/backup/dossiers/download?company_ids=${encodeURIComponent(companyIds.join(','))}`,
+  restoreDossiersBackup: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<any>('/system/backup/dossiers/restore', { method: 'POST', body: fd })
+  },
+  getLocalBackupDownloadUrl: (relPath: string) =>
+    `${API_BASE}/system/backups/${relPath.split('/').map(encodeURIComponent).join('/')}`,
   restoreBackup: (file: File) => {
     const fd = new FormData()
     fd.append('file', file)
@@ -1056,7 +1252,19 @@ export const api = {
     request<any>(`/companies/${companyId}/banking/rules/${ruleId}`, { method: 'DELETE' }),
   applyBankRules: (companyId: number) =>
     request<any>(`/companies/${companyId}/banking/rules/apply`, { method: 'POST' }),
-  bookBankBatch: (companyId: number, data: { fiscal_year_id: number; items: Array<{ tx_id: number; target_account?: string; matched_doc_id?: number }> }) =>
+  bookBankBatch: (
+    companyId: number,
+    data: {
+      fiscal_year_id: number
+      items: Array<{
+        tx_id: number
+        target_account?: string
+        matched_doc_id?: number
+        matched_ged_id?: number
+        tva_rate?: number
+      }>
+    }
+  ) =>
     request<any>(`/companies/${companyId}/banking/transactions/book-batch`, { method: 'POST', body: JSON.stringify(data) }),
 
   // Comptabilité : Délettrage + Balance auxiliaire & âgée
@@ -1079,10 +1287,37 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/revision/tva/lock-period/${lockId}`, { method: 'DELETE' }),
   postCutoffProrata: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/v3/revision/cutoff-prorata`, { method: 'POST', body: JSON.stringify(data) }),
+  getCutoffProposals: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/revision/cutoff-proposals?fiscal_year_id=${fyId}`),
   postDoubtfulReceivable: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/v3/revision/doubtful-receivable`, { method: 'POST', body: JSON.stringify(data) }),
-  getFullRevisionDossierPdfUrl: (companyId: number, fyId: number) =>
-    `${API_BASE}/companies/${companyId}/v3/revision/dossier-pdf?fiscal_year_id=${fyId}`,
+  getDoubtfulProposals: (companyId: number, fyId: number, minAgeDays: number = 365) =>
+    request<any>(`/companies/${companyId}/v3/revision/doubtful-proposals?fiscal_year_id=${fyId}&min_age_days=${minAgeDays}`),
+  postStockVariation: (companyId: number, data: any) =>
+    request<any>(`/companies/${companyId}/v3/revision/stock-variation`, { method: 'POST', body: JSON.stringify(data) }),
+  getInventoryEntries: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/v3/revision/inventory-entries?fiscal_year_id=${fyId}`),
+  downloadFullRevisionDossierPdf: async (companyId: number, fyId: number, filename?: string): Promise<void> => {
+    const res = await fetch(`${API_BASE}/companies/${companyId}/v3/revision/dossier-pdf?fiscal_year_id=${fyId}`, {
+      headers: {
+        'X-ZL-Actor': currentActor.name,
+        'X-ZL-Role': currentActor.role,
+      },
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }))
+      throw new Error(err.detail || `Erreur téléchargement PDF (${res.status})`)
+    }
+    const blob = await res.blob()
+    const blobUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = blobUrl
+    link.download = filename || `dossier-revision-${companyId}-${fyId}.pdf`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000)
+  },
   getCompanyAnomalies: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/v3/anomalies?fiscal_year_id=${fyId}`),
 

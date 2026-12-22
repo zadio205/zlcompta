@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   RefreshCw,
   Leaf,
+  Newspaper,
   FileCode2,
   Sparkles,
   Building2,
@@ -83,6 +84,7 @@ const SECTIONS: { title: string; items: { id: PageId; label: string; icon: React
       { id: 'audit', label: 'Benford & Chaîne PAF', icon: <ShieldAlert className="w-4 h-4 shrink-0" /> },
       { id: 'continuous', label: 'Clôture Continue & Cash', icon: <RefreshCw className="w-4 h-4 shrink-0" /> },
       { id: 'carbon', label: 'Carbone & Bilan CARE', icon: <Leaf className="w-4 h-4 shrink-0" /> },
+      { id: 'veille', label: 'Veille réglementaire', icon: <Newspaper className="w-4 h-4 shrink-0" /> },
     ],
   },
 ]

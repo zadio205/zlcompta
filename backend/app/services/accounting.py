@@ -9,16 +9,37 @@ from .paf import append_audit_block
 
 
 def _next_ecriture_num(db: Session, company_id: int, fiscal_year_id: int, journal_code: str, year: int) -> str:
-    count = (
-        db.query(JournalEntry)
+    import re as _re
+
+    existing_nums = (
+        db.query(JournalEntry.ecriture_num)
         .filter(
             JournalEntry.company_id == company_id,
             JournalEntry.fiscal_year_id == fiscal_year_id,
             JournalEntry.journal_code == journal_code,
         )
-        .count()
+        .all()
     )
-    return f"{journal_code}-{year}-{count + 1:05d}"
+    max_seq = 0
+    prefix = f"{journal_code}-{year}-"
+    for (num,) in existing_nums:
+        if num and num.startswith(prefix):
+            tail = num[len(prefix):]
+            m = _re.match(r"^(\d+)", tail)
+            if m:
+                max_seq = max(max_seq, int(m.group(1)))
+        elif num:
+            m = _re.search(r"(\d+)$", num)
+            if m:
+                max_seq = max(max_seq, int(m.group(1)))
+    return f"{journal_code}-{year}-{max_seq + 1:05d}"
+
+
+def _ensure_acc_exists(db: Session, company_id: int, number: str, label: str, category: str = "TIERS") -> None:
+    if not db.query(Account).filter(Account.company_id == company_id, Account.number == number).first():
+        cls = int(number[0]) if number and number[0].isdigit() else 4
+        db.add(Account(company_id=company_id, number=number, label=label, account_class=cls, category=category))
+        db.flush()
 
 
 def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate) -> JournalEntry:
@@ -31,6 +52,12 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
         raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
     if fy.is_closed:
         raise HTTPException(status_code=400, detail="Exercice clôturé : écritures interdites.")
+    if (data.source or "MANUEL").upper() in ("MANUEL", "EXTOURNE"):
+        if data.ecriture_date < fy.start_date or data.ecriture_date > fy.end_date:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Date d'écriture ({data.ecriture_date}) hors de l'exercice {fy.label} ({fy.start_date} au {fy.end_date}).",
+            )
 
     locked_tva = (
         db.query(TvaPeriodLock)
@@ -50,6 +77,10 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
 
     if len(data.lines) < 2:
         raise HTTPException(status_code=400, detail="Une écriture doit contenir au moins 2 lignes.")
+
+    for line in data.lines:
+        if (line.debit or 0.0) < 0 or (line.credit or 0.0) < 0:
+            raise HTTPException(status_code=400, detail="Les montants débit/crédit ne peuvent pas être négatifs.")
 
     total_debit = round(sum(line.debit for line in data.lines), 2)
     total_credit = round(sum(line.credit for line in data.lines), 2)
@@ -152,6 +183,24 @@ def validate_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
         raise HTTPException(status_code=404, detail="Écriture introuvable.")
     if entry.status == "VALIDE":
         return entry
+    fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if fy and fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : validation interdite.")
+    locked_tva = (
+        db.query(TvaPeriodLock)
+        .filter(
+            TvaPeriodLock.company_id == company_id,
+            TvaPeriodLock.fiscal_year_id == entry.fiscal_year_id,
+            TvaPeriodLock.start_date <= entry.ecriture_date,
+            TvaPeriodLock.end_date >= entry.ecriture_date,
+        )
+        .first()
+    )
+    if locked_tva:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Période de TVA {locked_tva.period_code} verrouillée : validation interdite.",
+        )
     entry.status = "VALIDE"
     entry.valid_date = date.today()
     total = round(sum(l.debit for l in entry.lines), 2)
@@ -191,6 +240,19 @@ def extourne_entry(
         raise HTTPException(status_code=404, detail="Écriture introuvable.")
     if not orig.lines:
         raise HTTPException(status_code=400, detail="Écriture sans lignes comptables.")
+    fy = db.query(FiscalYear).filter(FiscalYear.id == orig.fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if fy and fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : extourne interdite.")
+    if fy and (extourne_date < fy.start_date or extourne_date > fy.end_date):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Date d'extourne ({extourne_date}) hors de l'exercice {fy.label} ({fy.start_date} au {fy.end_date}).",
+        )
+    if extourne_date < orig.ecriture_date:
+        raise HTTPException(
+            status_code=400,
+            detail=f"La date d'extourne ({extourne_date}) doit être ≥ à la date de l'écriture d'origine ({orig.ecriture_date}).",
+        )
 
     rev_lines = [
         {
@@ -240,8 +302,11 @@ def create_guided_invoice_entry(db: Session, company_id: int, data: GuidedInvoic
                 "credit": 0.0,
                 "tva_rate": data.tva_rate,
             })
+        supplier_acc = "404000" if data.base_account.startswith("2") else "401000"
+        if supplier_acc == "404000":
+            _ensure_acc_exists(db, company_id, "404000", "Fournisseurs d'immobilisations", "TIERS")
         lines.append({
-            "account_num": "401000",
+            "account_num": supplier_acc,
             "comp_aux_num": data.counterparty_aux or f"F-{data.counterparty_name[:6].upper().replace(' ', '')}",
             "comp_aux_lib": data.counterparty_name,
             "line_label": f"Fournisseur {data.counterparty_name} — {data.piece_ref}",
@@ -305,12 +370,16 @@ def create_guided_invoice_entry(db: Session, company_id: int, data: GuidedInvoic
 
 
 def apply_lettrage(db: Session, company_id: int, line_ids: List[int], letter_code: Optional[str] = None) -> dict:
-    lines = (
-        db.query(EntryLine)
-        .join(JournalEntry)
+    rows_check = (
+        db.query(EntryLine, FiscalYear)
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .join(FiscalYear, JournalEntry.fiscal_year_id == FiscalYear.id)
         .filter(JournalEntry.company_id == company_id, EntryLine.id.in_(line_ids))
         .all()
     )
+    lines = [ln for ln, _ in rows_check]
+    if any(fy.is_closed for _, fy in rows_check):
+        raise HTTPException(status_code=400, detail="Exercice clôturé : lettrage interdit.")
     if len(lines) < 2:
         raise HTTPException(status_code=400, detail="Sélectionnez au moins 2 lignes à lettrer.")
     accounts = {l.account_num for l in lines}
@@ -358,6 +427,14 @@ def unlettrage_lines(
     rows = q.all()
     if not rows:
         raise HTTPException(status_code=404, detail="Aucune ligne lettrée trouvée.")
+    entry_fy_ids = {
+        e.fiscal_year_id
+        for e in db.query(JournalEntry)
+        .filter(JournalEntry.id.in_(list({l.entry_id for l in rows})))
+        .all()
+    }
+    if entry_fy_ids and db.query(FiscalYear).filter(FiscalYear.id.in_(list(entry_fy_ids)), FiscalYear.is_closed.is_(True)).first():
+        raise HTTPException(status_code=400, detail="Exercice clôturé : délettrage interdit.")
     for l in rows:
         l.ecriture_let = ""
         l.date_let = None
@@ -370,6 +447,12 @@ def _detect_balance_anomaly(account_num: str, solde_net: float) -> Optional[str]
         return None
     if account_num.startswith("471"):
         return "Compte d'attente 471 non soldé"
+    if account_num.startswith("472"):
+        return "Compte transitoire 472 non soldé"
+    if account_num.startswith("58"):
+        return "Compte de virements internes 58 non soldé"
+    if account_num.startswith("455") and solde_net > 0:
+        return "Compte courant associé débiteur (interdit SARL/SAS, art. L.223-21 / L.225-43 C.com)"
     if account_num.startswith("512") and solde_net < 0:
         return "Solde bancaire créditeur (découvert)"
     if account_num.startswith("411") and solde_net < 0:
@@ -584,11 +667,11 @@ def compute_general_ledger(db: Session, company_id: int, fiscal_year_id: int, ac
             "ecriture_date": str(entry.ecriture_date),
             "piece_ref": entry.piece_ref,
             "line_label": line.line_label,
-            "comp_aux_num": line.comp_aux_num,
-            "comp_aux_lib": line.comp_aux_lib,
+            "comp_aux_num": line.comp_aux_num or "",
+            "comp_aux_lib": line.comp_aux_lib or "",
             "debit": line.debit,
             "credit": line.credit,
-            "ecriture_let": line.ecriture_let,
+            "ecriture_let": line.ecriture_let or "",
             "status": entry.status,
             "ged_doc_id": ged_info["id"] if ged_info else None,
             "ged_filename": ged_info["filename"] if ged_info else None,
@@ -632,9 +715,14 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
 
     # Compte de Résultat (PCG 2025 ANC 2022-06 — en liste)
     ca_ventes = sum_prefix(["70"], credit_minus_debit=True)
+    production_stockee = sum_prefix(["71"], credit_minus_debit=True)
+    production_immobilisee = sum_prefix(["72"], credit_minus_debit=True)
     subventions = sum_prefix(["74"], credit_minus_debit=True)
     autres_prod_exploit = sum_prefix(["75", "781", "79"], credit_minus_debit=True)
-    produits_exploitation = round(ca_ventes + subventions + autres_prod_exploit, 2)
+    produits_exploitation = round(
+        ca_ventes + production_stockee + production_immobilisee + subventions + autres_prod_exploit,
+        2,
+    )
 
     achats_conso = sum_prefix(["60"], credit_minus_debit=False)
     autres_charges_ext = sum_prefix(["61", "62"], credit_minus_debit=False)
@@ -660,24 +748,38 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
     impot_benefices = sum_prefix(["69"], credit_minus_debit=False)
     resultat_net = round(resultat_courant + resultat_exceptionnel - impot_benefices, 2)
 
-    # SIG (Soldes Intermédiaires de Gestion)
-    valeur_ajoutee = round(ca_ventes - achats_conso - autres_charges_ext, 2)
+    # SIG (Soldes Intermédiaires de Gestion) & CAF PCG
+    valeur_ajoutee = round(
+        ca_ventes + production_stockee + production_immobilisee - achats_conso - autres_charges_ext,
+        2,
+    )
     ebe = round(valeur_ajoutee + subventions - impots_taxes - charges_personnel, 2)
-    caf = round(resultat_net + dotations_amort, 2)
+    dotations_toutes = sum_prefix(["681", "686", "687"], credit_minus_debit=False)
+    reprises_toutes = sum_prefix(["781", "786", "787"], credit_minus_debit=True)
+    vnc_cessions = sum_prefix(["657", "675"], credit_minus_debit=False)
+    prod_cessions = sum_prefix(["757", "775"], credit_minus_debit=True)
+    caf = round(resultat_net + dotations_toutes - reprises_toutes + vnc_cessions - prod_cessions, 2)
 
     # Bilan (PCG 2025 — Avant répartition, couverture intégrale classes 1 à 5)
     immo_incorp_brut = sum_prefix(["20"], credit_minus_debit=False)
     immo_corp_brut = sum_prefix(["21", "22", "23"], credit_minus_debit=False)
     immo_fin_brut = sum_prefix(["26", "27"], credit_minus_debit=False)
     amort_incorp = sum_prefix(["280", "290"], credit_minus_debit=True)
-    amort_corp = sum_prefix(["281", "291"], credit_minus_debit=True)
+    amort_corp = sum_prefix(["281", "282", "291", "292", "293"], credit_minus_debit=True)
+    depr_immo_fin = sum_prefix(["296", "297"], credit_minus_debit=True)
 
     immo_incorp_net = round(immo_incorp_brut - amort_incorp, 2)
     immo_corp_net = round(immo_corp_brut - amort_corp, 2)
-    actif_immobilise_net = round(immo_incorp_net + immo_corp_net + immo_fin_brut, 2)
+    immo_fin_net = round(immo_fin_brut - depr_immo_fin, 2)
+    actif_immobilise_net = round(immo_incorp_net + immo_corp_net + immo_fin_net, 2)
 
-    stocks = max(0.0, sum_prefix(["3"], credit_minus_debit=False))
-    net_clients = sum_prefix(["41"], credit_minus_debit=False)
+    stocks_brut = sum_prefix(["31", "32", "33", "34", "35", "36", "37", "38"], credit_minus_debit=False)
+    depr_stocks = sum_prefix(["39"], credit_minus_debit=True)
+    stocks = max(0.0, round(stocks_brut - depr_stocks, 2))
+    net_clients = round(
+        sum_prefix(["41"], credit_minus_debit=False) - sum_prefix(["491"], credit_minus_debit=True),
+        2,
+    )
     creances_clients = max(0.0, net_clients)
     clients_crediteurs = max(0.0, -net_clients)
 
@@ -689,10 +791,15 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
     dettes_sociales = max(0.0, net_social)
     creances_sociales = max(0.0, -net_social)
 
-    # Créances fiscales (TVA déductible, crédit TVA, acomptes IS) vs Dettes fiscales (PAS 442, IS 444, TVA coll/à décaisser, autres impôts 447/448)
+    # Créances fiscales (TVA déductible, crédit TVA, acomptes IS) vs Dettes fiscales (PAS 442, IS 444, TVA coll/à décaisser, autres impôts 441/443/446/447/448)
     creances_tva_brut = sum_prefix(["4456", "44586"], credit_minus_debit=False)
-    dettes_fisc_brut = sum_prefix(["442", "444", "4455", "4457", "44587", "447", "448"], credit_minus_debit=True)
-    autres_tiers_net = sum_prefix(["45", "46", "471", "472", "58"], credit_minus_debit=False) - sum_prefix(["455"], credit_minus_debit=False)
+    dettes_fisc_brut = sum_prefix(["441", "442", "443", "444", "4455", "4457", "44587", "446", "447", "448"], credit_minus_debit=True)
+    autres_tiers_net = round(
+        sum_prefix(["45", "46", "471", "472", "58"], credit_minus_debit=False)
+        - sum_prefix(["455"], credit_minus_debit=False)
+        - sum_prefix(["495", "496"], credit_minus_debit=True),
+        2,
+    )
     creances_fiscales = round(
         max(0.0, creances_tva_brut)
         + max(0.0, -dettes_fisc_brut)
@@ -702,8 +809,11 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
         2,
     )
     ecart_conv_actif = max(0.0, sum_prefix(["476"], credit_minus_debit=False))
-    cca = round(max(0.0, sum_prefix(["486"], credit_minus_debit=False)) + ecart_conv_actif, 2)
-    net_treso = sum_prefix(["50", "51", "53"], credit_minus_debit=False)
+    cca = round(max(0.0, sum_prefix(["486", "481"], credit_minus_debit=False)) + ecart_conv_actif, 2)
+    net_treso = round(
+        sum_prefix(["50", "51", "53"], credit_minus_debit=False) - sum_prefix(["59"], credit_minus_debit=True),
+        2,
+    )
     tresorerie_actif = max(0.0, net_treso)
     actif_circulant = round(stocks + creances_clients + creances_fiscales + cca + tresorerie_actif, 2)
     total_actif = round(actif_immobilise_net + actif_circulant, 2)
@@ -712,7 +822,9 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
     capital = sum_prefix(["101", "104", "105", "108"], credit_minus_debit=True)
     reserves = sum_prefix(["106"], credit_minus_debit=True)
     report_nouveau = sum_prefix(["11", "12"], credit_minus_debit=True)
-    capitaux_propres = round(capital + reserves + report_nouveau + resultat_net, 2)
+    subventions_inv = sum_prefix(["13"], credit_minus_debit=True)
+    provisions_reglementees = sum_prefix(["14"], credit_minus_debit=True)
+    capitaux_propres = round(capital + reserves + report_nouveau + subventions_inv + provisions_reglementees + resultat_net, 2)
 
     provisions = sum_prefix(["15"], credit_minus_debit=True)
     dettes_financieres = sum_prefix(["16", "17", "455"], credit_minus_debit=True)
@@ -749,7 +861,7 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
             "actif": {
                 "immobilisations_incorporelles": {"brut": immo_incorp_brut, "amort": amort_incorp, "net": immo_incorp_net},
                 "immobilisations_corporelles": {"brut": immo_corp_brut, "amort": amort_corp, "net": immo_corp_net},
-                "immobilisations_financieres": {"brut": immo_fin_brut, "amort": 0.0, "net": immo_fin_brut},
+                "immobilisations_financieres": {"brut": immo_fin_brut, "amort": depr_immo_fin, "net": immo_fin_net},
                 "total_actif_immobilise": actif_immobilise_net,
                 "stocks": stocks,
                 "creances_clients": creances_clients,
@@ -763,6 +875,8 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
                 "capital_social": capital,
                 "reserves": reserves,
                 "report_a_nouveau": report_nouveau,
+                "subventions_investissement": subventions_inv,
+                "provisions_reglementees": provisions_reglementees,
                 "resultat_exercice": resultat_net,
                 "total_capitaux_propres": capitaux_propres,
                 "provisions_risques_charges": provisions,
@@ -779,6 +893,8 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
         },
         "compte_de_resultat": {
             "chiffre_affaires": ca_ventes,
+            "production_stockee": production_stockee,
+            "production_immobilisee": production_immobilisee,
             "subventions_exploitation": subventions,
             "autres_produits_exploitation": autres_prod_exploit,
             "total_produits_exploitation": produits_exploitation,
@@ -852,6 +968,16 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
     fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
     if fy and fy.is_closed:
         raise HTTPException(status_code=400, detail="Exercice clôturé : modification interdite.")
+    if fy and (data.ecriture_date < fy.start_date or data.ecriture_date > fy.end_date):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Date d'écriture ({data.ecriture_date}) hors de l'exercice {fy.label} ({fy.start_date} au {fy.end_date}).",
+        )
+    if len(data.lines) < 2:
+        raise HTTPException(status_code=400, detail="Une écriture doit contenir au moins 2 lignes.")
+    for line in data.lines:
+        if (line.debit or 0.0) < 0 or (line.credit or 0.0) < 0:
+            raise HTTPException(status_code=400, detail="Les montants débit/crédit ne peuvent pas être négatifs.")
     for check_dt in {entry.ecriture_date, data.ecriture_date}:
         locked = (
             db.query(TvaPeriodLock)
@@ -883,6 +1009,12 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
                 )
 
     accounts_map = {a.number: a for a in db.query(Account).filter(Account.company_id == company_id).all()}
+    new_jcode = (data.journal_code or entry.journal_code).strip().upper()
+    if new_jcode and new_jcode != entry.journal_code:
+        j_obj = db.query(Journal).filter(Journal.company_id == company_id, Journal.code == new_jcode).first()
+        entry.journal_code = new_jcode
+        entry.journal_label = j_obj.label if j_obj else f"Journal {new_jcode}"
+        entry.ecriture_num = _next_ecriture_num(db, company_id, entry.fiscal_year_id, new_jcode, data.ecriture_date.year)
     entry.ecriture_date = data.ecriture_date
     entry.piece_ref = data.piece_ref
     entry.piece_date = data.piece_date or data.ecriture_date
@@ -926,6 +1058,9 @@ def delete_open_entry(db: Session, company_id: int, entry_id: int) -> dict:
             status_code=400,
             detail="Intangibilité PAF/FEC : une écriture validée ne peut pas être supprimée.",
         )
+    fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
+    if fy and fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : suppression interdite.")
     locked = (
         db.query(TvaPeriodLock)
         .filter(
@@ -942,6 +1077,19 @@ def delete_open_entry(db: Session, company_id: int, entry_id: int) -> dict:
             detail=f"Période de TVA {locked.period_code} verrouillée : suppression interdite.",
         )
     num = entry.ecriture_num
+    # Détacher proprement toute pièce GED liée pour éviter les références orphelines
+    linked_docs = db.query(GedDocument).filter(GedDocument.company_id == company_id, GedDocument.linked_entry_id == entry.id).all()
+    for gd in linked_docs:
+        gd.linked_entry_id = None
+        if gd.status in ("RATTACHEE", "COMPTABILISE"):
+            gd.status = "A_VALIDER"
+    append_audit_block(
+        db,
+        company_id=company_id,
+        event_type="SUPPRESSION_BROUILLARD",
+        reference=num,
+        payload={"ecriture_num": num, "label": entry.label, "detached_ged_docs": len(linked_docs)},
+    )
     db.delete(entry)
     db.commit()
-    return {"deleted": True, "ecriture_num": num}
+    return {"deleted": True, "ecriture_num": num, "detached_ged_docs": len(linked_docs)}

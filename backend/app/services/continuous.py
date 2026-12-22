@@ -5,43 +5,36 @@ Continuous Accounting (Comptabilité Continue) :
 - Génération automatique des écritures de cut-off (CCA 486, PCA 487, FNP 4081, FAE 4181)
 - Trésorerie prédictive 3-états (Scénarios Central / Optimiste / Stress Test sur 6 mois)
 """
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
-from ..models import FixedAsset, FiscalYear, JournalEntry
+from ..models import Account, FixedAsset, FiscalYear, JournalEntry
 from ..schemas import CutoffCreateRequest, JournalEntryCreate
 from .accounting import compute_financial_statements, create_journal_entry
+from .assets import compute_asset_year_values, derive_depreciation_account
+from .paf import append_audit_block
 
 
 def compute_asset_schedule(asset: FixedAsset, fy: FiscalYear) -> dict:
-    base = max(0.0, asset.acquisition_value - asset.residual_value)
+    base = max(0.0, float(asset.acquisition_value or 0.0) - float(asset.residual_value or 0.0))
     annual_dep = round(base / max(1, asset.useful_life_years), 2)
-    # Prorata temporis within fiscal year
-    start = max(asset.acquisition_date, fy.start_date)
-    end = fy.end_date
-    if start > end:
-        fy_dep = 0.0
-    else:
-        days_in_fy = (fy.end_date - fy.start_date).days + 1
-        active_days = (end - start).days + 1
-        fy_dep = round(annual_dep * min(1.0, active_days / max(1, days_in_fy)), 2)
-
-    elapsed_days_total = max(0, (fy.end_date - asset.acquisition_date).days + 1)
-    cumul = min(base, round((annual_dep / 365.0) * elapsed_days_total, 2))
-    vnc = round(max(asset.residual_value, asset.acquisition_value - cumul), 2)
+    vals = compute_asset_year_values(asset, fy.start_date, fy.end_date)
 
     return {
         "id": asset.id,
         "name": asset.name,
         "asset_account": asset.asset_account,
-        "depreciation_account": asset.depreciation_account,
+        "depreciation_account": asset.depreciation_account or derive_depreciation_account(asset.asset_account, asset.method),
         "expense_account": asset.expense_account,
         "acquisition_date": str(asset.acquisition_date),
         "acquisition_value": asset.acquisition_value,
         "useful_life_years": asset.useful_life_years,
         "method": asset.method,
         "annual_depreciation": annual_dep,
-        "fy_depreciation": fy_dep,
-        "cumulative_depreciation": cumul,
-        "net_book_value_vnc": vnc,
+        "fy_depreciation": vals["dotation_economique"],
+        "fy_derogatoire": vals["dotation_derogatoire"],
+        "fy_reprise_derogatoire": vals["reprise_derogatoire"],
+        "cumulative_depreciation": vals["cumul_economique"],
+        "net_book_value_vnc": vals["vnc"],
     }
 
 
@@ -71,7 +64,11 @@ def get_continuous_close_dashboard(db: Session, company_id: int, fiscal_year_id:
     lettred_count = sum(1 for l in all_lines if l.ecriture_let)
 
     has_amort = any(e.source == "AMORTISSEMENT" or any(l.account_num.startswith("681") for l in e.lines) for e in entries)
-    has_cutoff = any(e.source == "CUTOFF" or any(l.account_num.startswith(("486", "487", "4081", "4181")) for l in e.lines) for e in entries)
+    has_cutoff = any(
+        e.source in ("CUTOFF", "REVISION_CUTOFF")
+        or any(l.account_num.startswith(("486", "487", "4081", "4181")) for l in e.lines)
+        for e in entries
+    )
 
     # Close readiness score (0..100)
     score = 0
@@ -155,6 +152,26 @@ def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int) -> 
         .filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id)
         .first()
     )
+    if not fy:
+        raise HTTPException(status_code=404, detail="Exercice introuvable.")
+    if fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : comptabilisation des dotations interdite.")
+
+    existing = (
+        db.query(JournalEntry)
+        .filter(
+            JournalEntry.company_id == company_id,
+            JournalEntry.fiscal_year_id == fiscal_year_id,
+            (JournalEntry.source == "AMORTISSEMENT") | (JournalEntry.piece_ref == f"AMORT-{fy.millesime}"),
+        )
+        .first()
+    )
+    if existing:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Les dotations aux amortissements {fy.millesime} ont déjà été comptabilisées ({existing.ecriture_num}).",
+        )
+
     assets = (
         db.query(FixedAsset)
         .filter(FixedAsset.company_id == company_id, FixedAsset.is_active == True)
@@ -162,11 +179,24 @@ def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int) -> 
     )
     lines = []
     total_dep = 0.0
+    total_derog = 0.0
+    total_rep_derog = 0.0
+    assets_count = 0
+
     for a in assets:
-        sched = compute_asset_schedule(a, fy)
-        dep = sched["fy_depreciation"]
-        if dep > 0:
-            total_dep += dep
+        vals = compute_asset_year_values(a, fy.start_date, fy.end_date)
+        if not vals["exists_in_fy"]:
+            continue
+        dep = vals["dotation_economique"]
+        dot_derog = vals["dotation_derogatoire"]
+        rep_derog = vals["reprise_derogatoire"]
+        dep_acc = a.depreciation_account or derive_depreciation_account(a.asset_account, a.method)
+
+        booked_any = False
+        if dep > 0 and dep_acc:
+            _ensure_cutoff_account(db, company_id, a.expense_account, f"Dotations {a.expense_account}", "CHARGES")
+            _ensure_cutoff_account(db, company_id, dep_acc, f"Amortissements {a.asset_account}", "IMMO")
+            total_dep = round(total_dep + dep, 2)
             lines.append({
                 "account_num": a.expense_account,
                 "line_label": f"Dotation amortissement {a.name} ({fy.millesime})",
@@ -174,11 +204,51 @@ def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int) -> 
                 "credit": 0.0,
             })
             lines.append({
-                "account_num": a.depreciation_account,
+                "account_num": dep_acc,
                 "line_label": f"Amortissement cumulé {a.name}",
                 "debit": 0.0,
                 "credit": dep,
             })
+            booked_any = True
+
+        if dot_derog > 0:
+            _ensure_cutoff_account(db, company_id, "687250", "Dotations aux amortissements dérogatoires", "CHARGES")
+            _ensure_cutoff_account(db, company_id, "145000", "Amortissements dérogatoires", "PASSIF")
+            total_derog = round(total_derog + dot_derog, 2)
+            lines.append({
+                "account_num": "687250",
+                "line_label": f"Dotation dérogatoire {a.name} ({fy.millesime})",
+                "debit": dot_derog,
+                "credit": 0.0,
+            })
+            lines.append({
+                "account_num": "145000",
+                "line_label": f"Amortissement dérogatoire {a.name}",
+                "debit": 0.0,
+                "credit": dot_derog,
+            })
+            booked_any = True
+
+        if rep_derog > 0:
+            _ensure_cutoff_account(db, company_id, "145000", "Amortissements dérogatoires", "PASSIF")
+            _ensure_cutoff_account(db, company_id, "787250", "Reprises sur amortissements dérogatoires", "PRODUITS")
+            total_rep_derog = round(total_rep_derog + rep_derog, 2)
+            lines.append({
+                "account_num": "145000",
+                "line_label": f"Reprise dérogatoire {a.name} ({fy.millesime})",
+                "debit": rep_derog,
+                "credit": 0.0,
+            })
+            lines.append({
+                "account_num": "787250",
+                "line_label": f"Reprise amort. dérogatoire {a.name}",
+                "debit": 0.0,
+                "credit": rep_derog,
+            })
+            booked_any = True
+
+        if booked_any:
+            assets_count += 1
 
     if not lines:
         return {"created": False, "message": "Aucune dotation à comptabiliser."}
@@ -198,37 +268,75 @@ def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int) -> 
             lines=lines,
         ),
     )
-    return {"created": True, "ecriture_num": entry.ecriture_num, "total_depreciation": round(total_dep, 2)}
+    append_audit_block(
+        db,
+        company_id,
+        event_type="AMORTISSEMENTS_DOTATIONS",
+        reference=entry.ecriture_num,
+        payload={
+            "fiscal_year_id": fiscal_year_id,
+            "millesime": fy.millesime,
+            "assets_count": assets_count,
+            "total_depreciation": total_dep,
+            "total_derogatoire": total_derog,
+            "total_reprise_derogatoire": total_rep_derog,
+        },
+    )
+    db.commit()
+    return {
+        "created": True,
+        "ecriture_num": entry.ecriture_num,
+        "entry_id": entry.id,
+        "total_depreciation": total_dep,
+        "total_derogatoire": total_derog,
+        "total_reprise_derogatoire": total_rep_derog,
+        "assets_count": assets_count,
+    }
+
+
+def _ensure_cutoff_account(db: Session, company_id: int, number: str, label: str, category: str = "TIERS") -> None:
+    if not db.query(Account).filter(Account.company_id == company_id, Account.number == number).first():
+        cls = int(number[0]) if number and number[0].isdigit() else 4
+        db.add(Account(company_id=company_id, number=number, label=label, account_class=cls, category=category))
+        db.flush()
 
 
 def generate_cutoff_entry(db: Session, company_id: int, req: CutoffCreateRequest):
     tva = round(req.amount_ht * (req.tva_rate / 100.0), 2)
     ttc = round(req.amount_ht + tva, 2)
+    base_acc = (req.base_account or "").strip()
+    _ensure_cutoff_account(db, company_id, base_acc, f"Compte {base_acc}", "CHARGES" if base_acc.startswith("6") else "PRODUITS")
     lines = []
     if req.cutoff_type == "CCA":
+        _ensure_cutoff_account(db, company_id, "486000", "Charges constatées d'avance", "TIERS")
         lines = [
             {"account_num": "486000", "line_label": f"CCA — {req.label}", "debit": req.amount_ht, "credit": 0.0},
-            {"account_num": req.base_account, "line_label": f"Régularisation CCA — {req.label}", "debit": 0.0, "credit": req.amount_ht},
+            {"account_num": base_acc, "line_label": f"Régularisation CCA — {req.label}", "debit": 0.0, "credit": req.amount_ht},
         ]
     elif req.cutoff_type == "PCA":
+        _ensure_cutoff_account(db, company_id, "487000", "Produits constatés d'avance", "TIERS")
         lines = [
-            {"account_num": req.base_account, "line_label": f"Régularisation PCA — {req.label}", "debit": req.amount_ht, "credit": 0.0},
+            {"account_num": base_acc, "line_label": f"Régularisation PCA — {req.label}", "debit": req.amount_ht, "credit": 0.0},
             {"account_num": "487000", "line_label": f"PCA — {req.label}", "debit": 0.0, "credit": req.amount_ht},
         ]
     elif req.cutoff_type == "FNP":
+        _ensure_cutoff_account(db, company_id, "408100", "Fournisseurs — Factures non parvenues", "TIERS")
         lines = [
-            {"account_num": req.base_account, "line_label": f"FNP — {req.label}", "debit": req.amount_ht, "credit": 0.0},
+            {"account_num": base_acc, "line_label": f"FNP — {req.label}", "debit": req.amount_ht, "credit": 0.0},
         ]
         if tva > 0:
-            lines.append({"account_num": "445860", "line_label": f"TVA sur FNP — {req.label}", "debit": tva, "credit": 0.0})
+            _ensure_cutoff_account(db, company_id, "445860", "TVA sur factures non parvenues", "TIERS")
+            lines.append({"account_num": "445860", "line_label": f"TVA sur FNP — {req.label}", "debit": tva, "credit": 0.0, "tva_rate": round(float(req.tva_rate), 2)})
         lines.append({"account_num": "408100", "line_label": f"Fournisseurs FNP — {req.label}", "debit": 0.0, "credit": ttc})
     else:  # FAE
+        _ensure_cutoff_account(db, company_id, "418100", "Clients — Produits non encore facturés", "TIERS")
         lines = [
             {"account_num": "418100", "line_label": f"Clients FAE — {req.label}", "debit": ttc, "credit": 0.0},
-            {"account_num": req.base_account, "line_label": f"FAE — {req.label}", "debit": 0.0, "credit": req.amount_ht},
+            {"account_num": base_acc, "line_label": f"FAE — {req.label}", "debit": 0.0, "credit": req.amount_ht, "tva_rate": round(float(req.tva_rate), 2)},
         ]
         if tva > 0:
-            lines.append({"account_num": "445870", "line_label": f"TVA sur FAE — {req.label}", "debit": 0.0, "credit": tva})
+            _ensure_cutoff_account(db, company_id, "445870", "TVA sur factures à établir", "TIERS")
+            lines.append({"account_num": "445870", "line_label": f"TVA sur FAE — {req.label}", "debit": 0.0, "credit": tva, "tva_rate": round(float(req.tva_rate), 2)})
 
     return create_journal_entry(
         db,

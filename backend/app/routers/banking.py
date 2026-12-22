@@ -1,22 +1,26 @@
+from datetime import datetime
+import json
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..database import get_db
-from ..models import BankConnection, BankRule, Company
+from ..models import BankConnection, BankRule, BankTransaction, Company
 from ..services.banking import (
     apply_bank_rules_to_pending,
     book_bank_transaction,
     book_bank_transactions_batch,
+    build_powens_webview_url,
+    detect_and_parse_bank_statement,
+    exchange_powens_auth_code,
     get_bank_reconciliation_state,
     ingest_bank_transactions,
-    parse_camt053,
-    parse_cfonb120,
-    parse_csv_statement,
-    parse_mt940,
+    normalize_iban,
+    process_powens_webhook,
     sync_ebics_jedeclare_gateway,
     sync_powens_gateway,
+    unreconcile_bank_transaction,
     verify_powens_hmac,
 )
 from ..services.pdf_engine import _eur, build_table_pdf
@@ -30,8 +34,33 @@ class ConnectionCreate(BaseModel):
     bank_name: str
     iban: str
     bic: str = ""
+    account_num: str = "512000"
     config_domain: str = ""
     config_client_id: str = ""
+    config_client_secret: str = ""
+    access_token: str = ""
+    powens_account_id: str = ""
+    redirect_uri: str = ""
+    webhook_secret: str = "zlcompta-local-hmac-secret"
+
+
+class ConnectionUpdate(BaseModel):
+    mode: Optional[str] = None
+    bank_name: Optional[str] = None
+    iban: Optional[str] = None
+    bic: Optional[str] = None
+    account_num: Optional[str] = None
+    config_domain: Optional[str] = None
+    config_client_id: Optional[str] = None
+    config_client_secret: Optional[str] = None
+    access_token: Optional[str] = None
+    powens_account_id: Optional[str] = None
+    redirect_uri: Optional[str] = None
+    webhook_secret: Optional[str] = None
+
+
+class PowensExchangeCodeRequest(BaseModel):
+    code: str
 
 
 class RuleCreate(BaseModel):
@@ -45,6 +74,8 @@ class BatchBookItem(BaseModel):
     tx_id: int
     target_account: Optional[str] = None
     matched_doc_id: Optional[int] = None
+    matched_ged_id: Optional[int] = None
+    tva_rate: Optional[float] = None
 
 
 class BatchBookRequest(BaseModel):
@@ -52,18 +83,108 @@ class BatchBookRequest(BaseModel):
     items: List[BatchBookItem]
 
 
+def _serialize_conn(c: BankConnection) -> dict:
+    return {
+        "id": c.id,
+        "provider": c.provider,
+        "mode": c.mode,
+        "bank_name": c.bank_name,
+        "iban": c.iban,
+        "bic": c.bic or "",
+        "account_num": c.account_num or "512000",
+        "config_domain": c.config_domain or "",
+        "config_client_id": c.config_client_id or "",
+        "has_client_secret": bool(c.config_client_secret),
+        "has_access_token": bool(c.access_token),
+        "powens_account_id": c.powens_account_id or "",
+        "redirect_uri": c.redirect_uri or "",
+        "webhook_secret": c.webhook_secret or "",
+        "status": c.status,
+        "bank_balance": float(c.bank_balance or 0.0),
+        "last_sync_at": c.last_sync_at.isoformat() if c.last_sync_at else None,
+    }
+
+
 @router.get("/state")
-def get_state(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
-    return get_bank_reconciliation_state(db, company_id, fiscal_year_id)
+def get_state(
+    company_id: int,
+    fiscal_year_id: int = Query(...),
+    include_all_years: bool = Query(False),
+    db: Session = Depends(get_db),
+):
+    return get_bank_reconciliation_state(db, company_id, fiscal_year_id, include_all_years=include_all_years)
 
 
 @router.post("/connections")
 def create_connection(company_id: int, payload: ConnectionCreate, db: Session = Depends(get_db)):
-    conn = BankConnection(company_id=company_id, **payload.model_dump())
+    data = payload.model_dump()
+    data["iban"] = normalize_iban(data["iban"])
+    data["provider"] = data["provider"].strip().upper()
+    if data["provider"] not in ("POWENS", "EBICS_JEDECLARE"):
+        raise HTTPException(status_code=400, detail="Fournisseur bancaire invalide (POWENS ou EBICS_JEDECLARE).")
+    data["mode"] = data["mode"].strip().upper() if data["mode"] else "SIMULATOR"
+    data["account_num"] = (data["account_num"] or "512000").strip()
+    conn = BankConnection(company_id=company_id, **data)
     db.add(conn)
     db.commit()
     db.refresh(conn)
-    return {"id": conn.id, "provider": conn.provider, "bank_name": conn.bank_name, "mode": conn.mode}
+    return _serialize_conn(conn)
+
+
+@router.patch("/connections/{connection_id}")
+def update_connection(company_id: int, connection_id: int, payload: ConnectionUpdate, db: Session = Depends(get_db)):
+    conn = db.query(BankConnection).filter(BankConnection.id == connection_id, BankConnection.company_id == company_id).first()
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connexion bancaire introuvable.")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        if v is None:
+            continue
+        if k == "iban":
+            conn.iban = normalize_iban(v)
+        elif k == "mode":
+            conn.mode = v.strip().upper()
+        elif k in ("config_client_secret", "access_token"):
+            # Do not overwrite stored secret/token with empty string unless explicit
+            if v.strip():
+                setattr(conn, k, v.strip())
+        else:
+            setattr(conn, k, v.strip() if isinstance(v, str) else v)
+    db.commit()
+    db.refresh(conn)
+    return _serialize_conn(conn)
+
+
+@router.delete("/connections/{connection_id}")
+def delete_connection(company_id: int, connection_id: int, db: Session = Depends(get_db)):
+    conn = db.query(BankConnection).filter(BankConnection.id == connection_id, BankConnection.company_id == company_id).first()
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connexion bancaire introuvable.")
+    # Detach existing transactions so no accounting/bank history is lost
+    db.query(BankTransaction).filter(
+        BankTransaction.company_id == company_id,
+        BankTransaction.connection_id == connection_id,
+    ).update({"connection_id": None})
+    db.delete(conn)
+    db.commit()
+    return {"status": "deleted", "id": connection_id}
+
+
+@router.get("/connections/{connection_id}/powens-webview-url")
+def get_powens_webview(company_id: int, connection_id: int, db: Session = Depends(get_db)):
+    conn = db.query(BankConnection).filter(BankConnection.id == connection_id, BankConnection.company_id == company_id).first()
+    if not conn or conn.provider != "POWENS":
+        raise HTTPException(status_code=404, detail="Connexion Powens introuvable.")
+    return {"webview_url": build_powens_webview_url(conn), "mode": conn.mode}
+
+
+@router.post("/connections/{connection_id}/powens-exchange-code")
+def post_powens_exchange_code(
+    company_id: int,
+    connection_id: int,
+    payload: PowensExchangeCodeRequest,
+    db: Session = Depends(get_db),
+):
+    return exchange_powens_auth_code(db, company_id, connection_id, payload.code)
 
 
 @router.post("/connections/{connection_id}/sync")
@@ -79,21 +200,38 @@ def trigger_sync(company_id: int, connection_id: int, db: Session = Depends(get_
 @router.post("/import-statement")
 async def import_statement(
     company_id: int,
-    format_type: str = Query("CFONB120"),  # CFONB120, CAMT053, MT940, CSV
+    format_type: str = Query("AUTO"),  # AUTO, CFONB120, CAMT053, MT940, OFX, CSV, XLSX
+    connection_id: Optional[int] = Query(None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
-    raw = (await file.read()).decode("utf-8", errors="ignore")
-    if format_type == "CFONB120":
-        txs, report = parse_cfonb120(raw)
-    elif format_type == "CAMT053":
-        txs, report = parse_camt053(raw)
-    elif format_type == "MT940":
-        txs, report = parse_mt940(raw)
-    else:
-        txs, report = parse_csv_statement(raw)
+    raw_bytes = await file.read()
+    txs, report = detect_and_parse_bank_statement(raw_bytes, file.filename or "releve", format_type)
     company = db.query(Company).filter(Company.id == company_id).first()
-    res = ingest_bank_transactions(db, company_id, None, company.iban if company else "", txs)
+
+    target_conn: Optional[BankConnection] = None
+    if connection_id is not None:
+        target_conn = (
+            db.query(BankConnection)
+            .filter(BankConnection.id == connection_id, BankConnection.company_id == company_id)
+            .first()
+        )
+        if not target_conn:
+            raise HTTPException(status_code=404, detail="Connexion bancaire cible introuvable.")
+    else:
+        conns = db.query(BankConnection).filter(BankConnection.company_id == company_id).all()
+        if len(conns) == 1:
+            target_conn = conns[0]
+
+    iban = normalize_iban(target_conn.iban if target_conn else (company.iban if company else ""))
+    res = ingest_bank_transactions(db, company_id, target_conn.id if target_conn else None, iban, txs)
+
+    if target_conn and report.get("has_closing_balance") and report.get("new_balance_eur") is not None:
+        target_conn.bank_balance = round(float(report["new_balance_eur"]), 2)
+        target_conn.last_sync_at = datetime.utcnow()
+        db.commit()
+        report["updated_connection_balance"] = target_conn.bank_balance
+
     return {"report": report, **res}
 
 
@@ -103,9 +241,26 @@ def post_book_tx(
     tx_id: int,
     fiscal_year_id: int = Query(...),
     target_account: Optional[str] = None,
+    matched_doc_id: Optional[int] = None,
+    matched_ged_id: Optional[int] = None,
+    tva_rate: Optional[float] = None,
     db: Session = Depends(get_db),
 ):
-    return book_bank_transaction(db, company_id, tx_id, fiscal_year_id, target_account)
+    return book_bank_transaction(
+        db,
+        company_id,
+        tx_id,
+        fiscal_year_id,
+        target_account=target_account,
+        matched_doc_id=matched_doc_id,
+        matched_ged_id=matched_ged_id,
+        tva_rate_override=tva_rate,
+    )
+
+
+@router.post("/transactions/{tx_id}/unreconcile")
+def post_unreconcile_tx(company_id: int, tx_id: int, db: Session = Depends(get_db)):
+    return unreconcile_bank_transaction(db, company_id, tx_id)
 
 
 @router.post("/transactions/book-batch")
@@ -194,24 +349,37 @@ async def powens_webhook(
     ok = verify_powens_hmac("POST", request.url.path, bi_signature_date, raw_body, secret, bi_signature)
     if not ok:
         raise HTTPException(status_code=401, detail="Signature HMAC-SHA256 Powens (BI-Signature) invalide.")
-    return {"accepted": True, "hmac_verified": True}
+    try:
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except json.JSONDecodeError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return process_powens_webhook(db, company_id, payload, conn)
 
 
 @router.get("/reconciliation/pdf")
 def download_reconciliation_pdf(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
     company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Dossier introuvable.")
     state = get_bank_reconciliation_state(db, company_id, fiscal_year_id)
+    acct_summary = ", ".join(f"{a['account_num']}" for a in state.get("accounts_512_detail", [])) or "512000"
     rows = [
-        ["Solde comptable (Compte 512000)", _eur(state["solde_comptable_512"]), ""],
+        [f"Solde comptable ({acct_summary})", _eur(state["solde_comptable_512"]), ""],
+    ]
+    for a in state.get("accounts_512_detail", []):
+        rows.append([f"  Détail {a['account_num']} — {a['label'][:40]}", _eur(a["solde"]), "Compta"])
+    rows.extend([
         ["Solde relevé bancaire (Powens / EBICS)", _eur(state["solde_releve_bancaire"]), ""],
         ["Opérations en suspens non comptabilisées", _eur(state["montant_suspens"]), f"{state['mouvements_en_suspens_count']} ligne(s)"],
         ["Écart de rapprochement", _eur(state["ecart_rapprochement"]), "OK" if abs(state["ecart_rapprochement"]) < 0.05 else "À justifier"],
-    ]
-    for t in state["transactions"][:30]:
+    ])
+    for t in state["transactions"][:40]:
         rows.append([f"{t['booking_date']} — {t['label'][:55]}", _eur(t["amount_eur"]), "Rapproché" if t["reconciled"] else ("En cours" if t["is_pending"] else "Suspens")])
     pdf = build_table_pdf(
         title="ÉTAT DE RAPPROCHEMENT BANCAIRE",
-        subtitle=f"Passerelles actives : Powens Open Banking & EBICS jedeclare.com",
+        subtitle="Passerelles actives : Powens Open Banking & EBICS jedeclare.com",
         company_header=f"{company.name} • SIREN {company.siren} • IBAN {company.iban}",
         headers=["Libellé / Poste", "Montant", "Statut"],
         rows=rows,

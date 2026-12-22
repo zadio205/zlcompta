@@ -14,15 +14,18 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..database import get_db
-from ..models import Company, FacturXInvoice, FiscalYear, LocalUser, TaxFormAdjustment
-from ..schemas import FacturXImportXMLRequest
+from ..models import Company, FacturXInvoice, FiscalYear, FixedAsset, LocalUser, TaxFormAdjustment
+from ..schemas import FacturXImportXMLRequest, FixedAssetUpdate
 from ..services.accounting import compute_financial_statements, compute_general_ledger, compute_trial_balance
 from ..services.assets import (
+    derive_depreciation_account,
     dispose_fixed_asset,
     generate_assets_csv_template,
     get_assets_full_overview,
     import_assets_from_tabular_file,
+    is_non_depreciable_account,
 )
+from ..services.continuous import run_auto_depreciation
 from ..services.closing import check_pre_closing, close_fiscal_year_and_open_next
 from ..services.edi import compute_liasse_fiscale, compute_tva_declaration
 from ..services.facturx import import_facturx_xml
@@ -37,6 +40,7 @@ class AssetDisposalRequest(BaseModel):
     disposal_date: date
     disposal_price: float = 0.0
     disposal_type: str = "CESSION"
+    tva_rate: float = 20.0
 
 
 class TaxAdjustmentUpdate(BaseModel):
@@ -179,10 +183,98 @@ async def assets_import_file(
     return import_assets_from_tabular_file(db, company_id, raw, file.filename or "immobilisations.csv")
 
 
+@router.post("/companies/{company_id}/assets/book-depreciations")
+def assets_book_depreciations(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
+    return run_auto_depreciation(db, company_id, fiscal_year_id)
+
+
+@router.put("/companies/{company_id}/assets/{asset_id}")
+def asset_update(company_id: int, asset_id: int, payload: FixedAssetUpdate, db: Session = Depends(get_db)):
+    asset = db.query(FixedAsset).filter(FixedAsset.id == asset_id, FixedAsset.company_id == company_id).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Immobilisation introuvable.")
+    if not asset.is_active:
+        raise HTTPException(status_code=400, detail="Impossible de modifier une immobilisation déjà sortie.")
+    updates = payload.model_dump(exclude_unset=True)
+    if "asset_account" in updates and updates["asset_account"]:
+        acc = updates["asset_account"].strip()
+        if not acc.startswith("2"):
+            raise HTTPException(status_code=400, detail="Le compte d'immobilisation doit appartenir à la classe 2.")
+        asset.asset_account = acc
+    if "acquisition_value" in updates and updates["acquisition_value"] is not None:
+        if float(updates["acquisition_value"]) <= 0:
+            raise HTTPException(status_code=400, detail="La valeur d'acquisition HT doit être strictement positive.")
+        asset.acquisition_value = round(float(updates["acquisition_value"]), 2)
+    if "residual_value" in updates and updates["residual_value"] is not None:
+        rv = round(float(updates["residual_value"]), 2)
+        if rv < 0 or rv >= asset.acquisition_value:
+            raise HTTPException(status_code=400, detail="La valeur résiduelle doit être comprise entre 0 et la valeur brute.")
+        asset.residual_value = rv
+    if "useful_life_years" in updates and updates["useful_life_years"] is not None:
+        yrs = int(updates["useful_life_years"])
+        if yrs < 1 or yrs > 50:
+            raise HTTPException(status_code=400, detail="La durée doit être comprise entre 1 et 50 ans.")
+        asset.useful_life_years = yrs
+    if "method" in updates and updates["method"]:
+        m = updates["method"].strip().upper()
+        if m not in ("LINEAIRE", "DEGRESSIF", "DEROGATOIRE", "NON_AMORTISSABLE"):
+            raise HTTPException(status_code=400, detail="Mode d'amortissement invalide.")
+        asset.method = m
+    for k in ("name", "serial_number", "location", "expense_account", "acquisition_date"):
+        if k in updates and updates[k] is not None:
+            setattr(asset, k, updates[k].strip() if isinstance(updates[k], str) else updates[k])
+    if is_non_depreciable_account(asset.asset_account, asset.method):
+        asset.method = "NON_AMORTISSABLE"
+        asset.depreciation_account = ""
+    elif "depreciation_account" in updates and updates["depreciation_account"] is not None:
+        raw_d = updates["depreciation_account"].strip()
+        asset.depreciation_account = derive_depreciation_account(asset.asset_account, asset.method) if (not raw_d or len(raw_d) > 6) else raw_d
+    elif "asset_account" in updates:
+        asset.depreciation_account = derive_depreciation_account(asset.asset_account, asset.method)
+    db.commit()
+    db.refresh(asset)
+    return {
+        "id": asset.id,
+        "name": asset.name,
+        "asset_account": asset.asset_account,
+        "depreciation_account": asset.depreciation_account,
+        "acquisition_value": asset.acquisition_value,
+        "method": asset.method,
+    }
+
+
+@router.delete("/companies/{company_id}/assets/{asset_id}")
+def asset_delete(
+    company_id: int,
+    asset_id: int,
+    fiscal_year_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+):
+    asset = db.query(FixedAsset).filter(FixedAsset.id == asset_id, FixedAsset.company_id == company_id).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Immobilisation introuvable.")
+    if not asset.is_active:
+        raise HTTPException(status_code=400, detail="Impossible de supprimer une immobilisation déjà sortie.")
+    if fiscal_year_id is not None:
+        fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+        if fy and fy.is_closed:
+            raise HTTPException(status_code=400, detail="Exercice clôturé : suppression interdite.")
+    db.delete(asset)
+    db.commit()
+    return {"status": "deleted", "id": asset_id}
+
+
 @router.post("/companies/{company_id}/assets/{asset_id}/dispose")
 def asset_dispose(company_id: int, asset_id: int, payload: AssetDisposalRequest, db: Session = Depends(get_db)):
     return dispose_fixed_asset(
-        db, company_id, asset_id, payload.fiscal_year_id, payload.disposal_date, payload.disposal_price, payload.disposal_type
+        db,
+        company_id,
+        asset_id,
+        payload.fiscal_year_id,
+        payload.disposal_date,
+        payload.disposal_price,
+        payload.disposal_type,
+        tva_rate=payload.tva_rate,
     )
 
 
@@ -193,69 +285,79 @@ def assets_pdf(
     fiscal_year_id: int = Query(...),
     db: Session = Depends(get_db),
 ):
+    if report_type not in ("dotations", "rapprochement", "inventaire", "plan", "cessions"):
+        raise HTTPException(status_code=400, detail=f"Type d'état PDF invalide : {report_type}.")
     company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Dossier introuvable.")
     data = get_assets_full_overview(db, company_id, fiscal_year_id)
     hdr = f"{company.name} • SIREN {company.siren} • Millésime {data['millesime']}"
 
     if report_type == "dotations":
+        rows = [
+            [r["name"], r["asset_account"], r["method"], _eur(r["acquisition_value"]), _eur(r["dotation_economique"]), _eur(r["dotation_derogatoire"]), _eur(r["cumul_fin"]), _eur(r["vnc_fin"])]
+            for r in data["dotations"]
+        ] or [["Aucune immobilisation active sur cet exercice", "—", "—", "—", "—", "—", "—", "—"]]
         pdf = build_table_pdf(
             title="ÉTAT DES DOTATIONS AUX AMORTISSEMENTS",
             subtitle=f"Exercice {data['millesime']} — Linéaire, Dégressif & Dérogatoire",
             company_header=hdr,
             headers=["Immobilisation", "Compte", "Méthode", "Brut", "Dot. Éco.", "Dot. Dérog.", "Cumul Fin", "VNC Fin"],
-            rows=[
-                [r["name"], r["asset_account"], r["method"], _eur(r["acquisition_value"]), _eur(r["dotation_economique"]), _eur(r["dotation_derogatoire"]), _eur(r["cumul_fin"]), _eur(r["vnc_fin"])]
-                for r in data["dotations"]
-            ],
+            rows=rows,
             landscape_mode=True,
         )
     elif report_type == "rapprochement":
+        rows = [
+            [r["type"], r["account_num"], _eur(r["montant_fichier_immo"]), _eur(r["montant_comptabilite"]), _eur(r["ecart"]), r["status"]]
+            for r in data["reconciliation"]
+        ] or [["Aucun compte d'immobilisation mouvementé", "—", "—", "—", "—", "OK"]]
         pdf = build_table_pdf(
             title="ÉTAT DE RAPPROCHEMENT IMMOBILISATIONS ↔ COMPTABILITÉ GÉNÉRALE",
-            subtitle=f"Contrôle des classes 20/21, 28 et 681 — Écarts détectés : {data['summary']['reconciliation_gaps']}",
+            subtitle=f"Contrôle des classes 20/21, 28, 681 et 145 — Écarts détectés : {data['summary']['reconciliation_gaps']}",
             company_header=hdr,
             headers=["Catégorie", "Compte PCG", "Fichier Immobilisations", "Comptabilité Générale", "Écart", "Statut"],
-            rows=[
-                [r["type"], r["account_num"], _eur(r["montant_fichier_immo"]), _eur(r["montant_comptabilite"]), _eur(r["ecart"]), r["status"]]
-                for r in data["reconciliation"]
-            ],
+            rows=rows,
             landscape_mode=True,
         )
     elif report_type == "inventaire":
+        rows = [
+            [r["serial_number"], r["name"], r["location"], r["asset_account"], r["acquisition_date"], _eur(r["acquisition_value"]), _eur(r["cumul_amortissements"]), _eur(r["vnc"])]
+            for r in data["inventory"]
+        ] or [["—", "Aucune donnée sur cet exercice", "—", "—", "—", "—", "—", "—"]]
         pdf = build_table_pdf(
             title="INVENTAIRE DÉTAILLÉ DES IMMOBILISATIONS",
             subtitle=f"Total Brut : {_eur(data['summary']['total_brut'])} • Total VNC : {_eur(data['summary']['total_vnc'])}",
             company_header=hdr,
             headers=["N° Inventaire", "Désignation", "Localisation", "Compte", "Acquis le", "Valeur Brute", "Cumul Amort.", "VNC"],
-            rows=[
-                [r["serial_number"], r["name"], r["location"], r["asset_account"], r["acquisition_date"], _eur(r["acquisition_value"]), _eur(r["cumul_amortissements"]), _eur(r["vnc"])]
-                for r in data["inventory"]
-            ],
+            rows=rows,
             landscape_mode=True,
         )
     elif report_type == "plan":
         rows = []
         for a in data["inventory"]:
             for p in a["plan"]:
-                rows.append([a["name"], str(p["year"]), _eur(p["dotation_economique"]), _eur(p["dotation_fiscale"]), _eur(p["dotation_derogatoire"]), _eur(p["cumul_economique"]), _eur(p["vnc_fin"])])
+                rows.append([a["name"], str(p["year"]), _eur(p["dotation_economique"]), _eur(p["dotation_fiscale"]), _eur(p["dotation_derogatoire"]), _eur(p["reprise_derogatoire"]), _eur(p["cumul_derogatoire"]), _eur(p["vnc_fin"])])
+        if not rows:
+            rows = [["Aucune donnée amortissable sur cet exercice", "—", "—", "—", "—", "—", "—", "—"]]
         pdf = build_table_pdf(
             title="PLAN D'AMORTISSEMENT PLURIANNUEL DES IMMOBILISATIONS",
-            subtitle="Échéancier économique, fiscal et dérogatoire par bien",
+            subtitle="Échéancier économique, fiscal et dérogatoire (solde 145) par bien",
             company_header=hdr,
-            headers=["Immobilisation", "Année", "Dot. Éco.", "Dot. Fiscale", "Dot. Dérog.", "Cumul Éco.", "VNC Fin"],
+            headers=["Immobilisation", "Année", "Dot. Éco.", "Dot. Fiscale", "Dot. Dérog.", "Rep. Dérog.", "Solde 145", "VNC Fin"],
             rows=rows,
             landscape_mode=True,
         )
     else:  # cessions
+        rows = [
+            [r["name"], r["disposal_type"], r["disposal_date"], _eur(r["acquisition_value"]), _eur(r["cumul_amortissements"]), _eur(r["vnc_cession"]), _eur(r["disposal_price"]), _eur(r["plus_moins_value"]), r["qualification_2059a"]]
+            for r in data["disposals"]
+        ] or [["Aucune cession ou sortie enregistrée sur cet exercice", "—", "—", "—", "—", "—", "—", "—", "—"]]
         pdf = build_table_pdf(
             title="TABLEAU DES CESSIONS & SORTIES D'IMMOBILISATIONS (PCG 2025 / 2059-A)",
-            subtitle="Qualification Plus/Moins-Values Court Terme & Long Terme",
+            subtitle="Qualification Plus/Moins-Values Court Terme & Long Terme (CGI art. 39 duodecies)",
             company_header=hdr,
             headers=["Immobilisation", "Type", "Date Sortie", "Brut", "Amort.", "VNC (657)", "Prix (757)", "PV / MV", "2059-A"],
-            rows=[
-                [r["name"], r["disposal_type"], r["disposal_date"], _eur(r["acquisition_value"]), _eur(r["cumul_amortissements"]), _eur(r["vnc_cession"]), _eur(r["disposal_price"]), _eur(r["plus_moins_value"]), r["qualification_2059a"]]
-                for r in data["disposals"]
-            ],
+            rows=rows,
             landscape_mode=True,
         )
     return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="immo-{report_type}-{data["millesime"]}.pdf"'})

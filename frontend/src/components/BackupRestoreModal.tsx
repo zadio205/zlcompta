@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  Building2,
   CheckCircle2,
+  CheckSquare,
   Database,
   Download,
   FolderOpen,
@@ -10,13 +12,39 @@ import {
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   X,
 } from 'lucide-react'
 import { api } from '../api/client'
 
+interface DossierStorageItem {
+  id: number
+  name: string
+  siren: string
+  folder: string
+  relative_dir: string
+  entries_count: number
+  ged_count: number
+  ged_files_count: number
+  ged_disk_bytes: number
+  previews_disk_bytes: number
+  backups_count: number
+}
+
+interface BackupItem {
+  filename: string
+  rel_path?: string
+  scope?: 'cabinet' | 'dossiers' | string
+  company_ids?: number[]
+  dossier_labels?: string[]
+  size_bytes: number
+  created_at: string
+}
+
 interface BackupRestoreModalProps {
+  activeCompanyId?: number
   onClose: () => void
   onDataChanged: (selectCompanyId?: number) => void
 }
@@ -40,20 +68,59 @@ function fmtDate(iso?: string | null): string {
   })
 }
 
-export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({ onClose, onDataChanged }) => {
+function scopeBadge(b: BackupItem): { label: string; className: string } {
+  if (b.scope === 'dossiers') {
+    if (b.company_ids && b.company_ids.length === 1) {
+      return {
+        label: `dossier_${b.company_ids[0]}`,
+        className: 'bg-pistache-100 dark:bg-pistache-500/20 text-pistache-800 dark:text-pistache-300',
+      }
+    }
+    return {
+      label: `Sélection (${b.company_ids?.length || 0})`,
+      className: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300',
+    }
+  }
+  return {
+    label: 'Cabinet',
+    className: 'bg-[#edf2e6] dark:bg-forest-700 text-[#445949] dark:text-slate-300',
+  }
+}
+
+export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
+  activeCompanyId,
+  onClose,
+  onDataChanged,
+}) => {
   const [info, setInfo] = useState<any>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
+  const [tab, setTab] = useState<'dossiers' | 'cabinet'>('dossiers')
+  const [selectedIds, setSelectedIds] = useState<number[]>(activeCompanyId ? [activeCompanyId] : [])
+  const [selectionInitialized, setSelectionInitialized] = useState(false)
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const dossiers: DossierStorageItem[] = info?.dossiers || []
 
   const refreshInfo = async () => {
     setLoading(true)
     try {
       const data = await api.getSystemInfo()
       setInfo(data)
+      const available: DossierStorageItem[] = data?.dossiers || []
+      if (!selectionInitialized) {
+        if (activeCompanyId && available.some((d) => d.id === activeCompanyId)) {
+          setSelectedIds([activeCompanyId])
+        } else if (available.length > 0) {
+          setSelectedIds([available[0].id])
+        }
+        setSelectionInitialized(true)
+      } else {
+        setSelectedIds((prev) => prev.filter((id) => available.some((d) => d.id === id)))
+      }
     } catch (e: any) {
       setBanner({ type: 'error', text: e.message || 'Impossible de lire les informations système.' })
     } finally {
@@ -65,6 +132,38 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({ onClose,
     refreshInfo()
   }, [])
 
+  const toggleCompanyId = (id: number) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id].sort((a, b) => a - b)))
+  }
+
+  const handleSelectActive = () => {
+    if (activeCompanyId && dossiers.some((d) => d.id === activeCompanyId)) {
+      setSelectedIds([activeCompanyId])
+    }
+  }
+
+  const handleSelectAll = () => setSelectedIds(dossiers.map((d) => d.id))
+  const handleSelectNone = () => setSelectedIds([])
+
+  const handleCreateDossiersLocal = async () => {
+    if (selectedIds.length === 0) return
+    setBusy('snapshot-dossiers')
+    setBanner(null)
+    try {
+      const res = await api.createDossiersLocalBackup(selectedIds)
+      const folderLabel = res.backup?.rel_path || res.backup?.filename
+      setBanner({
+        type: 'success',
+        text: `Instantané par dossier créé : ${folderLabel} (${fmtSize(res.backup?.size_bytes)}, ${res.backup?.ged_files_count ?? 0} pièce(s) GED).`,
+      })
+      await refreshInfo()
+    } catch (e: any) {
+      setBanner({ type: 'error', text: e.message || 'Échec de la création de la sauvegarde par dossier.' })
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const handleCreateLocal = async () => {
     setBusy('snapshot')
     setBanner(null)
@@ -72,7 +171,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({ onClose,
       const res = await api.createLocalBackup()
       setBanner({
         type: 'success',
-        text: `Instantané local créé : ${res.backup?.filename} (${fmtSize(res.backup?.size_bytes)}).`,
+        text: `Instantané cabinet créé : ${res.backup?.rel_path || res.backup?.filename} (${fmtSize(res.backup?.size_bytes)}).`,
       })
       await refreshInfo()
     } catch (e: any) {
@@ -89,12 +188,22 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({ onClose,
     try {
       const res = await api.restoreBackup(pendingRestoreFile)
       setPendingRestoreFile(null)
-      setBanner({
-        type: 'success',
-        text: `Sauvegarde restaurée (${res.companies_count} dossier(s)). Sauvegarde de sécurité conservée : ${res.safety_backup || 'aucune'}.`,
-      })
-      await refreshInfo()
-      onDataChanged()
+      if (res.scope === 'dossiers') {
+        const firstRestored = res.restored_dossiers?.[0]?.id
+        setBanner({
+          type: 'success',
+          text: `${res.message || `${res.restored_count} dossier(s) restauré(s).`} Copie de sécurité : ${res.safety_backup || 'aucune'}.`,
+        })
+        await refreshInfo()
+        onDataChanged(firstRestored)
+      } else {
+        setBanner({
+          type: 'success',
+          text: `Sauvegarde cabinet restaurée (${res.companies_count} dossier(s)). Sauvegarde de sécurité conservée : ${res.safety_backup || 'aucune'}.`,
+        })
+        await refreshInfo()
+        onDataChanged()
+      }
     } catch (e: any) {
       setBanner({ type: 'error', text: e.message || 'Impossible de restaurer cette sauvegarde.' })
     } finally {
@@ -139,7 +248,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({ onClose,
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-xs p-4">
-      <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-700 shadow-2xl">
+      <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-700 shadow-2xl">
         {/* Header */}
         <div className="px-6 py-4 border-b border-[#e6ece0] dark:border-forest-800 flex items-center justify-between sticky top-0 bg-white dark:bg-forest-900 z-10">
           <div className="flex items-center gap-3">
@@ -151,7 +260,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({ onClose,
                 Sauvegarde, Restauration & Base de données
               </h2>
               <p className="text-xs text-[#5c7361] dark:text-slate-400">
-                ZLCompta v{info?.version || '0.0.2'} • Stockage local chiffré par le poste macOS (SQLite WAL)
+                ZLCompta v{info?.version || '0.0.2'} • Stockage local (SQLite WAL) • Classé par dossier_&lt;id&gt;
               </p>
             </div>
           </div>
@@ -203,7 +312,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({ onClose,
               </div>
             </div>
             <div className="rounded-xl bg-[#f6f9f2] dark:bg-forest-800/70 border border-[#e3ecd9] dark:border-forest-700 p-3">
-              <div className="text-[11px] text-[#5c7361] dark:text-slate-400">Taille base</div>
+              <div className="text-[11px] text-[#5c7361] dark:text-slate-400">Taille totale</div>
               <div className="text-lg font-bold text-[#14291a] dark:text-white mt-0.5">
                 {loading ? '…' : fmtSize((info?.db_size_bytes || 0) + (info?.ged_disk_bytes || 0))}
               </div>
@@ -218,57 +327,214 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({ onClose,
             </div>
           )}
 
-          {/* Sauvegarde */}
-          <div className="rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-pistache-600" />
-                <h3 className="text-sm font-bold text-[#14291a] dark:text-white">Exporter une sauvegarde</h3>
-              </div>
-              <span className="text-[11px] text-[#5c7361] dark:text-slate-400">Copie à chaud cohérente</span>
-            </div>
-            <p className="text-xs text-[#5c7361] dark:text-slate-400">
-              L'archive complète (.zip) inclut la base comptable SQLite, toutes vos pièces justificatives GED et vos
-              millésimes fiscaux personnalisés.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <a
-                href={api.getBackupDownloadUrl('zip')}
-                download
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-90 transition"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Télécharger sauvegarde complète (.zip)
-              </a>
-              <a
-                href={api.getBackupDownloadUrl('db')}
-                download
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-[#dfe8d5] dark:border-forest-700 bg-white dark:bg-forest-800 text-[#14291a] dark:text-white hover:bg-[#f4f7f0] dark:hover:bg-forest-700 transition"
-              >
-                <HardDrive className="w-3.5 h-3.5 text-pistache-600" />
-                Export base SQLite (.db)
-              </a>
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={handleCreateLocal}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-[#dfe8d5] dark:border-forest-700 bg-[#f6f9f2] dark:bg-forest-800 text-[#14291a] dark:text-pistache-300 hover:bg-pistache-100/60 transition cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${busy === 'snapshot' ? 'animate-spin' : ''}`} />
-                Créer un instantané local
-              </button>
-            </div>
+          {/* Sélecteur d'onglets */}
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-[#f2f6ec] dark:bg-forest-800/80 border border-[#e3ecd9] dark:border-forest-700">
+            <button
+              type="button"
+              onClick={() => setTab('dossiers')}
+              className={`flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                tab === 'dossiers'
+                  ? 'bg-white dark:bg-forest-900 text-[#14291a] dark:text-white shadow-xs'
+                  : 'text-[#5c7361] dark:text-slate-400 hover:text-[#14291a] dark:hover:text-white'
+              }`}
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-pistache-600" />
+              Par dossier (au choix)
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('cabinet')}
+              className={`flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                tab === 'cabinet'
+                  ? 'bg-white dark:bg-forest-900 text-[#14291a] dark:text-white shadow-xs'
+                  : 'text-[#5c7361] dark:text-slate-400 hover:text-[#14291a] dark:hover:text-white'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5 text-pistache-600" />
+              Cabinet complet
+            </button>
           </div>
 
-          {/* Restauration */}
+          {/* Sauvegarde sélective par dossier(s) */}
+          {tab === 'dossiers' ? (
+            <div className="rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-pistache-600" />
+                  <h3 className="text-sm font-bold text-[#14291a] dark:text-white">
+                    Sauvegarder les dossiers choisis
+                  </h3>
+                </div>
+                <div className="flex items-center gap-2 text-[11px]">
+                  {activeCompanyId && dossiers.some((d) => d.id === activeCompanyId) && (
+                    <button
+                      type="button"
+                      onClick={handleSelectActive}
+                      className="px-2 py-1 rounded-md border border-[#dfe8d5] dark:border-forest-700 hover:bg-[#f4f7f0] dark:hover:bg-forest-800 text-[#445949] dark:text-slate-300 cursor-pointer"
+                    >
+                      Dossier actif
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleSelectAll}
+                    className="px-2 py-1 rounded-md border border-[#dfe8d5] dark:border-forest-700 hover:bg-[#f4f7f0] dark:hover:bg-forest-800 text-[#445949] dark:text-slate-300 cursor-pointer"
+                  >
+                    Tout sélectionner
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSelectNone}
+                    className="px-2 py-1 rounded-md border border-[#dfe8d5] dark:border-forest-700 hover:bg-[#f4f7f0] dark:hover:bg-forest-800 text-[#445949] dark:text-slate-300 cursor-pointer"
+                  >
+                    Aucun
+                  </button>
+                </div>
+              </div>
+
+              <p className="text-xs text-[#5c7361] dark:text-slate-400">
+                Chaque dossier est classé dans son propre répertoire{' '}
+                <code className="font-mono text-[11px]">dossiers/dossier_&lt;id&gt;/</code>. L’archive générée ne
+                contient que les écritures, tables métier et pièces GED des dossiers cochés.
+              </p>
+
+              {dossiers.length === 0 ? (
+                <div className="rounded-xl bg-[#fafbf8] dark:bg-forest-950/40 border border-dashed border-[#dfe8d5] dark:border-forest-700 p-4 text-xs text-center text-[#5c7361] dark:text-slate-400">
+                  {loading ? 'Chargement des dossiers…' : 'Aucun dossier disponible.'}
+                </div>
+              ) : (
+                <div className="max-h-56 overflow-y-auto divide-y divide-[#eef3e8] dark:divide-forest-800 rounded-xl border border-[#e6ece0] dark:border-forest-800">
+                  {dossiers.map((d) => {
+                    const checked = selectedIds.includes(d.id)
+                    return (
+                      <label
+                        key={d.id}
+                        className={`flex items-center justify-between gap-3 px-3 py-2.5 text-xs cursor-pointer transition ${
+                          checked
+                            ? 'bg-pistache-50/70 dark:bg-pistache-500/10'
+                            : 'hover:bg-[#f8faf5] dark:hover:bg-forest-800/50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleCompanyId(d.id)}
+                            className="sr-only"
+                          />
+                          {checked ? (
+                            <CheckSquare className="w-4 h-4 text-pistache-600 shrink-0" />
+                          ) : (
+                            <Square className="w-4 h-4 text-[#8ea192] shrink-0" />
+                          )}
+                          <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#eaf1e1] dark:bg-forest-700 text-[#2b4c26] dark:text-pistache-300 shrink-0">
+                            {d.folder}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#14291a] dark:text-white truncate">{d.name}</div>
+                            <div className="text-[11px] text-[#5c7361] dark:text-slate-400 font-mono">
+                              SIREN {d.siren}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-3 text-[11px] text-[#5c7361] dark:text-slate-400 shrink-0">
+                          <span>{d.entries_count} écr.</span>
+                          <span>{d.ged_count} GED</span>
+                          <span className="font-mono">{fmtSize(d.ged_disk_bytes)}</span>
+                        </div>
+                      </label>
+                    )
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                {selectedIds.length > 0 ? (
+                  <a
+                    href={api.getDossiersBackupDownloadUrl(selectedIds)}
+                    download
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-90 transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Télécharger les dossiers choisis (.zip) — {selectedIds.length}
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#14291a]/40 text-white cursor-not-allowed"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Télécharger les dossiers choisis (.zip)
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busy !== null || selectedIds.length === 0}
+                  onClick={handleCreateDossiersLocal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-[#dfe8d5] dark:border-forest-700 bg-[#f6f9f2] dark:bg-forest-800 text-[#14291a] dark:text-pistache-300 hover:bg-pistache-100/60 transition cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busy === 'snapshot-dossiers' ? 'animate-spin' : ''}`} />
+                  Instantané local (dossiers choisis)
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-pistache-600" />
+                  <h3 className="text-sm font-bold text-[#14291a] dark:text-white">
+                    Exporter une sauvegarde cabinet complète
+                  </h3>
+                </div>
+                <span className="text-[11px] text-[#5c7361] dark:text-slate-400">Copie à chaud cohérente</span>
+              </div>
+              <p className="text-xs text-[#5c7361] dark:text-slate-400">
+                L'archive complète (.zip) inclut la base comptable SQLite, tous les dossiers{' '}
+                <code className="font-mono text-[11px]">dossiers/dossier_&lt;id&gt;/</code> et vos millésimes fiscaux
+                personnalisés.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href={api.getBackupDownloadUrl('zip')}
+                  download
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-90 transition"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Télécharger sauvegarde cabinet (.zip)
+                </a>
+                <a
+                  href={api.getBackupDownloadUrl('db')}
+                  download
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-[#dfe8d5] dark:border-forest-700 bg-white dark:bg-forest-800 text-[#14291a] dark:text-white hover:bg-[#f4f7f0] dark:hover:bg-forest-700 transition"
+                >
+                  <HardDrive className="w-3.5 h-3.5 text-pistache-600" />
+                  Export base SQLite (.db)
+                </a>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={handleCreateLocal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-[#dfe8d5] dark:border-forest-700 bg-[#f6f9f2] dark:bg-forest-800 text-[#14291a] dark:text-pistache-300 hover:bg-pistache-100/60 transition cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busy === 'snapshot' ? 'animate-spin' : ''}`} />
+                  Créer un instantané cabinet
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Restauration (auto-détection dossier(s) vs cabinet complet) */}
           <div className="rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 space-y-3">
             <div className="flex items-center gap-2">
               <Upload className="w-4 h-4 text-pistache-600" />
               <h3 className="text-sm font-bold text-[#14291a] dark:text-white">Restaurer une sauvegarde</h3>
             </div>
             <p className="text-xs text-[#5c7361] dark:text-slate-400">
-              Importez un fichier <code className="font-mono">.zip</code> ou <code className="font-mono">.db</code>{' '}
-              ZLCompta. Une copie de sécurité automatique de vos données actuelles est créée avant tout remplacement.
+              Une archive <strong>par dossier(s)</strong> (.zip) restaure uniquement les dossiers inclus{' '}
+              <strong>sans toucher aux autres dossiers</strong>. Une archive <strong>cabinet complet</strong> (.zip ou
+              .db) remplace l’ensemble de la base (une copie de sécurité automatique est créée avant tout remplacement).
             </p>
             <input
               ref={fileInputRef}
@@ -296,7 +562,8 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({ onClose,
                 <div className="text-xs text-amber-900 dark:text-amber-200">
                   <strong>Confirmer la restauration :</strong> le fichier{' '}
                   <span className="font-mono font-semibold">{pendingRestoreFile.name}</span> (
-                  {fmtSize(pendingRestoreFile.size)}) va remplacer la base courante.
+                  {fmtSize(pendingRestoreFile.size)}) va être analysé et restauré (dossiers ciblés uniquement s’il
+                  s’agit d’une archive par dossier, ou cabinet complet sinon).
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -328,27 +595,41 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({ onClose,
                 <h3 className="text-sm font-bold text-[#14291a] dark:text-white">
                   Instantanés locaux récents ({info.backups_count})
                 </h3>
-                <span className="text-[11px] text-[#5c7361] dark:text-slate-400">30 derniers conservés</span>
+                <span className="text-[11px] text-[#5c7361] dark:text-slate-400">30 derniers conservés / portée</span>
               </div>
-              <div className="max-h-36 overflow-y-auto divide-y divide-[#eef3e8] dark:divide-forest-800">
-                {info.backups.map((b: any) => (
-                  <div key={b.filename} className="py-2 flex items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-mono font-medium text-[#14291a] dark:text-white truncate">{b.filename}</div>
-                      <div className="text-[11px] text-[#5c7361] dark:text-slate-400">
-                        {fmtDate(b.created_at)} • {fmtSize(b.size_bytes)}
+              <div className="max-h-44 overflow-y-auto divide-y divide-[#eef3e8] dark:divide-forest-800">
+                {info.backups.map((b: BackupItem) => {
+                  const badge = scopeBadge(b)
+                  const dlKey = b.rel_path || b.filename
+                  return (
+                    <div key={dlKey} className="py-2 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${badge.className}`}
+                          >
+                            {badge.label}
+                          </span>
+                          <span className="font-mono font-medium text-[#14291a] dark:text-white truncate">
+                            {b.filename}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#5c7361] dark:text-slate-400 mt-0.5 truncate">
+                          {fmtDate(b.created_at)} • {fmtSize(b.size_bytes)}
+                          {b.dossier_labels && b.dossier_labels.length > 0 ? ` • ${b.dossier_labels.join(', ')}` : ''}
+                        </div>
                       </div>
+                      <a
+                        href={api.getLocalBackupDownloadUrl(dlKey)}
+                        download
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#dfe8d5] dark:border-forest-700 text-[11px] font-semibold hover:bg-[#f4f7f0] dark:hover:bg-forest-800 shrink-0"
+                      >
+                        <Download className="w-3 h-3" />
+                        Télécharger
+                      </a>
                     </div>
-                    <a
-                      href={api.getLocalBackupDownloadUrl(b.filename)}
-                      download
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#dfe8d5] dark:border-forest-700 text-[11px] font-semibold hover:bg-[#f4f7f0] dark:hover:bg-forest-800 shrink-0"
-                    >
-                      <Download className="w-3 h-3" />
-                      Télécharger
-                    </a>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
           )}

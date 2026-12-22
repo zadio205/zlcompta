@@ -21,6 +21,9 @@ interface FLine {
   line_label: string
   debit: string
   credit: string
+  tva_rate?: number | null
+  montant_devise?: number | null
+  idevise?: string | null
 }
 
 const blankLine = (): FLine => ({
@@ -63,7 +66,7 @@ export const EcritureEditorModal: React.FC<Props> = ({
 }) => {
   const source = entry || duplicateFrom
   const isEditing = Boolean(entry)
-  const readOnly = Boolean(entry && entry.status === 'VALIDE')
+  const readOnly = fy.is_closed || Boolean(entry && entry.status === 'VALIDE')
 
   const [journalCode, setJournalCode] = useState(
     source?.journal_code || journals.find((j) => j.code === 'AC')?.code || journals[0]?.code || 'OD'
@@ -84,6 +87,9 @@ export const EcritureEditorModal: React.FC<Props> = ({
         line_label: l.line_label || '',
         debit: l.debit ? String(l.debit) : '',
         credit: l.credit ? String(l.credit) : '',
+        tva_rate: (l as any).tva_rate ?? null,
+        montant_devise: (l as any).montant_devise ?? null,
+        idevise: (l as any).idevise ?? null,
       }))
     }
     return [blankLine(), blankLine()]
@@ -108,8 +114,12 @@ export const EcritureEditorModal: React.FC<Props> = ({
     [gedDocs]
   )
 
-  const totDebit = round2(lines.reduce((s, l) => s + parseAmt(l.debit), 0))
-  const totCredit = round2(lines.reduce((s, l) => s + parseAmt(l.credit), 0))
+  const validLines = useMemo(
+    () => lines.filter((l) => l.account_num.trim() && (parseAmt(l.debit) !== 0 || parseAmt(l.credit) !== 0)),
+    [lines]
+  )
+  const totDebit = round2(validLines.reduce((s, l) => s + parseAmt(l.debit), 0))
+  const totCredit = round2(validLines.reduce((s, l) => s + parseAmt(l.credit), 0))
   const ecart = round2(totDebit - totCredit)
 
   const setLineField = (i: number, k: keyof FLine, v: string) => {
@@ -145,17 +155,33 @@ export const EcritureEditorModal: React.FC<Props> = ({
   }
 
   const handleSave = async (validateImmediately: boolean) => {
+    if (readOnly || busy) return
     setErrMsg('')
-    const cleanLines = lines
-      .filter((l) => l.account_num.trim() && (parseAmt(l.debit) > 0 || parseAmt(l.credit) > 0))
-      .map((l) => ({
-        account_num: l.account_num.trim(),
-        comp_aux_num: l.comp_aux_num.trim(),
-        comp_aux_lib: l.comp_aux_lib.trim(),
-        line_label: l.line_label.trim() || label.trim(),
-        debit: parseAmt(l.debit),
-        credit: parseAmt(l.credit),
-      }))
+    if (ecritureDate < fy.start_date || ecritureDate > fy.end_date) {
+      setErrMsg(`La date doit être comprise dans l’exercice (${fy.start_date} → ${fy.end_date}).`)
+      return
+    }
+    const orphanAmt = lines.some((l) => !l.account_num.trim() && (parseAmt(l.debit) !== 0 || parseAmt(l.credit) !== 0))
+    if (orphanAmt) {
+      setErrMsg('Une ligne contient un montant sans numéro de compte.')
+      return
+    }
+    const hasNegative = lines.some((l) => parseAmt(l.debit) < 0 || parseAmt(l.credit) < 0)
+    if (hasNegative) {
+      setErrMsg('Les montants négatifs ne sont pas autorisés (utilisez la colonne inverse).')
+      return
+    }
+    const cleanLines = validLines.map((l) => ({
+      account_num: l.account_num.trim(),
+      comp_aux_num: l.comp_aux_num.trim(),
+      comp_aux_lib: l.comp_aux_lib.trim(),
+      line_label: l.line_label.trim() || label.trim(),
+      debit: parseAmt(l.debit),
+      credit: parseAmt(l.credit),
+      tva_rate: l.tva_rate ?? undefined,
+      montant_devise: l.montant_devise ?? undefined,
+      idevise: l.idevise ?? undefined,
+    }))
     if (cleanLines.length < 2) {
       setErrMsg('Au moins 2 lignes comptables équilibrées sont requises.')
       return
@@ -209,22 +235,39 @@ export const EcritureEditorModal: React.FC<Props> = ({
   }
 
   const handleAttachExisting = async () => {
-    if (!entry || !attachDocId) return
-    await api.attachGedDoc(company.id, parseInt(attachDocId, 10), entry.id)
-    setAttachDocId('')
-    await onSaved()
+    if (!entry || !attachDocId || fy.is_closed) return
+    setErrMsg('')
+    try {
+      await api.attachGedDoc(company.id, parseInt(attachDocId, 10), entry.id)
+      setAttachDocId('')
+      await onSaved()
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Erreur lors du rattachement de la pièce.')
+    }
   }
 
   const handleUploadAndAttach = async (file?: File) => {
-    if (!entry || !file) return
-    const uploaded = await api.uploadGed(company.id, fy.id, 'ANNUEL', 'ACHATS', file)
-    await api.attachGedDoc(company.id, uploaded.id, entry.id)
-    await onSaved()
+    if (!entry || !file || fy.is_closed) return
+    setErrMsg('')
+    try {
+      const cat = journalCode === 'VE' || journalCode === 'VT' ? 'VENTES' : journalCode === 'BQ' ? 'BANQUE' : 'ACHATS'
+      const uploaded = await api.uploadGed(company.id, fy.id, 'ANNUEL', cat, file)
+      await api.attachGedDoc(company.id, uploaded.id, entry.id)
+      await onSaved()
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Erreur lors de l’envoi de la pièce.')
+    }
   }
 
   const handleDetach = async (docId: number) => {
-    await api.detachGedDoc(company.id, docId)
-    await onSaved()
+    if (fy.is_closed) return
+    setErrMsg('')
+    try {
+      await api.detachGedDoc(company.id, docId)
+      await onSaved()
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Erreur lors du détachement de la pièce.')
+    }
   }
 
   return (
@@ -235,7 +278,13 @@ export const EcritureEditorModal: React.FC<Props> = ({
       <div
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
-          if (!readOnly && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          if (e.key === 'Escape') {
+            e.preventDefault()
+            if (previewDoc) setPreviewDoc(null)
+            else onClose()
+            return
+          }
+          if (!readOnly && !busy && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
             e.preventDefault()
             void handleSave(false)
           }
@@ -300,6 +349,8 @@ export const EcritureEditorModal: React.FC<Props> = ({
                 <label className="block text-[10px] font-semibold text-[#5c7361] mb-1">Date</label>
                 <input
                   type="date"
+                  min={fy.start_date}
+                  max={fy.end_date}
                   value={ecritureDate}
                   onChange={(e) => setEcritureDate(e.target.value)}
                   className="w-full num px-2.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
@@ -329,7 +380,8 @@ export const EcritureEditorModal: React.FC<Props> = ({
                 <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase text-[#5c7361]">
                   <tr>
                     <th className="px-2 py-2 text-left w-28">Compte</th>
-                    <th className="px-2 py-2 text-left w-28">Tiers</th>
+                    <th className="px-2 py-2 text-left w-24">Code aux.</th>
+                    <th className="px-2 py-2 text-left w-32">Nom tiers</th>
                     <th className="px-2 py-2 text-left">Libellé ligne</th>
                     <th className="px-2 py-2 text-right w-28">Débit</th>
                     <th className="px-2 py-2 text-right w-28">Crédit</th>
@@ -353,6 +405,14 @@ export const EcritureEditorModal: React.FC<Props> = ({
                           onChange={(e) => setLineField(i, 'comp_aux_num', e.target.value.toUpperCase())}
                           placeholder="Code aux."
                           className="w-full num px-2 py-1 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                        />
+                      </td>
+                      <td className="p-1.5">
+                        <input
+                          value={l.comp_aux_lib}
+                          onChange={(e) => setLineField(i, 'comp_aux_lib', e.target.value)}
+                          placeholder="Libellé tiers"
+                          className="w-full px-2 py-1 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
                         />
                       </td>
                       <td className="p-1.5">
@@ -395,7 +455,7 @@ export const EcritureEditorModal: React.FC<Props> = ({
                 </tbody>
                 <tfoot className="bg-[#f4f8ee] dark:bg-forest-800/80 font-bold border-t border-[#dce6d2] dark:border-forest-700">
                   <tr>
-                    <td colSpan={3} className="px-2.5 py-2">
+                    <td colSpan={4} className="px-2.5 py-2">
                       <div className="flex items-center gap-2">
                         {!readOnly && (
                           <button
@@ -447,13 +507,15 @@ export const EcritureEditorModal: React.FC<Props> = ({
                       >
                         <Eye className="w-3.5 h-3.5" /> {d.filename}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDetach(d.id)}
-                        className="text-red-600 hover:underline text-[11px] font-semibold cursor-pointer"
-                      >
-                        Détacher
-                      </button>
+                      {!fy.is_closed && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDetach(d.id)}
+                          className="text-red-600 hover:underline text-[11px] font-semibold cursor-pointer"
+                        >
+                          Détacher
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -461,6 +523,7 @@ export const EcritureEditorModal: React.FC<Props> = ({
                 <div className="text-[11px] text-[#7a8f7e]">Aucune pièce rattachée à cette écriture.</div>
               )}
 
+              {!fy.is_closed && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <select
                   value={attachDocId}
@@ -495,17 +558,20 @@ export const EcritureEditorModal: React.FC<Props> = ({
                   />
                 </label>
               </div>
+              )}
             </div>
           )}
 
           {/* Extourne Panel for Validated Intangible Entries */}
-          {readOnly && entry && (
+          {readOnly && entry && entry.status === 'VALIDE' && !fy.is_closed && (
             <div className="p-4 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300 flex flex-wrap items-end justify-between gap-3">
               <div className="flex flex-wrap items-end gap-3">
                 <div>
                   <label className="block text-[10px] font-bold text-amber-900 mb-1">Date de l’extourne</label>
                   <input
                     type="date"
+                    min={entry.ecriture_date > fy.start_date ? entry.ecriture_date : fy.start_date}
+                    max={fy.end_date}
                     value={extDate}
                     onChange={(e) => setExtDate(e.target.value)}
                     className="num px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white dark:bg-forest-900"
@@ -540,7 +606,9 @@ export const EcritureEditorModal: React.FC<Props> = ({
             <>
               <span className="text-[11px] text-[#5c7361] inline-flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5 text-pistache-600" />
-                Écriture validée & scellée PAF (intangible — correction par extourne uniquement).
+                {fy.is_closed
+                  ? `Exercice ${fy.millesime} clôturé — lecture seule.`
+                  : 'Écriture validée & scellée PAF (intangible — correction par extourne uniquement).'}
               </span>
               <button
                 type="button"

@@ -1,10 +1,15 @@
 """
 Passerelle Bancaire Hexagonale — Powens (Open Banking API v2) & EBICS via jedeclare.com
 Inclut :
-- Mode Live (si clés Powens / compte de flux @jedeclare.com configurés) & Mode Simulateur local complet
-- Vérification réelle HMAC-SHA256 des webhooks Powens (`BI-Signature` / `BI-Signature-Date`)
-- Parsers de production : CFONB 120 (overpunch {A-I / }J-R + contrôle 01+04=07), CAMT.053 XML, MT940, CSV
-- Moteur de règles d'imputation automatique, comptabilisation en journal BQ et État de rapprochement bancaire
+- Mode Live réel Powens API v2 (Webview OAuth, échange code -> access_token, sync accounts/transactions, gestion SCA 401/403)
+  & Mode Simulateur local complet
+- Vérification réelle HMAC-SHA256 des webhooks Powens (`BI-Signature` / `BI-Signature-Date`) + ingestion effective des transactions
+- Parsers de production multi-encodages (UTF-8-SIG, UTF-8, CP1252, Latin-1) :
+  CFONB 120 (overpunch {A-I / }J-R + contrôle 01+04=07), CAMT.053 XML (OPBD/CLBD + DtTm + contreparties),
+  MT940 SWIFT (:60F:/:62F:, RC/RD, :86: multi-lignes), OFX/QFX, CSV (FR DD/MM/YYYY, Débit/Crédit séparés), Excel (.xlsx) & AUTO
+- Moteur de règles d'imputation automatique avec extraction TVA (445660/445710) & label_override,
+  multi-comptes 512*, auxiliaire + auto-lettrage sur facture client/GED, gardes exercice clôturé/hors exercice & PAF SHA-256
+- État de rapprochement bancaire filtré par exercice et dédupliqué par IBAN normalisé
 """
 import base64
 import csv
@@ -13,21 +18,124 @@ import hmac
 import io
 import json
 import re
+import unicodedata
+import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import date, datetime
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 from fastapi import HTTPException
+import httpx
 from sqlalchemy.orm import Session
-from ..models import BankConnection, BankRule, BankTransaction
+from ..models import (
+    Account,
+    BankConnection,
+    BankRule,
+    BankTransaction,
+    CommercialDoc,
+    EntryLine,
+    FiscalYear,
+    GedDocument,
+    JournalEntry,
+    ThirdParty,
+)
 from ..schemas import JournalEntryCreate
-from .accounting import compute_trial_balance, create_journal_entry
+from .accounting import apply_lettrage, compute_trial_balance, create_journal_entry, unlettrage_lines
+from .imports_mass import decode_fec_bytes
+from .paf import append_audit_block
 
 OVERPUNCH_POS = {"{": "0", "A": "1", "B": "2", "C": "3", "D": "4", "E": "5", "F": "6", "G": "7", "H": "8", "I": "9"}
 OVERPUNCH_NEG = {"}": "0", "J": "1", "K": "2", "L": "3", "M": "4", "N": "5", "O": "6", "P": "7", "Q": "8", "R": "9"}
 
 
+def normalize_iban(iban: str) -> str:
+    return re.sub(r"\s+", "", (iban or "")).upper()
+
+
+def decode_bank_bytes(raw_bytes: bytes) -> str:
+    return decode_fec_bytes(raw_bytes)
+
+
+def _norm_col(raw: str) -> str:
+    t = unicodedata.normalize("NFKD", str(raw or "").lstrip("\ufeff").strip().lower())
+    t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]+", "_", t).strip("_")
+
+
+def parse_bank_date(raw) -> Optional[date]:
+    if isinstance(raw, datetime):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    # ISO datetime prefix: 2025-11-15T10:00:00Z
+    iso_match = re.match(r"^(\d{4}-\d{2}-\d{2})", s)
+    if iso_match:
+        try:
+            return date.fromisoformat(iso_match.group(1))
+        except ValueError:
+            pass
+    # Compact YYYYMMDD (OFX / FEC) possibly followed by HHMMSS
+    compact_match = re.match(r"^(\d{8})", s)
+    if compact_match:
+        try:
+            return datetime.strptime(compact_match.group(1), "%Y%m%d").date()
+        except ValueError:
+            pass
+    token = s.split(" ")[0].strip()
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y", "%d-%m-%y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(token, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def parse_bank_amount_cents(raw) -> Optional[int]:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return int(round(float(raw) * 100))
+    s = str(raw).strip()
+    if not s:
+        return None
+    neg = False
+    if s.startswith("(") and s.endswith(")"):
+        neg = True
+        s = s[1:-1].strip()
+    s = re.sub(r"[\s\u00a0\u202f€]|EUR|eur", "", s)
+    if not s:
+        return None
+    if s.startswith("-"):
+        neg = True
+        s = s[1:]
+    elif s.startswith("+"):
+        s = s[1:]
+    # Handle thousands vs decimal separators
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        parts = s.split(",")
+        if len(parts) == 2 and len(parts[1]) <= 2:
+            s = s.replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    try:
+        val = float(s)
+    except ValueError:
+        return None
+    cents = int(round(abs(val) * 100))
+    return -cents if neg else cents
+
+
 def decode_cfonb_amount_cents(raw_14: str) -> int:
-    s = raw_14.strip()
+    s = (raw_14 or "").strip()
     if not s:
         return 0
     last = s[-1]
@@ -47,30 +155,44 @@ def encode_cfonb_amount_cents(cents: int) -> str:
     return digits[:-1] + rev[last_digit]
 
 
+def _parse_cfonb_date(dt_str: str) -> Optional[date]:
+    s = (dt_str or "").strip()
+    if len(s) != 6 or not s.isdigit():
+        return None
+    try:
+        return date(2000 + int(s[4:6]), int(s[2:4]), int(s[0:2]))
+    except ValueError:
+        return None
+
+
 def parse_cfonb120(content: str) -> Tuple[List[dict], dict]:
     """Parse un relevé CFONB 120 réel (enregistrements 01, 04, 05, 07) et contrôle l'équilibre des soldes."""
-    txs = []
-    old_bal = None
-    new_bal = None
-    for line in content.splitlines():
+    txs: List[dict] = []
+    old_bal: Optional[int] = None
+    new_bal: Optional[int] = None
+    for line_no, line in enumerate(content.splitlines(), start=1):
         if len(line) < 104:
             continue
         rec = line[0:2]
         if rec == "01":
-            old_bal = decode_cfonb_amount_cents(line[90:104])
-        elif rec == "04":
-            dt_str = line[34:40]  # DDMMYY
             try:
-                bk_date = date(2000 + int(dt_str[4:6]), int(dt_str[2:4]), int(dt_str[0:2]))
-            except Exception:
-                bk_date = date.today()
+                old_bal = decode_cfonb_amount_cents(line[90:104])
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"CFONB 120 ligne {line_no} : solde d'ouverture invalide ({exc}).")
+        elif rec == "04":
+            bk_date = _parse_cfonb_date(line[34:40]) or date.today()
+            val_date = _parse_cfonb_date(line[42:48]) or bk_date
             label = line[48:79].strip()
-            amt = decode_cfonb_amount_cents(line[90:104])
-            ref = line[81:88].strip() or f"CFONB-{len(txs)+1}"
+            try:
+                amt = decode_cfonb_amount_cents(line[90:104])
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"CFONB 120 ligne {line_no} : montant mouvement invalide ({exc}).")
+            ref = line[81:88].strip() or f"CFONB-{len(txs) + 1}"
             txs.append({
                 "external_id": f"CFONB-{bk_date.isoformat()}-{ref}-{amt}",
                 "booking_date": bk_date,
-                "label": label,
+                "value_date": val_date,
+                "label": label or "Opération CFONB 120",
                 "amount_cents": amt,
                 "currency": "EUR",
                 "source_channel": "CFONB120",
@@ -80,96 +202,456 @@ def parse_cfonb120(content: str) -> Tuple[List[dict], dict]:
             if extra:
                 txs[-1]["label"] = f"{txs[-1]['label']} — {extra}"[:290]
         elif rec == "07":
-            new_bal = decode_cfonb_amount_cents(line[90:104])
+            try:
+                new_bal = decode_cfonb_amount_cents(line[90:104])
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"CFONB 120 ligne {line_no} : solde de clôture invalide ({exc}).")
 
     sum_tx = sum(t["amount_cents"] for t in txs)
     balanced = (old_bal is None or new_bal is None) or (old_bal + sum_tx == new_bal)
     return txs, {
         "format": "CFONB 120",
-        "old_balance_eur": round((old_bal or 0) / 100.0, 2),
-        "new_balance_eur": round((new_bal or 0) / 100.0, 2),
+        "count": len(txs),
+        "old_balance_eur": round((old_bal or 0) / 100.0, 2) if old_bal is not None else None,
+        "new_balance_eur": round((new_bal or 0) / 100.0, 2) if new_bal is not None else None,
+        "has_closing_balance": new_bal is not None,
         "sum_movements_eur": round(sum_tx / 100.0, 2),
         "balance_check_ok": balanced,
     }
 
 
+def _xml_local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _xml_find_first(elem: ET.Element, name: str) -> Optional[ET.Element]:
+    for c in elem.iter():
+        if _xml_local(c.tag) == name:
+            return c
+    return None
+
+
+def _xml_find_path_text(elem: ET.Element, *names: str) -> str:
+    cur = elem
+    for nm in names:
+        nxt = next((c for c in list(cur) if _xml_local(c.tag) == nm), None)
+        if nxt is None:
+            return ""
+        cur = nxt
+    return (cur.text or "").strip()
+
+
 def parse_camt053(xml_content: str) -> Tuple[List[dict], dict]:
-    """Parse un relevé ISO 20022 CAMT.053 (`BkToCstmrStmt`)."""
-    root = ET.fromstring(xml_content.strip())
-    txs = []
+    """Parse un relevé ISO 20022 CAMT.053 (`BkToCstmrStmt`) avec soldes OPBD/CLBD et contrôle."""
+    cleaned = xml_content.lstrip("\ufeff").strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Fichier CAMT.053 XML vide.")
+    try:
+        root = ET.fromstring(cleaned)
+    except ET.ParseError as exc:
+        raise HTTPException(status_code=400, detail=f"Fichier CAMT.053 XML invalide : {exc}")
+
+    old_bal: Optional[int] = None
+    new_bal: Optional[int] = None
+    it_bal: Optional[int] = None
+    for bal in root.iter():
+        if _xml_local(bal.tag) != "Bal":
+            continue
+        code = _xml_find_path_text(bal, "Tp", "CdOrPrtry", "Cd").upper()
+        amt_el = _xml_find_first(bal, "Amt")
+        ind_el = _xml_find_first(bal, "CdtDbtInd")
+        if amt_el is None or not (amt_el.text or "").strip():
+            continue
+        cents = parse_bank_amount_cents(amt_el.text)
+        if cents is None:
+            continue
+        if ind_el is not None and (ind_el.text or "").strip().upper() == "DBIT":
+            cents = -abs(cents)
+        else:
+            cents = abs(cents)
+        if code in ("OPBD", "PRCD") and old_bal is None:
+            old_bal = cents
+        elif code == "CLBD":
+            new_bal = cents
+        elif code == "ITBD" and it_bal is None:
+            it_bal = cents
+    if new_bal is None and it_bal is not None:
+        new_bal = it_bal
+
+    txs: List[dict] = []
     for elem in root.iter():
-        if elem.tag.endswith("Ntry"):
-            amt_el = next((c for c in elem.iter() if c.tag.endswith("Amt")), None)
-            ind_el = next((c for c in elem.iter() if c.tag.endswith("CdtDbtInd")), None)
-            dt_el = next((c for c in elem.iter() if c.tag.endswith("Dt")), None)
-            ref_el = next((c for c in elem.iter() if c.tag.endswith("AcctSvcrRef")), None)
-            lbl_el = next((c for c in elem.iter() if c.tag.endswith("Ustrd")), None)
-            if amt_el is not None and amt_el.text:
-                cents = int(round(float(amt_el.text.strip()) * 100))
-                if ind_el is not None and ind_el.text and ind_el.text.strip().upper() == "DBIT":
-                    cents = -abs(cents)
-                bk_dt = date.fromisoformat(dt_el.text.strip()) if (dt_el is not None and dt_el.text) else date.today()
-                ext_id = (ref_el.text.strip() if ref_el is not None and ref_el.text else f"CAMT-{bk_dt}-{cents}-{len(txs)}")
-                txs.append({
-                    "external_id": ext_id,
-                    "booking_date": bk_dt,
-                    "label": (lbl_el.text.strip() if lbl_el is not None and lbl_el.text else "Opération CAMT.053"),
-                    "amount_cents": cents,
-                    "currency": amt_el.attrib.get("Ccy", "EUR"),
-                    "source_channel": "CAMT053",
-                })
-    return txs, {"format": "CAMT.053 (ISO 20022)", "count": len(txs), "balance_check_ok": True}
+        if _xml_local(elem.tag) != "Ntry":
+            continue
+        amt_el = next((c for c in list(elem) if _xml_local(c.tag) == "Amt"), None) or _xml_find_first(elem, "Amt")
+        ind_el = next((c for c in list(elem) if _xml_local(c.tag) == "CdtDbtInd"), None) or _xml_find_first(elem, "CdtDbtInd")
+        if amt_el is None or not (amt_el.text or "").strip():
+            continue
+        cents = parse_bank_amount_cents(amt_el.text)
+        if cents is None:
+            continue
+        is_debit = ind_el is not None and (ind_el.text or "").strip().upper() == "DBIT"
+        cents = -abs(cents) if is_debit else abs(cents)
+
+        # Prefer BookgDt over ValDt; support Dt and DtTm
+        bk_dt_str = (
+            _xml_find_path_text(elem, "BookgDt", "Dt")
+            or _xml_find_path_text(elem, "BookgDt", "DtTm")
+            or _xml_find_path_text(elem, "ValDt", "Dt")
+            or _xml_find_path_text(elem, "ValDt", "DtTm")
+        )
+        val_dt_str = (
+            _xml_find_path_text(elem, "ValDt", "Dt")
+            or _xml_find_path_text(elem, "ValDt", "DtTm")
+            or bk_dt_str
+        )
+        bk_dt = parse_bank_date(bk_dt_str) or date.today()
+        val_dt = parse_bank_date(val_dt_str) or bk_dt
+
+        ref_el = _xml_find_first(elem, "AcctSvcrRef")
+        ext_id = (ref_el.text.strip() if ref_el is not None and ref_el.text else f"CAMT-{bk_dt.isoformat()}-{cents}-{len(txs)}")
+
+        # Build descriptive label from counterparty + Ustrd + AddtlNtryInf
+        parts: List[str] = []
+        party_tag = "Cdtr" if is_debit else "Dbtr"
+        for sub in elem.iter():
+            if _xml_local(sub.tag) == party_tag:
+                nm = _xml_find_path_text(sub, "Nm")
+                if nm and nm not in parts:
+                    parts.append(nm)
+                    break
+        for sub in elem.iter():
+            if _xml_local(sub.tag) == "Ustrd" and (sub.text or "").strip():
+                txt = sub.text.strip()
+                if txt not in parts:
+                    parts.append(txt)
+        addtl = _xml_find_path_text(elem, "AddtlNtryInf")
+        if addtl and addtl not in parts:
+            parts.append(addtl)
+        label = (" — ".join(parts) if parts else "Opération CAMT.053")[:290]
+
+        txs.append({
+            "external_id": ext_id[:120],
+            "booking_date": bk_dt,
+            "value_date": val_dt,
+            "label": label,
+            "amount_cents": cents,
+            "currency": amt_el.attrib.get("Ccy", "EUR"),
+            "source_channel": "CAMT053",
+        })
+
+    sum_tx = sum(t["amount_cents"] for t in txs)
+    balanced = (old_bal is None or new_bal is None) or (old_bal + sum_tx == new_bal)
+    return txs, {
+        "format": "CAMT.053 (ISO 20022)",
+        "count": len(txs),
+        "old_balance_eur": round(old_bal / 100.0, 2) if old_bal is not None else None,
+        "new_balance_eur": round(new_bal / 100.0, 2) if new_bal is not None else None,
+        "has_closing_balance": new_bal is not None,
+        "sum_movements_eur": round(sum_tx / 100.0, 2),
+        "balance_check_ok": balanced,
+    }
+
+
+def _parse_mt940_balance(val: str) -> Optional[int]:
+    m = re.match(r"^(C|D)(\d{6})([A-Z]{3})([\d,]+)", val.strip())
+    if not m:
+        return None
+    cd, _dt, _ccy, amt_str = m.groups()
+    cents = parse_bank_amount_cents(amt_str)
+    if cents is None:
+        return None
+    return -abs(cents) if cd == "D" else abs(cents)
 
 
 def parse_mt940(content: str) -> Tuple[List[dict], dict]:
-    """Parse un relevé SWIFT MT940 (`:61:` / `:86:`)."""
-    txs = []
-    lines = content.splitlines()
-    for i, line in enumerate(lines):
-        if line.startswith(":61:"):
-            m = re.match(r":61:(\d{6})\d{0,4}(C|D)([\d,]+)", line)
+    """Parse un relevé SWIFT MT940 (`:60F:`, `:61:`, `:86:` multi-lignes, `:62F:`, RC/RD)."""
+    txs: List[dict] = []
+    lines = content.lstrip("\ufeff").splitlines()
+    old_bal: Optional[int] = None
+    new_bal: Optional[int] = None
+    i = 0
+    while i < len(lines):
+        line = lines[i].rstrip()
+        if line.startswith((":60F:", ":60M:")) and old_bal is None:
+            old_bal = _parse_mt940_balance(line[5:])
+        elif line.startswith((":62F:", ":62M:")):
+            parsed_new = _parse_mt940_balance(line[5:])
+            if parsed_new is not None:
+                new_bal = parsed_new
+        elif line.startswith(":61:"):
+            m = re.match(r":61:(\d{6})(?:\d{4})?(R?[CD])[A-Z]?([\d,]+)", line)
             if m:
                 yymmdd, cd, amt_str = m.groups()
-                bk_dt = date(2000 + int(yymmdd[0:2]), int(yymmdd[2:4]), int(yymmdd[4:6]))
-                cents = int(round(float(amt_str.replace(",", ".")) * 100))
-                if cd == "D":
+                try:
+                    bk_dt = date(2000 + int(yymmdd[0:2]), int(yymmdd[2:4]), int(yymmdd[4:6]))
+                except ValueError:
+                    bk_dt = date.today()
+                cents = parse_bank_amount_cents(amt_str) or 0
+                # Norme SWIFT MT940 : D = débit (-), C = crédit (+), RC = contrepassation crédit (-), RD = contrepassation débit (+)
+                if cd in ("D", "RC"):
                     cents = -abs(cents)
-                label = "Opération MT940"
-                if i + 1 < len(lines) and lines[i + 1].startswith(":86:"):
-                    label = lines[i + 1][4:].strip()
+                else:
+                    cents = abs(cents)
+                label_parts: List[str] = []
+                j = i + 1
+                if j < len(lines) and lines[j].startswith(":86:"):
+                    label_parts.append(lines[j][4:].strip())
+                    j += 1
+                    while j < len(lines):
+                        nxt = lines[j].rstrip()
+                        if nxt.startswith(":") or nxt.strip() == "-":
+                            break
+                        if nxt.strip():
+                            label_parts.append(nxt.strip())
+                        j += 1
+                    i = j - 1
+                label = (" ".join(p for p in label_parts if p) or "Opération MT940")[:290]
                 txs.append({
                     "external_id": f"MT940-{bk_dt.isoformat()}-{cents}-{len(txs)}",
                     "booking_date": bk_dt,
+                    "value_date": bk_dt,
                     "label": label,
                     "amount_cents": cents,
                     "currency": "EUR",
                     "source_channel": "MT940",
                 })
-    return txs, {"format": "MT940 (SWIFT)", "count": len(txs), "balance_check_ok": True}
+        i += 1
+
+    sum_tx = sum(t["amount_cents"] for t in txs)
+    balanced = (old_bal is None or new_bal is None) or (old_bal + sum_tx == new_bal)
+    return txs, {
+        "format": "MT940 (SWIFT)",
+        "count": len(txs),
+        "old_balance_eur": round(old_bal / 100.0, 2) if old_bal is not None else None,
+        "new_balance_eur": round(new_bal / 100.0, 2) if new_bal is not None else None,
+        "has_closing_balance": new_bal is not None,
+        "sum_movements_eur": round(sum_tx / 100.0, 2),
+        "balance_check_ok": balanced,
+    }
+
+
+def _find_tabular_header_idx(rows: List[List[str]]) -> Optional[int]:
+    date_keys = ("date", "date_operation", "date_op", "date_comptable", "booking_date", "date_de_comptabilisation", "date_valeur")
+    amt_keys = ("montant", "amount", "debit", "credit", "montant_eur", "valeur", "somme")
+    for idx, row in enumerate(rows[:25]):
+        normed = [_norm_col(c) for c in row]
+        has_date = any(any(dk == k or dk in k for dk in date_keys) for k in normed if k)
+        has_amt = any(any(ak == k or ak in k for ak in amt_keys) for k in normed if k)
+        if has_date and has_amt:
+            return idx
+    return None
+
+
+def _parse_tabular_rows(rows: List[List[str]], source_channel: str, format_label: str) -> Tuple[List[dict], dict]:
+    if not rows:
+        raise HTTPException(status_code=400, detail=f"Fichier {format_label} vide.")
+    hdr_idx = _find_tabular_header_idx(rows)
+    if hdr_idx is None:
+        hdr_idx = 0
+    headers = [_norm_col(h) for h in rows[hdr_idx]]
+    data_rows = rows[hdr_idx + 1:]
+
+    def _find_col(candidates: Tuple[str, ...]) -> Optional[int]:
+        for cand in candidates:
+            for i, h in enumerate(headers):
+                if h == cand:
+                    return i
+        for cand in candidates:
+            for i, h in enumerate(headers):
+                if h and cand in h:
+                    return i
+        return None
+
+    date_col = _find_col(("date_operation", "date_op", "date_comptable", "date_de_comptabilisation", "booking_date", "date", "date_valeur"))
+    val_date_col = _find_col(("date_valeur", "value_date", "valeur_date"))
+    label_col = _find_col(("libelle", "label", "description", "intitule", "operation", "motif", "nom"))
+    detail_col = _find_col(("detail", "complement", "tiers", "contrepartie", "reference_client", "memo"))
+    amount_col = _find_col(("montant_eur", "montant", "amount", "somme"))
+    debit_col = _find_col(("debit_eur", "debit", "sortie", "depense"))
+    credit_col = _find_col(("credit_eur", "credit", "entree", "recette"))
+
+    def _cell(row: List[str], idx: Optional[int]) -> str:
+        if idx is None or idx >= len(row):
+            return ""
+        return str(row[idx] or "").strip()
+
+    txs: List[dict] = []
+    skipped_invalid = 0
+    for idx, row in enumerate(data_rows):
+        if not any(str(c or "").strip() for c in row):
+            continue
+        dt_raw = _cell(row, date_col)
+        bk_dt = parse_bank_date(dt_raw)
+        if not bk_dt:
+            skipped_invalid += 1
+            continue
+        val_dt = parse_bank_date(_cell(row, val_date_col)) or bk_dt
+
+        amt_cents: Optional[int] = None
+        if amount_col is not None and _cell(row, amount_col):
+            amt_cents = parse_bank_amount_cents(_cell(row, amount_col))
+        if amt_cents is None and (debit_col is not None or credit_col is not None):
+            d_cents = parse_bank_amount_cents(_cell(row, debit_col)) if debit_col is not None else None
+            c_cents = parse_bank_amount_cents(_cell(row, credit_col)) if credit_col is not None else None
+            if d_cents is not None or c_cents is not None:
+                amt_cents = abs(c_cents or 0) - abs(d_cents or 0)
+        if amt_cents is None:
+            skipped_invalid += 1
+            continue
+
+        lbl_main = _cell(row, label_col)
+        lbl_extra = _cell(row, detail_col)
+        if lbl_main and lbl_extra and lbl_extra.lower() not in lbl_main.lower():
+            label = f"{lbl_main} — {lbl_extra}"[:290]
+        else:
+            label = (lbl_main or lbl_extra or f"Opération {source_channel}")[:290]
+
+        txs.append({
+            "external_id": f"{source_channel}-{bk_dt.isoformat()}-{amt_cents}-{idx}",
+            "booking_date": bk_dt,
+            "value_date": val_dt,
+            "label": label,
+            "amount_cents": amt_cents,
+            "currency": "EUR",
+            "source_channel": source_channel,
+        })
+
+    sum_tx = sum(t["amount_cents"] for t in txs)
+    return txs, {
+        "format": format_label,
+        "count": len(txs),
+        "skipped_invalid_rows": skipped_invalid,
+        "has_closing_balance": False,
+        "sum_movements_eur": round(sum_tx / 100.0, 2),
+        "balance_check_ok": True,
+    }
 
 
 def parse_csv_statement(content: str) -> Tuple[List[dict], dict]:
-    txs = []
-    dialect = ";" if ";" in content.splitlines()[0] else ","
-    reader = csv.DictReader(io.StringIO(content), delimiter=dialect)
-    for idx, row in enumerate(reader):
-        dt_raw = (row.get("date") or row.get("Date") or str(date.today())).strip()
-        try:
-            bk_dt = date.fromisoformat(dt_raw)
-        except Exception:
-            bk_dt = date.today()
-        lbl = (row.get("label") or row.get("Libellé") or row.get("libelle") or "Opération CSV").strip()
-        amt_raw = (row.get("amount") or row.get("Montant") or "0").replace(" ", "").replace(",", ".")
-        cents = int(round(float(amt_raw) * 100))
+    """Parse un relevé bancaire CSV français (UTF-8/BOM/CP1252, dates FR, montant signé ou Débit/Crédit séparés)."""
+    cleaned = content.lstrip("\ufeff")
+    non_empty = [ln for ln in cleaned.splitlines() if ln.strip()]
+    if not non_empty:
+        raise HTTPException(status_code=400, detail="Fichier CSV bancaire vide.")
+    sample = "\n".join(non_empty[:10])
+    delim = max([";", ",", "\t"], key=lambda d: sample.count(d))
+    reader = csv.reader(io.StringIO("\n".join(non_empty)), delimiter=delim)
+    rows = [[c.strip() for c in r] for r in reader if any(c.strip() for c in r)]
+    return _parse_tabular_rows(rows, "CSV", "CSV")
+
+
+def parse_xlsx_statement(file_bytes: bytes) -> Tuple[List[dict], dict]:
+    """Parse un relevé bancaire Excel (.xlsx / .xlsm)."""
+    try:
+        import openpyxl
+
+        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+        ws = wb.active
+        rows: List[List[str]] = []
+        for r in ws.iter_rows(values_only=True):
+            if any(v is not None and str(v).strip() for v in r):
+                rows.append(["" if v is None else (v.strftime("%Y-%m-%d") if isinstance(v, (date, datetime)) else str(v).strip()) for v in r])
+        wb.close()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Impossible de lire le relevé Excel (.xlsx) : {exc}")
+    return _parse_tabular_rows(rows, "XLSX", "Excel (.xlsx)")
+
+
+def _ofx_tag_value(block: str, tag: str) -> str:
+    # Supports both SGML (<TAG>value\n) and XML (<TAG>value</TAG>)
+    m = re.search(rf"<{tag}>\s*([^<\r\n]+)", block, flags=re.IGNORECASE)
+    return m.group(1).strip() if m else ""
+
+
+def parse_ofx_statement(content: str) -> Tuple[List[dict], dict]:
+    """Parse un relevé bancaire OFX / QFX (SGML v1 ou XML v2)."""
+    cleaned = content.lstrip("\ufeff").strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Fichier OFX vide.")
+
+    ccy = _ofx_tag_value(cleaned, "CURDEF") or "EUR"
+    bal_block_m = re.search(r"<LEDGERBAL>(.*?)(?:</LEDGERBAL>|$)", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    new_bal: Optional[int] = None
+    if bal_block_m:
+        new_bal = parse_bank_amount_cents(_ofx_tag_value(bal_block_m.group(1), "BALAMT"))
+
+    txs: List[dict] = []
+    parts = re.split(r"<STMTTRN>", cleaned, flags=re.IGNORECASE)[1:]
+    for idx, part in enumerate(parts):
+        block = re.split(r"</STMTTRN>|</BANKTRANLIST>", part, maxsplit=1, flags=re.IGNORECASE)[0]
+        dt_raw = _ofx_tag_value(block, "DTPOSTED") or _ofx_tag_value(block, "DTUSER")
+        amt_raw = _ofx_tag_value(block, "TRNAMT")
+        bk_dt = parse_bank_date(dt_raw)
+        cents = parse_bank_amount_cents(amt_raw)
+        if not bk_dt or cents is None:
+            continue
+        fitid = _ofx_tag_value(block, "FITID") or f"OFX-{bk_dt.isoformat()}-{cents}-{idx}"
+        name = _ofx_tag_value(block, "NAME")
+        memo = _ofx_tag_value(block, "MEMO")
+        if name and memo and memo.lower() not in name.lower():
+            label = f"{name} — {memo}"[:290]
+        else:
+            label = (name or memo or "Opération OFX")[:290]
         txs.append({
-            "external_id": f"CSV-{bk_dt.isoformat()}-{cents}-{idx}",
+            "external_id": fitid[:120],
             "booking_date": bk_dt,
-            "label": lbl,
+            "value_date": bk_dt,
+            "label": label,
             "amount_cents": cents,
-            "currency": "EUR",
-            "source_channel": "CSV",
+            "currency": ccy,
+            "source_channel": "OFX",
         })
-    return txs, {"format": "CSV", "count": len(txs), "balance_check_ok": True}
+
+    sum_tx = sum(t["amount_cents"] for t in txs)
+    return txs, {
+        "format": "OFX / QFX",
+        "count": len(txs),
+        "new_balance_eur": round(new_bal / 100.0, 2) if new_bal is not None else None,
+        "has_closing_balance": new_bal is not None,
+        "sum_movements_eur": round(sum_tx / 100.0, 2),
+        "balance_check_ok": True,
+    }
+
+
+def detect_and_parse_bank_statement(file_bytes: bytes, filename: str, format_type: str = "AUTO") -> Tuple[List[dict], dict]:
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Fichier de relevé bancaire vide.")
+    fmt = (format_type or "AUTO").strip().upper()
+    low_name = (filename or "").lower()
+
+    if fmt == "AUTO":
+        if file_bytes[:4] == b"PK\x03\x04" or low_name.endswith((".xlsx", ".xlsm")):
+            fmt = "XLSX"
+        else:
+            txt = decode_bank_bytes(file_bytes)
+            head_up = txt[:2000].upper()
+            if "<BKTOCSTMRSTMT" in head_up or ("<DOCUMENT" in head_up and "CAMT.053" in head_up):
+                fmt = "CAMT053"
+            elif "OFXHEADER" in head_up or "<OFX>" in head_up or "<STMTTRN>" in head_up or low_name.endswith((".ofx", ".qfx")):
+                fmt = "OFX"
+            elif ":61:" in txt and (":20:" in txt or ":60F:" in txt or ":62F:" in txt or ":60M:" in txt or ":62M:" in txt):
+                fmt = "MT940"
+            elif any(len(ln) >= 104 and ln[:2] in ("01", "04", "07") for ln in txt.splitlines()[:10]):
+                fmt = "CFONB120"
+            else:
+                fmt = "CSV"
+
+    if fmt == "XLSX":
+        return parse_xlsx_statement(file_bytes)
+    text = decode_bank_bytes(file_bytes)
+    if fmt == "CFONB120":
+        return parse_cfonb120(text)
+    if fmt == "CAMT053":
+        return parse_camt053(text)
+    if fmt == "MT940":
+        return parse_mt940(text)
+    if fmt in ("OFX", "QFX"):
+        return parse_ofx_statement(text)
+    if fmt == "CSV":
+        return parse_csv_statement(text)
+    raise HTTPException(status_code=400, detail=f"Format de relevé non supporté : {format_type}.")
 
 
 def build_sample_cfonb120_jedeclare(iban: str) -> str:
@@ -183,12 +665,12 @@ def build_sample_cfonb120_jedeclare(iban: str) -> str:
     m3 = -185000       # -1 850,00 €
     new_bal = old_bal + m1 + m2 + m3
 
-    l01 = pad120(f"0130004    00812EUR2 00010245896  011125" + " " * 50 + encode_cfonb_amount_cents(old_bal))
-    l04_1 = pad120(f"0430004    00812EUR2 00010245896  051125        VIR SEPA GROUPE LUMIERE SA     REF001   " + encode_cfonb_amount_cents(m1))
-    l05_1 = pad120(f"0530004    00812EUR2 00010245896  051125        FACTURE FA-2025-010 ENDTOEND-E2E991")
-    l04_2 = pad120(f"0430004    00812EUR2 00010245896  121125        PRLV SEPA OVHCLOUD SAS         REF002   " + encode_cfonb_amount_cents(m2))
-    l04_3 = pad120(f"0430004    00812EUR2 00010245896  181125        PRLV SEPA AXA PRO ASSURANCE    REF003   " + encode_cfonb_amount_cents(m3))
-    l07 = pad120(f"0730004    00812EUR2 00010245896  301125" + " " * 50 + encode_cfonb_amount_cents(new_bal))
+    l01 = pad120("0130004    00812EUR2 00010245896  011125" + " " * 50 + encode_cfonb_amount_cents(old_bal))
+    l04_1 = pad120("0430004    00812EUR2 00010245896  051125        VIR SEPA GROUPE LUMIERE SA     REF001   " + encode_cfonb_amount_cents(m1))
+    l05_1 = pad120("0530004    00812EUR2 00010245896  051125        FACTURE FA-2025-010 ENDTOEND-E2E991")
+    l04_2 = pad120("0430004    00812EUR2 00010245896  121125        PRLV SEPA OVHCLOUD SAS         REF002   " + encode_cfonb_amount_cents(m2))
+    l04_3 = pad120("0430004    00812EUR2 00010245896  181125        PRLV SEPA AXA PRO ASSURANCE    REF003   " + encode_cfonb_amount_cents(m3))
+    l07 = pad120("0730004    00812EUR2 00010245896  301125" + " " * 50 + encode_cfonb_amount_cents(new_bal))
     return "\n".join([l01, l04_1, l05_1, l04_2, l04_3, l07])
 
 
@@ -203,11 +685,108 @@ def compute_powens_hmac(method: str, path: str, sig_date: str, raw_body: bytes, 
     return base64.b64encode(hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).digest()).decode("utf-8")
 
 
-def _suggest_account(label: str, amount_cents: int, rules: List[BankRule]) -> str:
-    low = label.lower()
+def _clean_powens_domain(domain: str) -> str:
+    d = (domain or "").strip()
+    d = re.sub(r"^https?://", "", d, flags=re.IGNORECASE).strip("/")
+    return d
+
+
+def build_powens_webview_url(conn: BankConnection) -> str:
+    domain = _clean_powens_domain(conn.config_domain) or "sandbox.biapi.pro"
+    params: dict = {"domain": domain}
+    if conn.config_client_id:
+        params["client_id"] = conn.config_client_id.strip()
+    if conn.redirect_uri:
+        params["redirect_uri"] = conn.redirect_uri.strip()
+    if not conn.config_client_id:
+        params["connector_uuids"] = "338178e6-3d01-564f-9a7b-52ca442459bf"
+    return f"https://webview.powens.com/fr/connect?{urllib.parse.urlencode(params)}"
+
+
+def exchange_powens_auth_code(db: Session, company_id: int, connection_id: int, code: str) -> dict:
+    conn = db.query(BankConnection).filter(BankConnection.id == connection_id, BankConnection.company_id == company_id).first()
+    if not conn or conn.provider != "POWENS":
+        raise HTTPException(status_code=404, detail="Connexion Powens introuvable.")
+    domain = _clean_powens_domain(conn.config_domain)
+    if not domain or not conn.config_client_id or not conn.config_client_secret:
+        raise HTTPException(
+            status_code=400,
+            detail="Configuration Powens incomplète : renseignez le domaine, le client_id et le client_secret avant d'échanger le code OAuth.",
+        )
+    if not (code or "").strip():
+        raise HTTPException(status_code=400, detail="Code OAuth Powens manquant.")
+
+    url = f"https://{domain}/2.0/auth/token/access"
+    try:
+        with httpx.Client(timeout=20.0) as client:
+            resp = client.post(
+                url,
+                json={
+                    "client_id": conn.config_client_id.strip(),
+                    "client_secret": conn.config_client_secret.strip(),
+                    "code": code.strip(),
+                },
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Impossible de joindre Powens ({domain}) : {exc}")
+
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code if resp.status_code < 500 else 502, detail=f"Refus Powens OAuth ({resp.status_code}).")
+    data = resp.json()
+    token = (data.get("access_token") or "").strip()
+    if not token:
+        raise HTTPException(status_code=502, detail="Réponse Powens invalide : access_token absent.")
+    conn.access_token = token
+    conn.mode = "LIVE"
+    conn.status = "CONNECTED"
+    db.commit()
+    return {"connected": True, "mode": conn.mode, "status": conn.status, "has_access_token": True}
+
+
+def _map_powens_tx(t: dict, fallback_idx: int) -> Optional[dict]:
+    bk_dt = parse_bank_date(t.get("date") or t.get("rdate"))
+    if not bk_dt:
+        return None
+    val_dt = parse_bank_date(t.get("vdate")) or bk_dt
+    raw_val = t.get("value", 0)
+    try:
+        cents = int(round(float(raw_val) * 100))
+    except (TypeError, ValueError):
+        cents = parse_bank_amount_cents(raw_val) or 0
+    ccy_raw = t.get("currency")
+    currency = ccy_raw.get("id", "EUR") if isinstance(ccy_raw, dict) else (str(ccy_raw or "EUR").strip() or "EUR")
+    label = (
+        str(t.get("original_wording") or "").strip()
+        or str(t.get("simplified_wording") or "").strip()
+        or str(t.get("wording") or "").strip()
+        or "Opération Powens"
+    )[:290]
+    ext_id = f"POWENS-{t.get('id', f'{bk_dt.isoformat()}-{cents}-{fallback_idx}')}"
+    return {
+        "external_id": ext_id[:120],
+        "booking_date": bk_dt,
+        "value_date": val_dt,
+        "label": label,
+        "amount_cents": cents,
+        "currency": currency[:5],
+        "is_pending": bool(t.get("coming", False)),
+        "source_channel": "POWENS",
+    }
+
+
+def _match_rule(label: str, rules: List[BankRule]) -> Optional[BankRule]:
+    low = (label or "").lower()
     for r in rules:
-        if r.keyword.lower() in low:
-            return r.target_account
+        if r.keyword and r.keyword.strip().lower() in low:
+            return r
+    return None
+
+
+def _suggest_account(label: str, amount_cents: int, rules: List[BankRule]) -> str:
+    matched = _match_rule(label, rules)
+    if matched:
+        return matched.target_account
+    low = (label or "").lower()
     if "ovh" in low or "cloud" in low or "aws" in low or "orange" in low:
         return "626000"
     if "edf" in low or "engie" in low:
@@ -221,6 +800,13 @@ def _suggest_account(label: str, amount_cents: int, rules: List[BankRule]) -> st
     return "411000" if amount_cents > 0 else "401000"
 
 
+def _ensure_account(db: Session, company_id: int, number: str, label: str, category: str = "TRESORERIE") -> None:
+    if not db.query(Account).filter(Account.company_id == company_id, Account.number == number).first():
+        cls = int(number[0]) if number and number[0].isdigit() else 5
+        db.add(Account(company_id=company_id, number=number, label=label, account_class=cls, category=category))
+        db.flush()
+
+
 def ingest_bank_transactions(
     db: Session,
     company_id: int,
@@ -229,10 +815,11 @@ def ingest_bank_transactions(
     txs: List[dict],
 ) -> dict:
     rules = db.query(BankRule).filter(BankRule.company_id == company_id).all()
+    norm_iban = normalize_iban(iban)
     inserted = 0
     skipped = 0
     for t in txs:
-        raw_key = f"{iban}|{t['booking_date'].isoformat()}|{t['amount_cents']}|{t.get('currency', 'EUR')}|{t['label'][:30].upper()}"
+        raw_key = f"{norm_iban}|{t['booking_date'].isoformat()}|{t['amount_cents']}|{t.get('currency', 'EUR')}|{t['label'][:30].upper()}"
         dedup = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
         exists = (
             db.query(BankTransaction)
@@ -268,7 +855,85 @@ def sync_powens_gateway(db: Session, company_id: int, connection_id: int) -> dic
     conn = db.query(BankConnection).filter(BankConnection.id == connection_id, BankConnection.company_id == company_id).first()
     if not conn:
         raise HTTPException(status_code=404, detail="Connexion Powens introuvable.")
-    # Simulateur Powens réaliste (inclut une opération coming=true et des opérations comptabilisées)
+
+    webview_url = build_powens_webview_url(conn)
+
+    if (conn.mode or "SIMULATOR").upper() == "LIVE":
+        domain = _clean_powens_domain(conn.config_domain)
+        if not domain or not (conn.access_token or "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Connexion Powens LIVE incomplète : renseignez le domaine Powens et connectez votre banque via la Webview (ou collez votre access_token).",
+            )
+        headers = {"Authorization": f"Bearer {conn.access_token.strip()}"}
+        try:
+            with httpx.Client(timeout=25.0) as client:
+                acc_resp = client.get(f"https://{domain}/2.0/users/me/accounts", headers=headers)
+                if acc_resp.status_code in (401, 403):
+                    conn.status = "SCA_REQUIRED"
+                    db.commit()
+                    raise HTTPException(
+                        status_code=401,
+                        detail="Authentification forte (SCA/DSP2) ou reconnexion Powens requise.",
+                    )
+                if acc_resp.status_code >= 400:
+                    raise HTTPException(status_code=502, detail=f"Erreur Powens /accounts ({acc_resp.status_code}).")
+                accounts = acc_resp.json().get("accounts") or []
+                if not accounts:
+                    raise HTTPException(status_code=404, detail="Aucun compte bancaire retourné par Powens.")
+
+                norm_conn_iban = normalize_iban(conn.iban)
+                selected = None
+                if conn.powens_account_id:
+                    selected = next((a for a in accounts if str(a.get("id")) == str(conn.powens_account_id)), None)
+                if selected is None and norm_conn_iban:
+                    selected = next((a for a in accounts if normalize_iban(a.get("iban") or "") == norm_conn_iban), None)
+                if selected is None:
+                    selected = next((a for a in accounts if a.get("type") == "checking"), accounts[0])
+
+                acct_id = str(selected.get("id"))
+                conn.powens_account_id = acct_id
+                if selected.get("iban") and not conn.iban:
+                    conn.iban = normalize_iban(selected["iban"])
+                if selected.get("balance") is not None:
+                    conn.bank_balance = round(float(selected["balance"]), 2)
+
+                tx_resp = client.get(
+                    f"https://{domain}/2.0/users/me/accounts/{acct_id}/transactions",
+                    params={"limit": 500},
+                    headers=headers,
+                )
+                if tx_resp.status_code == 404:
+                    tx_resp = client.get(
+                        f"https://{domain}/2.0/users/me/transactions",
+                        params={"limit": 500},
+                        headers=headers,
+                    )
+                if tx_resp.status_code in (401, 403):
+                    conn.status = "SCA_REQUIRED"
+                    db.commit()
+                    raise HTTPException(status_code=401, detail="Authentification forte (SCA/DSP2) requise pour lire les opérations.")
+                if tx_resp.status_code >= 400:
+                    raise HTTPException(status_code=502, detail=f"Erreur Powens /transactions ({tx_resp.status_code}).")
+                raw_txs = tx_resp.json().get("transactions") or []
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Impossible de joindre Powens ({domain}) : {exc}")
+
+        mapped = [m for i, raw in enumerate(raw_txs) if (m := _map_powens_tx(raw, i)) is not None]
+        res = ingest_bank_transactions(db, company_id, conn.id, conn.iban, mapped)
+        conn.last_sync_at = datetime.utcnow()
+        conn.status = "CONNECTED"
+        db.commit()
+        return {
+            "provider": "POWENS",
+            "mode": "LIVE",
+            "webview_url": webview_url,
+            "powens_account_id": conn.powens_account_id,
+            "bank_balance": conn.bank_balance,
+            **res,
+        }
+
+    # Mode SIMULATOR : simulateur Powens réaliste (inclut coming=true)
     sim_txs = [
         {
             "external_id": f"POWENS-{conn.id}-001",
@@ -294,7 +959,7 @@ def sync_powens_gateway(db: Session, company_id: int, connection_id: int) -> dic
             "label": "PRLV EDF ENTREPRISES (EN COURS)",
             "amount_cents": -74200,
             "currency": "EUR",
-            "is_pending": True,  # Powens coming=true -> ne pas comptabiliser définitivement tant que pending
+            "is_pending": True,
             "source_channel": "POWENS",
         },
     ]
@@ -302,7 +967,49 @@ def sync_powens_gateway(db: Session, company_id: int, connection_id: int) -> dic
     conn.last_sync_at = datetime.utcnow()
     conn.bank_balance = 109450.00
     db.commit()
-    return {"provider": "POWENS", "mode": conn.mode, "webview_url": f"https://webview.powens.com/fr/connect?domain={conn.config_domain or 'sandbox.biapi.pro'}&connector_uuids=338178e6-3d01-564f-9a7b-52ca442459bf", **res}
+    return {"provider": "POWENS", "mode": conn.mode, "webview_url": webview_url, "bank_balance": conn.bank_balance, **res}
+
+
+def process_powens_webhook(
+    db: Session,
+    company_id: int,
+    payload: dict,
+    conn: Optional[BankConnection],
+) -> dict:
+    raw_txs: List[dict] = []
+    if isinstance(payload.get("transactions"), list):
+        raw_txs.extend(payload["transactions"])
+    account_obj = payload.get("account") if isinstance(payload.get("account"), dict) else None
+    if account_obj and isinstance(account_obj.get("transactions"), list):
+        raw_txs.extend(account_obj["transactions"])
+    conn_obj = payload.get("connection") if isinstance(payload.get("connection"), dict) else None
+    if conn_obj and isinstance(conn_obj.get("accounts"), list):
+        for acc in conn_obj["accounts"]:
+            if isinstance(acc, dict) and isinstance(acc.get("transactions"), list):
+                raw_txs.extend(acc["transactions"])
+            if account_obj is None and isinstance(acc, dict) and acc.get("balance") is not None:
+                account_obj = acc
+
+    mapped = [m for i, raw in enumerate(raw_txs) if isinstance(raw, dict) and (m := _map_powens_tx(raw, i)) is not None]
+    iban = conn.iban if conn else ""
+    ingest_res = ingest_bank_transactions(db, company_id, conn.id if conn else None, iban, mapped) if mapped else {"inserted": 0, "skipped_duplicates": 0}
+
+    updated_balance = None
+    if conn and account_obj and account_obj.get("balance") is not None:
+        conn.bank_balance = round(float(account_obj["balance"]), 2)
+        conn.last_sync_at = datetime.utcnow()
+        updated_balance = conn.bank_balance
+        db.commit()
+    elif conn and mapped:
+        conn.last_sync_at = datetime.utcnow()
+        db.commit()
+
+    return {
+        "accepted": True,
+        "hmac_verified": True,
+        "updated_balance": updated_balance,
+        **ingest_res,
+    }
 
 
 def sync_ebics_jedeclare_gateway(db: Session, company_id: int, connection_id: int) -> dict:
@@ -318,7 +1025,16 @@ def sync_ebics_jedeclare_gateway(db: Session, company_id: int, connection_id: in
     return {"provider": "EBICS_JEDECLARE", "mode": conn.mode, "statement_report": report, **res}
 
 
-def book_bank_transaction(db: Session, company_id: int, tx_id: int, fiscal_year_id: int, target_account: str | None = None) -> dict:
+def book_bank_transaction(
+    db: Session,
+    company_id: int,
+    tx_id: int,
+    fiscal_year_id: int,
+    target_account: str | None = None,
+    matched_doc_id: int | None = None,
+    matched_ged_id: int | None = None,
+    tva_rate_override: float | None = None,
+) -> dict:
     tx = db.query(BankTransaction).filter(BankTransaction.id == tx_id, BankTransaction.company_id == company_id).first()
     if not tx:
         raise HTTPException(status_code=404, detail="Mouvement bancaire introuvable.")
@@ -327,13 +1043,113 @@ def book_bank_transaction(db: Session, company_id: int, tx_id: int, fiscal_year_
     if tx.reconciled:
         return {"already_reconciled": True, "linked_entry_id": tx.linked_entry_id}
 
-    acc = target_account or tx.suggested_account or ("411000" if tx.amount_cents > 0 else "401000")
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not fy:
+        raise HTTPException(status_code=404, detail="Exercice introuvable.")
+    if fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : comptabilisation bancaire impossible.")
+    if tx.booking_date < fy.start_date or tx.booking_date > fy.end_date:
+        raise HTTPException(
+            status_code=400,
+            detail=f"La date bancaire ({tx.booking_date}) est hors de l'exercice {fy.label} ({fy.start_date} → {fy.end_date}).",
+        )
+
+    # Determine bank 512xxx account from connection
+    bank_acc = "512000"
+    if tx.connection_id:
+        conn = db.query(BankConnection).filter(BankConnection.id == tx.connection_id, BankConnection.company_id == company_id).first()
+        if conn and (conn.account_num or "").strip().startswith("512"):
+            bank_acc = conn.account_num.strip()
+
+    rules = db.query(BankRule).filter(BankRule.company_id == company_id).all()
+    matched_rule = _match_rule(tx.label, rules)
+
+    acc = (target_account or tx.suggested_account or ("411000" if tx.amount_cents > 0 else "401000")).strip()
+    if matched_rule and matched_rule.target_account == acc:
+        line_label = (matched_rule.label_override or "").strip() or tx.label
+        effective_tva = float(tva_rate_override) if tva_rate_override is not None else float(matched_rule.tva_rate or 0.0)
+    else:
+        line_label = tx.label
+        effective_tva = float(tva_rate_override) if tva_rate_override is not None else 0.0
+
+    _ensure_account(db, company_id, bank_acc, f"Banque {bank_acc}", "TRESORERIE")
+    acc_cat = "CHARGES" if acc.startswith("6") else ("PRODUITS" if acc.startswith("7") else ("TIERS" if acc.startswith("4") else "TRESORERIE"))
+    _ensure_account(db, company_id, acc, f"Compte {acc}", acc_cat)
+
+    # Resolve auxiliary & target invoice line for auto-lettrage
+    comp_aux_num = ""
+    comp_aux_lib = ""
+    inv_line_to_letter: Optional[EntryLine] = None
+    doc_obj: Optional[CommercialDoc] = None
+    if matched_doc_id:
+        doc_obj = db.query(CommercialDoc).filter(CommercialDoc.id == int(matched_doc_id), CommercialDoc.company_id == company_id).first()
+        if doc_obj:
+            tp = db.query(ThirdParty).filter(ThirdParty.id == doc_obj.third_party_id).first()
+            if tp:
+                comp_aux_num = f"C-{tp.id:04d}"
+                comp_aux_lib = tp.name[:120]
+            if doc_obj.linked_entry_id:
+                inv_lines = db.query(EntryLine).filter(EntryLine.entry_id == doc_obj.linked_entry_id).all()
+                cand = next(
+                    (ln for ln in inv_lines if ln.account_num.startswith("411") and not ln.ecriture_let and abs(ln.debit - round(abs(tx.amount_cents) / 100.0, 2)) <= 0.05),
+                    None,
+                )
+                if cand:
+                    inv_line_to_letter = cand
+                    acc = cand.account_num
+                    comp_aux_num = cand.comp_aux_num or comp_aux_num
+                    comp_aux_lib = cand.comp_aux_lib or comp_aux_lib
+    elif matched_ged_id:
+        ged_obj = db.query(GedDocument).filter(GedDocument.id == int(matched_ged_id), GedDocument.company_id == company_id).first()
+        if ged_obj and ged_obj.linked_entry_id:
+            inv_lines = db.query(EntryLine).filter(EntryLine.entry_id == ged_obj.linked_entry_id).all()
+            target_prefix = "411" if tx.amount_cents > 0 else "401"
+            cand = next(
+                (
+                    ln
+                    for ln in inv_lines
+                    if ln.account_num.startswith(target_prefix)
+                    and not ln.ecriture_let
+                    and abs((ln.debit if tx.amount_cents > 0 else ln.credit) - round(abs(tx.amount_cents) / 100.0, 2)) <= 0.05
+                ),
+                None,
+            )
+            if cand:
+                inv_line_to_letter = cand
+                acc = cand.account_num
+                comp_aux_num = cand.comp_aux_num or ""
+                comp_aux_lib = cand.comp_aux_lib or ""
+
     amt = round(abs(tx.amount_cents) / 100.0, 2)
     is_inflow = tx.amount_cents > 0
-    lines = [
-        {"account_num": "512000", "line_label": tx.label, "debit": amt if is_inflow else 0.0, "credit": 0.0 if is_inflow else amt},
-        {"account_num": acc, "line_label": tx.label, "debit": 0.0 if is_inflow else amt, "credit": amt if is_inflow else 0.0},
+
+    lines: List[dict] = [
+        {"account_num": bank_acc, "line_label": line_label[:160], "debit": amt if is_inflow else 0.0, "credit": 0.0 if is_inflow else amt},
     ]
+
+    if effective_tva > 0 and ((not is_inflow and acc.startswith("6")) or (is_inflow and acc.startswith("7"))):
+        ht = round(amt / (1.0 + effective_tva / 100.0), 2)
+        tva_amt = round(amt - ht, 2)
+        if not is_inflow:
+            _ensure_account(db, company_id, "445660", "TVA déductible sur autres biens et services", "TIERS")
+            lines.append({"account_num": acc, "line_label": line_label[:160], "debit": ht, "credit": 0.0, "tva_rate": effective_tva})
+            if tva_amt > 0:
+                lines.append({"account_num": "445660", "line_label": f"TVA {effective_tva:g}% — {line_label[:120]}", "debit": tva_amt, "credit": 0.0, "tva_rate": effective_tva})
+        else:
+            _ensure_account(db, company_id, "445710", "TVA collectée", "TIERS")
+            lines.append({"account_num": acc, "line_label": line_label[:160], "debit": 0.0, "credit": ht, "tva_rate": effective_tva})
+            if tva_amt > 0:
+                lines.append({"account_num": "445710", "line_label": f"TVA {effective_tva:g}% — {line_label[:120]}", "debit": 0.0, "credit": tva_amt, "tva_rate": effective_tva})
+    else:
+        lines.append({
+            "account_num": acc,
+            "comp_aux_num": comp_aux_num,
+            "comp_aux_lib": comp_aux_lib,
+            "line_label": line_label[:160],
+            "debit": 0.0 if is_inflow else amt,
+            "credit": amt if is_inflow else 0.0,
+        })
+
     entry = create_journal_entry(
         db,
         company_id,
@@ -343,17 +1159,90 @@ def book_bank_transaction(db: Session, company_id: int, tx_id: int, fiscal_year_
             ecriture_date=tx.booking_date,
             piece_ref=tx.external_id[:40],
             piece_date=tx.booking_date,
-            label=f"Banque ({tx.source_channel}) — {tx.label[:120]}",
+            label=f"Banque ({tx.source_channel}) — {line_label[:120]}",
             validate_immediately=False,
             source="BANQUE",
             lines=lines,
         ),
     )
+
+    letter_code = None
+    if inv_line_to_letter is not None:
+        bank_cp_line = next((ln for ln in entry.lines if ln.account_num == acc), None)
+        if bank_cp_line is not None and abs((inv_line_to_letter.debit + bank_cp_line.debit) - (inv_line_to_letter.credit + bank_cp_line.credit)) <= 0.009:
+            let_res = apply_lettrage(db, company_id, [inv_line_to_letter.id, bank_cp_line.id])
+            letter_code = let_res.get("letter_code")
+
+    if doc_obj and doc_obj.status != "PAYE":
+        doc_obj.status = "PAYE"
+
     tx.reconciled = True
     tx.suggested_account = acc
     tx.linked_entry_id = entry.id
+
+    append_audit_block(
+        db,
+        company_id,
+        event_type="BANK_RECONCILIATION",
+        reference=entry.ecriture_num,
+        payload={
+            "tx_id": tx.id,
+            "external_id": tx.external_id,
+            "amount_eur": amt if is_inflow else -amt,
+            "bank_account": bank_acc,
+            "target_account": acc,
+            "tva_rate": effective_tva,
+            "letter_code": letter_code,
+        },
+    )
     db.commit()
-    return {"reconciled": True, "ecriture_num": entry.ecriture_num, "entry_id": entry.id}
+    return {
+        "reconciled": True,
+        "ecriture_num": entry.ecriture_num,
+        "entry_id": entry.id,
+        "bank_account": bank_acc,
+        "tva_rate": effective_tva,
+        "letter_code": letter_code,
+    }
+
+
+def unreconcile_bank_transaction(db: Session, company_id: int, tx_id: int) -> dict:
+    """Annule le rapprochement d'un mouvement bancaire si l'écriture liée est encore en BROUILLON."""
+    tx = db.query(BankTransaction).filter(BankTransaction.id == tx_id, BankTransaction.company_id == company_id).first()
+    if not tx:
+        raise HTTPException(status_code=404, detail="Mouvement bancaire introuvable.")
+    if not tx.reconciled:
+        return {"reconciled": False, "message": "Opération déjà en suspens."}
+
+    entry_num = None
+    if tx.linked_entry_id:
+        entry = db.query(JournalEntry).filter(JournalEntry.id == tx.linked_entry_id, JournalEntry.company_id == company_id).first()
+        if entry:
+            fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
+            if fy and fy.is_closed:
+                raise HTTPException(status_code=400, detail="Exercice clôturé : dé-rapprochement interdit.")
+            if entry.status == "VALIDE":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Écriture déjà validée/scellée PAF : impossible de la supprimer. Passez une OD d'extourne.",
+                )
+            entry_num = entry.ecriture_num
+            lettred_ids = [ln.id for ln in entry.lines if ln.ecriture_let]
+            if lettred_ids:
+                unlettrage_lines(db, company_id, line_ids=lettred_ids)
+            db.delete(entry)
+
+    tx.reconciled = False
+    tx.linked_entry_id = None
+    append_audit_block(
+        db,
+        company_id,
+        event_type="BANK_UNRECONCILE",
+        reference=entry_num or f"TX-{tx.id}",
+        payload={"tx_id": tx.id, "external_id": tx.external_id, "deleted_draft_entry": entry_num},
+    )
+    db.commit()
+    return {"reconciled": False, "tx_id": tx.id, "deleted_entry": entry_num}
 
 
 def apply_bank_rules_to_pending(db: Session, company_id: int) -> dict:
@@ -381,43 +1270,77 @@ def book_bank_transactions_batch(
     items: List[dict],
 ) -> dict:
     """Rapproche et comptabilise plusieurs mouvements bancaires en un seul lot."""
-    from ..models import CommercialDoc
-
     booked = []
     errors = []
     for it in items:
         tx_id = int(it["tx_id"])
         target_acc = it.get("target_account") or None
         matched_doc_id = it.get("matched_doc_id")
+        matched_ged_id = it.get("matched_ged_id")
+        tva_rate = it.get("tva_rate")
         try:
-            res = book_bank_transaction(db, company_id, tx_id, fiscal_year_id, target_acc)
-            if matched_doc_id:
-                doc = (
-                    db.query(CommercialDoc)
-                    .filter(CommercialDoc.id == int(matched_doc_id), CommercialDoc.company_id == company_id)
-                    .first()
-                )
-                if doc and doc.status != "PAYE":
-                    doc.status = "PAYE"
-                    db.commit()
+            res = book_bank_transaction(
+                db,
+                company_id,
+                tx_id,
+                fiscal_year_id,
+                target_account=target_acc,
+                matched_doc_id=matched_doc_id,
+                matched_ged_id=matched_ged_id,
+                tva_rate_override=tva_rate,
+            )
             booked.append({"tx_id": tx_id, **res})
         except HTTPException as exc:
             errors.append({"tx_id": tx_id, "detail": exc.detail})
     return {"booked_count": len(booked), "booked": booked, "errors": errors}
 
 
-def get_bank_reconciliation_state(db: Session, company_id: int, fiscal_year_id: int) -> dict:
-    from ..models import CommercialDoc, GedDocument, ThirdParty
+def get_bank_reconciliation_state(
+    db: Session,
+    company_id: int,
+    fiscal_year_id: int,
+    include_all_years: bool = False,
+) -> dict:
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not fy:
+        raise HTTPException(status_code=404, detail="Exercice introuvable.")
 
     balance = compute_trial_balance(db, company_id, fiscal_year_id)
-    bal_512 = next((r for r in balance if r["account_num"] == "512000"), None)
-    solde_compta_512 = round((bal_512["debit"] - bal_512["credit"]), 2) if bal_512 else 0.0
+    bal_512_rows = [r for r in balance if r["account_num"].startswith("512")]
+    solde_compta_512 = round(sum(r["debit"] - r["credit"] for r in bal_512_rows), 2)
+    accounts_512_detail = [
+        {
+            "account_num": r["account_num"],
+            "label": r.get("account_label", f"Compte {r['account_num']}"),
+            "solde": round(r["debit"] - r["credit"], 2),
+        }
+        for r in sorted(bal_512_rows, key=lambda x: x["account_num"])
+    ]
 
-    conns = db.query(BankConnection).filter(BankConnection.company_id == company_id).all()
-    txs = db.query(BankTransaction).filter(BankTransaction.company_id == company_id).order_by(BankTransaction.booking_date.desc()).all()
+    conns = db.query(BankConnection).filter(BankConnection.company_id == company_id).order_by(BankConnection.id.asc()).all()
+    conn_map = {c.id: c for c in conns}
+    all_txs = (
+        db.query(BankTransaction)
+        .filter(BankTransaction.company_id == company_id)
+        .order_by(BankTransaction.booking_date.desc(), BankTransaction.id.desc())
+        .all()
+    )
+    if include_all_years:
+        txs = all_txs
+        out_of_fy_count = 0
+    else:
+        txs = [t for t in all_txs if fy.start_date <= t.booking_date <= fy.end_date]
+        out_of_fy_count = len(all_txs) - len(txs)
+
     rules = db.query(BankRule).filter(BankRule.company_id == company_id).order_by(BankRule.id.asc()).all()
 
-    # Factures ouvertes & pièces GED pour suggestion automatique de rapprochement (Pennylane-style)
+    entry_ids = [t.linked_entry_id for t in txs if t.linked_entry_id]
+    entry_status_map = {}
+    if entry_ids:
+        for e in db.query(JournalEntry.id, JournalEntry.status, JournalEntry.ecriture_num).filter(JournalEntry.id.in_(entry_ids)).all():
+            entry_status_map[e.id] = (e.status, e.ecriture_num)
+
+    # Factures ouvertes & pièces GED pour suggestion automatique de rapprochement
     open_docs = (
         db.query(CommercialDoc)
         .filter(CommercialDoc.company_id == company_id, CommercialDoc.doc_type == "FACTURE", CommercialDoc.status != "PAYE")
@@ -458,17 +1381,35 @@ def get_bank_reconciliation_state(db: Session, company_id: int, fiscal_year_id: 
                     }
         return None
 
-    solde_releve = round(sum(c.bank_balance for c in conns), 2) if conns else solde_compta_512
+    # Deduplicate bank_balance by normalized IBAN (latest last_sync_at wins) so Powens + EBICS on same IBAN are never double-counted
+    if conns:
+        by_iban: dict[str, BankConnection] = {}
+        for c in conns:
+            key = normalize_iban(c.iban) or f"CONN-{c.id}"
+            prev = by_iban.get(key)
+            if prev is None:
+                by_iban[key] = c
+            else:
+                prev_dt = prev.last_sync_at or datetime.min
+                cur_dt = c.last_sync_at or datetime.min
+                if cur_dt > prev_dt:
+                    by_iban[key] = c
+        solde_releve = round(sum(float(c.bank_balance or 0.0) for c in by_iban.values()), 2)
+    else:
+        solde_releve = solde_compta_512
+
     suspens = [t for t in txs if not t.reconciled and not t.is_pending]
     montant_suspens = round(sum(t.amount_cents for t in suspens) / 100.0, 2)
     ecart = round(solde_releve - (solde_compta_512 + montant_suspens), 2)
 
     return {
         "solde_comptable_512": solde_compta_512,
+        "accounts_512_detail": accounts_512_detail,
         "solde_releve_bancaire": solde_releve,
         "mouvements_en_suspens_count": len(suspens),
         "montant_suspens": montant_suspens,
         "ecart_rapprochement": ecart,
+        "out_of_fy_count": out_of_fy_count,
         "rules": [
             {
                 "id": r.id,
@@ -486,9 +1427,17 @@ def get_bank_reconciliation_state(db: Session, company_id: int, fiscal_year_id: 
                 "mode": c.mode,
                 "bank_name": c.bank_name,
                 "iban": c.iban,
-                "config_domain": c.config_domain,
+                "bic": c.bic or "",
+                "account_num": c.account_num or "512000",
+                "config_domain": c.config_domain or "",
+                "config_client_id": c.config_client_id or "",
+                "has_client_secret": bool(c.config_client_secret),
+                "has_access_token": bool(c.access_token),
+                "powens_account_id": c.powens_account_id or "",
+                "redirect_uri": c.redirect_uri or "",
+                "webhook_secret": c.webhook_secret or "",
                 "status": c.status,
-                "bank_balance": c.bank_balance,
+                "bank_balance": float(c.bank_balance or 0.0),
                 "last_sync_at": c.last_sync_at.isoformat() if c.last_sync_at else None,
             }
             for c in conns
@@ -496,6 +1445,8 @@ def get_bank_reconciliation_state(db: Session, company_id: int, fiscal_year_id: 
         "transactions": [
             {
                 "id": t.id,
+                "connection_id": t.connection_id,
+                "bank_account_num": (conn_map[t.connection_id].account_num if (t.connection_id in conn_map and conn_map[t.connection_id].account_num) else "512000"),
                 "source_channel": t.source_channel,
                 "external_id": t.external_id,
                 "booking_date": str(t.booking_date),
@@ -505,6 +1456,18 @@ def get_bank_reconciliation_state(db: Session, company_id: int, fiscal_year_id: 
                 "reconciled": t.reconciled,
                 "suggested_account": t.suggested_account,
                 "linked_entry_id": t.linked_entry_id,
+                "entry_status": entry_status_map.get(t.linked_entry_id, (None, None))[0],
+                "entry_num": entry_status_map.get(t.linked_entry_id, (None, None))[1],
+                "matched_rule": (
+                    {
+                        "id": mr.id,
+                        "keyword": mr.keyword,
+                        "tva_rate": float(mr.tva_rate or 0.0),
+                        "label_override": mr.label_override or "",
+                    }
+                    if (mr := _match_rule(t.label, rules))
+                    else None
+                ),
                 "invoice_match": _find_match(t),
             }
             for t in txs

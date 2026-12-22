@@ -17,6 +17,9 @@ import {
   Layers,
   CheckSquare,
   Square,
+  RefreshCw,
+  RotateCcw,
+  Lock,
 } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { SaisieGuideeModal } from '../components/saisie/SaisieGuideeModal'
@@ -109,22 +112,26 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
   const [ruleTva, setRuleTva] = useState('20')
 
   const loadAll = async () => {
-    const [d, e, a, crm, r, ocr, dirAudit] = await Promise.all([
-      api.listGed(company.id),
-      api.listEntries(company.id, fy.id),
-      api.listAccounts(company.id),
-      api.getCrm(company.id, fy.id).catch(() => ({ third_parties: [] })),
-      api.listSupplierOcrRules(company.id),
-      api.getOcrStatus().catch(() => null),
-      api.auditGedDirections(company.id).catch(() => null),
-    ])
-    setDocs(d)
-    setEntries(e)
-    setAccounts(a)
-    setThirdParties(crm.third_parties || [])
-    setRules(r)
-    if (ocr) setOcrStatus(ocr)
-    setDirectionAudit(dirAudit)
+    try {
+      const [d, e, a, crm, r, ocr, dirAudit] = await Promise.all([
+        api.listGed(company.id),
+        api.listEntries(company.id, fy.id),
+        api.listAccounts(company.id),
+        api.getCrm(company.id, fy.id).catch(() => ({ third_parties: [] })),
+        api.listSupplierOcrRules(company.id),
+        api.getOcrStatus().catch(() => null),
+        api.auditGedDirections(company.id).catch(() => null),
+      ])
+      setDocs(d)
+      setEntries(e)
+      setAccounts(a)
+      setThirdParties(crm.third_parties || [])
+      setRules(r)
+      if (ocr) setOcrStatus(ocr)
+      setDirectionAudit(dirAudit)
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Erreur lors du chargement de la GED.')
+    }
   }
 
   useEffect(() => {
@@ -160,7 +167,9 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
         return false
       }
       if (nq) {
-        const hay = norm(`${d.filename} ${d.ocr_data?.supplier_name || ''} ${d.ocr_data?.siren || ''}`)
+        const hay = norm(
+          `${d.filename} ${d.ocr_data?.supplier_name || ''} ${d.ocr_data?.siren || ''} ${d.ocr_data?.invoice_number || ''} ${d.ocr_data?.amount_ttc || ''}`
+        )
         if (!hay.includes(nq)) return false
       }
       return true
@@ -176,8 +185,23 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
     [pendingDocs]
   )
 
+  const filteredPendingIds = useMemo(
+    () => filteredDocs.filter((d) => isPendingStatus(normalizeStatus(d))).map((d) => d.id),
+    [filteredDocs]
+  )
+  const allFilteredPendingChecked =
+    filteredPendingIds.length > 0 && filteredPendingIds.every((id) => checkedIds.includes(id))
+
+  const handleToggleSelectAll = () => {
+    if (allFilteredPendingChecked) {
+      setCheckedIds((prev) => prev.filter((id) => !filteredPendingIds.includes(id)))
+    } else {
+      setCheckedIds((prev) => Array.from(new Set([...prev, ...filteredPendingIds])))
+    }
+  }
+
   const handleFilesDrop = async (files: File[]) => {
-    if (!files.length) return
+    if (!files.length || fy.is_closed) return
     setBusy(true)
     setMsg('')
     setErrMsg('')
@@ -336,10 +360,38 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
       })
       const res = await api.bookGedBatch(company.id, { fiscal_year_id: fy.id, items })
       setCheckedIds([])
+      const resultErrs: string[] = Array.isArray(res.results)
+        ? res.results
+            .filter((r: any) => String(r?.status || '').toUpperCase() === 'ERROR')
+            .map((r: any) => `Doc #${r.doc_id}: ${r.detail || r.error || 'erreur'}`)
+        : []
+      const legacyErrs: string[] = Array.isArray(res.errors)
+        ? res.errors.map((er: any) => (typeof er === 'string' ? er : `${er.doc_id ? `Doc #${er.doc_id}: ` : ''}${er.error || er.detail || JSON.stringify(er)}`))
+        : []
+      const partialErrs = [...resultErrs, ...legacyErrs]
+      if (partialErrs.length > 0) {
+        setErrMsg(`Erreurs partielles (${partialErrs.length}) : ${partialErrs.join(' | ')}`)
+      }
       setMsg(`${res.booked_count} facture(s) comptabilisée(s) par lot • ${res.rules_updated} règle(s) SIREN mémorisée(s) ✓`)
       await loadAll()
     } catch (err: any) {
       setErrMsg(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleReOcr = async (d: any) => {
+    if (fy.is_closed || busy) return
+    setBusy(true)
+    setMsg('')
+    setErrMsg('')
+    try {
+      await api.reOcrGedDocument(company.id, d.id)
+      setMsg(`OCR relancé sur « ${d.filename} » ✓`)
+      await loadAll()
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Erreur lors de la relance OCR.')
     } finally {
       setBusy(false)
     }
@@ -425,10 +477,27 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
         </div>
       )}
 
+      {fy.is_closed && (
+        <div className="flex items-center gap-2 p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs font-semibold text-amber-900">
+          <Lock className="w-4 h-4 shrink-0" />
+          Exercice {fy.millesime} clôturé — dépôt, relance OCR, rapprochement, comptabilisation, archivage et suppression sont verrouillés.
+        </div>
+      )}
+
       {errMsg && (
-        <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-xs font-semibold text-red-800 flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{errMsg}</span>
+        <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-xs font-semibold text-red-800 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errMsg}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setErrMsg('')}
+            aria-label="Fermer l’erreur"
+            className="cursor-pointer opacity-70 hover:opacity-100 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -530,35 +599,42 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
           <div className="lg:col-span-9 space-y-4">
             {/* Compact Drag-and-Drop Zone */}
             <div
-              onClick={() => dropInputRef.current?.click()}
+              onClick={() => !fy.is_closed && dropInputRef.current?.click()}
               onDragOver={(e) => {
+                if (fy.is_closed) return
                 e.preventDefault()
                 setDragOver(true)
               }}
               onDragLeave={() => setDragOver(false)}
               onDrop={(e) => {
+                if (fy.is_closed) return
                 e.preventDefault()
                 setDragOver(false)
                 void handleFilesDrop(Array.from(e.dataTransfer.files))
               }}
-              className={`p-4 rounded-2xl border-2 border-dashed flex items-center justify-center gap-3 cursor-pointer transition text-xs ${
-                dragOver
-                  ? 'border-pistache-600 bg-pistache-50/70'
-                  : 'border-[#cbd8be] dark:border-forest-700 bg-white dark:bg-forest-900 hover:border-pistache-500'
+              className={`p-4 rounded-2xl border-2 border-dashed flex items-center justify-center gap-3 transition text-xs ${
+                fy.is_closed
+                  ? 'border-[#dce6d2] bg-slate-50 text-slate-400 cursor-not-allowed'
+                  : dragOver
+                    ? 'border-pistache-600 bg-pistache-50/70 cursor-pointer'
+                    : 'border-[#cbd8be] dark:border-forest-700 bg-white dark:bg-forest-900 hover:border-pistache-500 cursor-pointer'
               }`}
             >
               <Upload className="w-5 h-5 text-pistache-600 shrink-0" />
               <span className="font-semibold text-[#14291a] dark:text-white">
-                {busy
-                  ? 'Envoi et lecture OCR des pièces…'
-                  : `Déposez des factures, tickets ou relevés (PDF, images, XML) dans « ${
-                      catFilter ? CATS[catFilter] : 'Achats'
-                    } » ou cliquez pour choisir`}
+                {fy.is_closed
+                  ? 'Dépôt désactivé sur un exercice clôturé'
+                  : busy
+                    ? 'Envoi et lecture OCR des pièces…'
+                    : `Déposez des factures, tickets ou relevés (PDF, images, XML) dans « ${
+                        catFilter ? CATS[catFilter] : 'Achats'
+                      } » ou cliquez pour choisir`}
               </span>
               <input
                 ref={dropInputRef}
                 type="file"
                 multiple
+                disabled={fy.is_closed}
                 accept="application/pdf,image/*,.txt,.xml"
                 className="hidden"
                 onChange={(e) => {
@@ -585,7 +661,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                 </div>
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || fy.is_closed}
                   onClick={() => void handleFixDirections()}
                   className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer shrink-0 disabled:opacity-50"
                 >
@@ -621,7 +697,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
             {/* Action & Search Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
-                {matchableCount > 0 && (
+                {matchableCount > 0 && !fy.is_closed && (
                   <button
                     type="button"
                     disabled={busy}
@@ -632,7 +708,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                     Rapprocher automatiquement ({matchableCount})
                   </button>
                 )}
-                {checkedIds.length > 0 && (
+                {checkedIds.length > 0 && !fy.is_closed && (
                   <button
                     type="button"
                     disabled={busy}
@@ -651,7 +727,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                   type="search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Nom de pièce, fournisseur ou SIREN…"
+                  placeholder="Nom, fournisseur, n° facture, montant ou SIREN…"
                   className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900"
                 />
               </div>
@@ -663,7 +739,22 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                 <table className="w-full text-xs">
                   <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase tracking-wider text-[#5c7361] border-b border-[#e6ece0] dark:border-forest-700">
                     <tr>
-                      <th className="w-9 px-3 py-2.5 text-center" />
+                      <th className="w-9 px-3 py-2.5 text-center">
+                        {filteredPendingIds.length > 0 && !fy.is_closed && (
+                          <button
+                            type="button"
+                            onClick={handleToggleSelectAll}
+                            title={allFilteredPendingChecked ? 'Tout désélectionner' : 'Tout sélectionner'}
+                            className="cursor-pointer"
+                          >
+                            {allFilteredPendingChecked ? (
+                              <CheckSquare className="w-4 h-4 text-pistache-600 mx-auto" />
+                            ) : (
+                              <Square className="w-4 h-4 text-slate-400 mx-auto" />
+                            )}
+                          </button>
+                        )}
+                      </th>
                       <th className="px-3 py-2.5 text-left">Pièce</th>
                       <th className="px-3 py-2.5 text-left">Tiers lu</th>
                       <th className="px-3 py-2.5 text-right">TTC lu</th>
@@ -766,46 +857,91 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                               onClick={(e) => e.stopPropagation()}
                             >
                               <div className="inline-flex items-center gap-1">
-                                {d.linked_entry_id ? (
+                                {!fy.is_closed && (
                                   <button
                                     type="button"
-                                    title="Détacher de l’écriture"
-                                    onClick={async () => {
-                                      await api.detachGedDoc(company.id, d.id)
-                                      setMsg(`Pièce « ${d.filename} » détachée ✓`)
-                                      await loadAll()
-                                    }}
-                                    className="px-2 py-1 rounded-lg border border-[#dce6d2] bg-white hover:bg-[#f5f8f1] text-[10px] font-semibold text-[#445949] cursor-pointer"
+                                    title="Relancer l’analyse OCR"
+                                    aria-label={`Relancer OCR ${d.filename}`}
+                                    disabled={busy}
+                                    onClick={() => void handleReOcr(d)}
+                                    className="p-1 rounded-lg text-sky-700 hover:bg-sky-50 cursor-pointer disabled:opacity-40"
                                   >
-                                    Détacher
+                                    <RefreshCw className="w-3.5 h-3.5" />
                                   </button>
-                                ) : (
-                                  <>
-                                    {st !== 'ARCHIVEE' && (
-                                      <button
-                                        type="button"
-                                        title="Archiver"
-                                        aria-label={`Archiver ${d.filename}`}
-                                        onClick={async () => {
-                                          await api.updateGedDoc(company.id, d.id, { status: 'ARCHIVEE' })
-                                          setMsg(`Pièce « ${d.filename} » archivée ✓`)
-                                          await loadAll()
-                                        }}
-                                        className="p-1 rounded-lg text-[#5c7361] hover:bg-[#eef3e8] cursor-pointer"
-                                      >
-                                        <Archive className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
+                                )}
+                                {d.linked_entry_id ? (
+                                  !fy.is_closed && (
                                     <button
                                       type="button"
-                                      title="Supprimer"
-                                      aria-label={`Supprimer ${d.filename}`}
-                                      onClick={() => setDeleteConfirm(d)}
-                                      className="p-1 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                      title="Détacher de l’écriture"
+                                      onClick={async () => {
+                                        setErrMsg('')
+                                        try {
+                                          await api.detachGedDoc(company.id, d.id)
+                                          setMsg(`Pièce « ${d.filename} » détachée ✓`)
+                                          await loadAll()
+                                        } catch (err: any) {
+                                          setErrMsg(err?.message || 'Erreur lors du détachement.')
+                                        }
+                                      }}
+                                      className="px-2 py-1 rounded-lg border border-[#dce6d2] bg-white hover:bg-[#f5f8f1] text-[10px] font-semibold text-[#445949] cursor-pointer"
                                     >
-                                      <Trash2 className="w-3.5 h-3.5" />
+                                      Détacher
                                     </button>
-                                  </>
+                                  )
+                                ) : (
+                                  !fy.is_closed && (
+                                    <>
+                                      {st !== 'ARCHIVEE' ? (
+                                        <button
+                                          type="button"
+                                          title="Archiver"
+                                          aria-label={`Archiver ${d.filename}`}
+                                          onClick={async () => {
+                                            setErrMsg('')
+                                            try {
+                                              await api.updateGedDoc(company.id, d.id, { status: 'ARCHIVEE' })
+                                              setMsg(`Pièce « ${d.filename} » archivée ✓`)
+                                              await loadAll()
+                                            } catch (err: any) {
+                                              setErrMsg(err?.message || 'Erreur lors de l’archivage.')
+                                            }
+                                          }}
+                                          className="p-1 rounded-lg text-[#5c7361] hover:bg-[#eef3e8] cursor-pointer"
+                                        >
+                                          <Archive className="w-3.5 h-3.5" />
+                                        </button>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          title="Désarchiver"
+                                          aria-label={`Désarchiver ${d.filename}`}
+                                          onClick={async () => {
+                                            setErrMsg('')
+                                            try {
+                                              await api.updateGedDoc(company.id, d.id, { status: 'A_TRAITER' })
+                                              setMsg(`Pièce « ${d.filename} » restaurée ✓`)
+                                              await loadAll()
+                                            } catch (err: any) {
+                                              setErrMsg(err?.message || 'Erreur lors de la restauration.')
+                                            }
+                                          }}
+                                          className="p-1 rounded-lg text-pistache-700 hover:bg-pistache-50 cursor-pointer"
+                                        >
+                                          <RotateCcw className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        title="Supprimer"
+                                        aria-label={`Supprimer ${d.filename}`}
+                                        onClick={() => setDeleteConfirm(d)}
+                                        className="p-1 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
+                                  )
                                 )}
                               </div>
                             </td>
@@ -861,8 +997,14 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                         <button
                           type="button"
                           onClick={async () => {
-                            await api.deleteSupplierOcrRule(company.id, r.id)
-                            await loadAll()
+                            setErrMsg('')
+                            try {
+                              await api.deleteSupplierOcrRule(company.id, r.id)
+                              setMsg(`Règle SIREN ${r.siren} supprimée ✓`)
+                              await loadAll()
+                            } catch (err: any) {
+                              setErrMsg(err?.message || 'Erreur lors de la suppression de la règle.')
+                            }
                           }}
                           className="p-1 rounded text-red-600 hover:bg-red-50 cursor-pointer"
                         >
@@ -1134,10 +1276,16 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
               <button
                 type="button"
                 onClick={async () => {
-                  await api.deleteGedDoc(company.id, deleteConfirm.id)
-                  setDeleteConfirm(null)
-                  setMsg('Pièce supprimée ✓')
-                  await loadAll()
+                  setErrMsg('')
+                  try {
+                    await api.deleteGedDoc(company.id, deleteConfirm.id)
+                    setDeleteConfirm(null)
+                    setMsg('Pièce supprimée ✓')
+                    await loadAll()
+                  } catch (err: any) {
+                    setDeleteConfirm(null)
+                    setErrMsg(err?.message || 'Erreur lors de la suppression de la pièce.')
+                  }
                 }}
                 className="px-4 py-1.5 rounded-xl bg-red-600 text-white font-bold cursor-pointer"
               >

@@ -16,6 +16,7 @@ from ...models import Company, EdiTransmission, FiscalYear, TaxFormAdjustment
 from ..accounting import compute_trial_balance
 from ..liasse_engine import evaluate_liasse_from_millesime, validate_selected_forms_or_raise
 from ..paf import append_audit_block
+from ..revision import _round_euro_half_up, compute_detailed_tva_cadrage
 
 
 def _load_adjustments_dict(db: Session, company_id: int, fiscal_year_id: int) -> dict:
@@ -227,47 +228,87 @@ def compute_tva_declaration(db: Session, company_id: int, fiscal_year_id: int) -
         .filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id)
         .first()
     )
-    balance = compute_trial_balance(db, company_id, fiscal_year_id)
+    cadrage = compute_detailed_tva_cadrage(db, company_id, fiscal_year_id)
+    by_rate = {float(r["rate"]): r for r in cadrage.get("by_rate", [])}
 
-    def bal(prefixes, credit_minus_debit=True):
-        total = 0.0
-        for r in balance:
-            if any(r["account_num"].startswith(p) for p in prefixes):
-                total += (r["credit"] - r["debit"]) if credit_minus_debit else (r["debit"] - r["credit"])
-        return round(total, 2)
+    base_ht_ventes = max(0.0, round(float(cadrage.get("ca_ht_70", 0.0)), 2))
+    tva_20 = max(0.0, round(float(by_rate.get(20.0, {}).get("tva_theorique", 0.0)), 2))
+    tva_10 = max(0.0, round(float(by_rate.get(10.0, {}).get("tva_theorique", 0.0)), 2))
+    tva_55 = max(0.0, round(float(by_rate.get(5.5, {}).get("tva_theorique", 0.0)), 2))
+    tva_21 = max(0.0, round(float(by_rate.get(2.1, {}).get("tva_theorique", 0.0)), 2))
+    tva_dom_corse = round(
+        sum(
+            max(0.0, float(r.get("tva_theorique", 0.0)))
+            for r in cadrage.get("by_rate", [])
+            if float(r.get("rate", 0.0)) in (13.0, 8.5, 1.75, 1.05, 0.9)
+        ),
+        2,
+    )
 
-    base_ht_ventes = max(0.0, bal(["70"], credit_minus_debit=True))
-    tva_collectee = max(0.0, bal(["44571"], credit_minus_debit=True))
-    tva_ded_immo = max(0.0, bal(["44562"], credit_minus_debit=False))
-    tva_ded_abs = max(0.0, bal(["44566"], credit_minus_debit=False))
-    credit_report = max(0.0, bal(["44567"], credit_minus_debit=False))
+    # S'appuie sur les cumuls exercice hors OD CA3 afin de ne pas s'annuler après liquidation
+    tva_collectee = max(0.0, round(float(cadrage.get("tva_collectee_total", 0.0)), 2))
+    tva_intracom = max(0.0, round(float(cadrage.get("tva_intracom_due_4452", 0.0)), 2))
+    tva_brute = round(tva_collectee + tva_intracom, 2)
+    tva_ded_immo = max(0.0, round(float(cadrage.get("tva_deductible_immo_44562", 0.0)), 2))
+    tva_ded_abs = max(0.0, round(float(cadrage.get("tva_deductible_abs_44566", 0.0)), 2))
+    credit_report = max(0.0, round(float(cadrage.get("tva_credit_reporte_44567", 0.0)), 2))
+    acomptes_ca12 = max(0.0, round(float(cadrage.get("tva_acomptes_ca12_44581", 0.0)), 2))
+    remb_3519 = max(0.0, round(float(cadrage.get("tva_remboursement_demande_44583", 0.0)), 2))
+
     total_deductible = round(tva_ded_immo + tva_ded_abs + credit_report, 2)
-    solde = round(tva_collectee - total_deductible, 2)
+    solde = round(tva_brute - total_deductible - acomptes_ca12, 2)
     tva_a_payer = max(0.0, solde)
     credit_tva = abs(solde) if solde < 0 else 0.0
 
-    form_name = "CA12 (Régime Simplifié Annuel)" if company.tva_regime == "CA12" else "CA3 (3310-CA3)"
+    is_ca12 = str(getattr(company, "tva_regime", "") or "").upper().startswith("CA12")
+    form_name = "CA12 (Régime Simplifié Annuel)" if is_ca12 else "CA3 (3310-CA3)"
+
+    amt_08 = tva_20 if (tva_10 > 0 or tva_55 > 0 or tva_21 > 0 or tva_dom_corse > 0) else (tva_20 or tva_collectee)
+    lines = [
+        {"code": "01", "label": "Ventes, prestations de services (Base HT)", "amount": base_ht_ventes},
+        {"code": "08", "label": "Opérations imposables — Taux normal 20 % (TVA brute)", "amount": amt_08},
+    ]
+    if tva_10 > 0:
+        lines.append({"code": "9B", "label": "Opérations imposables — Taux intermédiaire 10 %", "amount": tva_10})
+    if tva_55 > 0:
+        lines.append({"code": "09", "label": "Opérations imposables — Taux réduit 5,5 %", "amount": tva_55})
+    if tva_21 > 0:
+        lines.append({"code": "T6", "label": "Opérations imposables — Taux particulier 2,1 %", "amount": tva_21})
+    if tva_dom_corse > 0:
+        lines.append({"code": "10", "label": "Opérations imposables — Taux DOM / Corse", "amount": tva_dom_corse})
+    if tva_intracom > 0:
+        lines.append({"code": "17", "label": "TVA brute sur acquisitions intracommunautaires (4452)", "amount": tva_intracom})
+
+    lines.extend([
+        {"code": "16", "label": "Total de la TVA brute due", "amount": tva_brute},
+        {"code": "19", "label": "Biens constituant des immobilisations (TVA déductible)", "amount": tva_ded_immo},
+        {"code": "20", "label": "Autres biens et services (TVA déductible)", "amount": tva_ded_abs},
+        {"code": "22", "label": "Report du crédit de TVA de la période précédente", "amount": credit_report},
+        {"code": "23", "label": "Total de la TVA déductible", "amount": total_deductible},
+    ])
+    if acomptes_ca12 > 0:
+        lines.append({"code": "2C", "label": "Acomptes TVA versés (44581 — CA12)", "amount": acomptes_ca12})
+    lines.append({"code": "25", "label": "Crédit de TVA (si ligne 23 > ligne 16)", "amount": credit_tva})
+    if remb_3519 > 0:
+        lines.append({"code": "26", "label": "Remboursement de crédit de TVA demandé (3519 / 44583)", "amount": remb_3519})
+    lines.extend([
+        {"code": "28", "label": "TVA nette due (si ligne 16 > ligne 23)", "amount": tva_a_payer},
+        {"code": "32", "label": "TOTAL À PAYER", "amount": tva_a_payer},
+    ])
+
     return {
         "form": form_name,
         "tva_regime": company.tva_regime,
         "millesime": fy.millesime,
         "siren": company.siren,
-        "lines": [
-            {"code": "01", "label": "Ventes, prestations de services (Base HT)", "amount": base_ht_ventes},
-            {"code": "08", "label": "Opérations imposables — Taux normal 20 % (TVA brute)", "amount": tva_collectee},
-            {"code": "16", "label": "Total de la TVA brute due", "amount": tva_collectee},
-            {"code": "19", "label": "Biens constituant des immobilisations (TVA déductible)", "amount": tva_ded_immo},
-            {"code": "20", "label": "Autres biens et services (TVA déductible)", "amount": tva_ded_abs},
-            {"code": "22", "label": "Report du crédit de TVA de la période précédente", "amount": credit_report},
-            {"code": "23", "label": "Total de la TVA déductible", "amount": total_deductible},
-            {"code": "25", "label": "Crédit de TVA (si ligne 23 > ligne 16)", "amount": credit_tva},
-            {"code": "28", "label": "TVA nette due (si ligne 16 > ligne 23)", "amount": tva_a_payer},
-            {"code": "32", "label": "TOTAL À PAYER", "amount": tva_a_payer},
-        ],
-        "tva_collectee": tva_collectee,
+        "lines": lines,
+        "tva_collectee": tva_brute,
+        "tva_intracom": tva_intracom,
         "tva_deductible": total_deductible,
         "tva_a_payer": tva_a_payer,
         "credit_tva": credit_tva,
+        "tva_a_payer_arrondi_euro": _round_euro_half_up(tva_a_payer),
+        "credit_tva_arrondi_euro": _round_euro_half_up(credit_tva),
     }
 
 

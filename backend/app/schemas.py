@@ -162,6 +162,12 @@ class AccountCreate(BaseModel):
     tva_default_rate: Optional[float] = None
 
 
+class JournalCreate(BaseModel):
+    code: str
+    label: str
+    journal_type: str = "OD"
+
+
 class JournalOut(BaseModel):
     id: int
     code: str
@@ -263,14 +269,30 @@ class LettrageRequest(BaseModel):
 
 class FixedAssetCreate(BaseModel):
     name: str
+    serial_number: str = ""
+    location: str = "Siège social"
     asset_account: str = "218300"
-    depreciation_account: str = "281830"
+    depreciation_account: str = ""
     expense_account: str = "681120"
     acquisition_date: date
     acquisition_value: float
     residual_value: float = 0.0
     useful_life_years: int = 5
     method: str = "LINEAIRE"
+
+
+class FixedAssetUpdate(BaseModel):
+    name: Optional[str] = None
+    serial_number: Optional[str] = None
+    location: Optional[str] = None
+    asset_account: Optional[str] = None
+    depreciation_account: Optional[str] = None
+    expense_account: Optional[str] = None
+    acquisition_date: Optional[date] = None
+    acquisition_value: Optional[float] = None
+    residual_value: Optional[float] = None
+    useful_life_years: Optional[int] = None
+    method: Optional[str] = None
 
 
 class CutoffCreateRequest(BaseModel):

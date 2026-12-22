@@ -12,6 +12,8 @@ import {
   FileEdit,
   Eye,
   X,
+  BookOpen,
+  Pencil,
 } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { EcritureEditorModal } from '../components/saisie/EcritureEditorModal'
@@ -63,26 +65,37 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
     duplicateFrom?: JournalEntry | null
   } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<JournalEntry | null>(null)
+  const [journalsModalOpen, setJournalsModalOpen] = useState(false)
+  const [journalForm, setJournalForm] = useState<{ code: string; label: string; journal_type: string; editingCode?: string }>({
+    code: '',
+    label: '',
+    journal_type: 'OD',
+  })
+  const [journalErr, setJournalErr] = useState('')
   const [msg, setMsg] = useState('')
   const [errMsg, setErrMsg] = useState('')
   const [busy, setBusy] = useState(false)
 
   const loadAll = async () => {
-    const [a, j, e, crm, ged, rules] = await Promise.all([
-      api.listAccounts(company.id),
-      api.listJournals(company.id),
-      api.listEntries(company.id, fy.id),
-      api.getCrm(company.id, fy.id).catch(() => ({ third_parties: [] })),
-      api.listGed(company.id).catch(() => []),
-      api.listSupplierOcrRules(company.id).catch(() => []),
-    ])
-    setAccounts(a)
-    setJournals(j)
-    setEntries(e)
-    setThirdParties(crm.third_parties || [])
-    setGedDocs(ged)
-    setSupplierRules(rules)
-    setSelectedIds([])
+    try {
+      const [a, j, e, crm, ged, rules] = await Promise.all([
+        api.listAccounts(company.id),
+        api.listJournals(company.id),
+        api.listEntries(company.id, fy.id),
+        api.getCrm(company.id, fy.id).catch(() => ({ third_parties: [] })),
+        api.listGed(company.id).catch(() => []),
+        api.listSupplierOcrRules(company.id).catch(() => []),
+      ])
+      setAccounts(a)
+      setJournals(j)
+      setEntries(e)
+      setThirdParties(crm.third_parties || [])
+      setGedDocs(ged)
+      setSupplierRules(rules)
+      setSelectedIds([])
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Erreur lors du chargement des écritures.')
+    }
   }
 
   useEffect(() => {
@@ -94,18 +107,25 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.code !== 'KeyN') return
-      if (pieceWin || guideeOpen || editorState) return
+      if (fy.is_closed || pieceWin || guideeOpen || editorState || journalsModalOpen || deleteTarget) return
+      const target = e.target as HTMLElement | null
+      const tag = target?.tagName?.toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return
       e.preventDefault()
       setPieceWin({ journal: journal || undefined, month: mois || undefined })
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [pieceWin, guideeOpen, editorState, journal, mois])
+  }, [fy.is_closed, pieceWin, guideeOpen, editorState, journalsModalOpen, deleteTarget, journal, mois])
 
-  const linkedDocByEntry = useMemo(() => {
-    const m = new Map<number, any>()
+  const linkedDocsByEntry = useMemo(() => {
+    const m = new Map<number, any[]>()
     for (const d of gedDocs) {
-      if (d.linked_entry_id) m.set(d.linked_entry_id, d)
+      if (d.linked_entry_id) {
+        const list = m.get(d.linked_entry_id) || []
+        list.push(d)
+        m.set(d.linked_entry_id, list)
+      }
     }
     return m
   }, [gedDocs])
@@ -160,7 +180,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
   }
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return
+    if (!deleteTarget || fy.is_closed) return
     setBusy(true)
     setErrMsg('')
     try {
@@ -170,6 +190,55 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
       await loadAll()
     } catch (err: any) {
       setErrMsg(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSaveJournal = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setJournalErr('')
+    const code = journalForm.code.trim().toUpperCase()
+    const label = journalForm.label.trim()
+    if (!code || !label) {
+      setJournalErr('Code et libellé obligatoires.')
+      return
+    }
+    setBusy(true)
+    try {
+      if (journalForm.editingCode) {
+        await api.updateJournal(company.id, journalForm.editingCode, {
+          code,
+          label,
+          journal_type: journalForm.journal_type,
+        })
+        setMsg(`Journal ${code} mis à jour ✓`)
+      } else {
+        await api.createJournal(company.id, {
+          code,
+          label,
+          journal_type: journalForm.journal_type,
+        })
+        setMsg(`Journal ${code} créé ✓`)
+      }
+      setJournalForm({ code: '', label: '', journal_type: 'OD' })
+      await loadAll()
+    } catch (err: any) {
+      setJournalErr(err?.message || 'Erreur lors de l’enregistrement du journal.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDeleteJournal = async (code: string) => {
+    setJournalErr('')
+    setBusy(true)
+    try {
+      await api.deleteJournal(company.id, code)
+      setMsg(`Journal ${code} supprimé ✓`)
+      await loadAll()
+    } catch (err: any) {
+      setJournalErr(err?.message || 'Impossible de supprimer ce journal.')
     } finally {
       setBusy(false)
     }
@@ -191,32 +260,54 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setEditorState({})}
+            onClick={() => {
+              setJournalErr('')
+              setJournalForm({ code: '', label: '', journal_type: 'OD' })
+              setJournalsModalOpen(true)
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 text-xs font-semibold text-[#445949] dark:text-slate-200 hover:bg-[#f5f8f1] cursor-pointer"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-pistache-700" />
+            Journaux ({journals.length})
+          </button>
+          <button
+            type="button"
+            disabled={fy.is_closed}
+            onClick={() => setEditorState({})}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-900 text-xs font-semibold text-[#445949] dark:text-slate-200 hover:bg-[#f5f8f1] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <FileEdit className="w-3.5 h-3.5 text-pistache-700" />
             Saisie libre
           </button>
           <button
             type="button"
+            disabled={fy.is_closed}
             onClick={() => setGuideeOpen(true)}
             title="Facture ou avoir à côté de sa pièce : ventilation HT / TVA et mémorisation fournisseur"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#14291a] dark:border-pistache-400 bg-white dark:bg-forest-900 text-xs font-bold text-[#14291a] dark:text-pistache-300 hover:bg-[#f5f8f1] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#14291a] dark:border-pistache-400 bg-white dark:bg-forest-900 text-xs font-bold text-[#14291a] dark:text-pistache-300 hover:bg-[#f5f8f1] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Receipt className="w-3.5 h-3.5" />
             Saisie guidée
           </button>
           <button
             type="button"
+            disabled={fy.is_closed}
             onClick={() => setPieceWin({ journal: journal || undefined, month: mois || undefined })}
             title="Saisie en mode pièce, au clavier (Alt + N)"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-bold hover:opacity-95 cursor-pointer shadow-xs"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-bold hover:opacity-95 cursor-pointer shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" />
             Saisie pièce
           </button>
         </div>
       </div>
+
+      {fy.is_closed && (
+        <div className="flex items-center gap-2 p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs font-semibold text-amber-900">
+          <Lock className="w-4 h-4 shrink-0" />
+          Exercice {fy.millesime} clôturé — consultation uniquement (saisie, validation, extourne et suppression désactivées).
+        </div>
+      )}
 
       {/* Filters Toolbar */}
       <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-3 flex flex-wrap items-center gap-2.5 text-xs shadow-xs">
@@ -293,7 +384,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
             <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase tracking-wider text-[#5c7361] border-b border-[#e6ece0] dark:border-forest-700">
               <tr>
                 <th className="w-9 px-3 py-2.5 text-center">
-                  {openDrafts.length > 0 && (
+                  {openDrafts.length > 0 && !fy.is_closed && (
                     <input
                       type="checkbox"
                       checked={selectedOpenIds.length === openDrafts.length && openDrafts.length > 0}
@@ -328,7 +419,8 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                 filtered.map((e) => {
                   const totalAmt = e.lines.reduce((s, l) => s + (l.debit || 0), 0)
                   const isValide = e.status === 'VALIDE'
-                  const hasPj = linkedDocByEntry.has(e.id)
+                  const attachedList = linkedDocsByEntry.get(e.id) || []
+                  const hasPj = attachedList.length > 0
                   const checked = selectedIds.includes(e.id)
                   return (
                     <tr
@@ -346,7 +438,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                         className="px-3 py-2 text-center"
                         onClick={(ev) => ev.stopPropagation()}
                       >
-                        {!isValide && (
+                        {!isValide && !fy.is_closed && (
                           <input
                             type="checkbox"
                             checked={checked}
@@ -367,10 +459,11 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                         <span>{e.label}</span>
                         {hasPj && (
                           <span
-                            title={`Pièce jointe : ${linkedDocByEntry.get(e.id)?.filename}`}
-                            className="inline-flex items-center ml-1.5 text-pistache-700"
+                            title={`Pièce(s) jointe(s) : ${attachedList.map((d) => d.filename).join(', ')}`}
+                            className="inline-flex items-center gap-0.5 ml-1.5 text-pistache-700 font-bold text-[10px]"
                           >
                             <Paperclip className="w-3 h-3" />
+                            {attachedList.length > 1 ? attachedList.length : null}
                           </span>
                         )}
                       </td>
@@ -401,7 +494,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </button>
-                          {!isValide && (
+                          {!isValide && !fy.is_closed && (
                             <button
                               type="button"
                               onClick={() => void handleValidateBatch([e.id])}
@@ -411,32 +504,38 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                               <CheckCircle2 className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => setEditorState({ duplicateFrom: e })}
-                            title="Dupliquer"
-                            className="p-1 rounded hover:bg-[#eef3e8] text-[#5c7361] cursor-pointer"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                          </button>
+                          {!fy.is_closed && (
+                            <button
+                              type="button"
+                              onClick={() => setEditorState({ duplicateFrom: e })}
+                              title="Dupliquer"
+                              className="p-1 rounded hover:bg-[#eef3e8] text-[#5c7361] cursor-pointer"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           {isValide ? (
-                            <button
-                              type="button"
-                              onClick={() => setEditorState({ entry: e })}
-                              title="Extourner"
-                              className="p-1 rounded hover:bg-amber-100 text-amber-800 cursor-pointer"
-                            >
-                              <Undo2 className="w-3.5 h-3.5" />
-                            </button>
+                            !fy.is_closed && (
+                              <button
+                                type="button"
+                                onClick={() => setEditorState({ entry: e })}
+                                title="Extourner"
+                                className="p-1 rounded hover:bg-amber-100 text-amber-800 cursor-pointer"
+                              >
+                                <Undo2 className="w-3.5 h-3.5" />
+                              </button>
+                            )
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(e)}
-                              title="Supprimer"
-                              className="p-1 rounded hover:bg-red-50 text-red-600 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            !fy.is_closed && (
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(e)}
+                                title="Supprimer"
+                                className="p-1 rounded hover:bg-red-50 text-red-600 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )
                           )}
                         </div>
                       </td>
@@ -534,6 +633,133 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
           onClose={() => setEditorState(null)}
           onSaved={loadAll}
         />
+      )}
+
+      {/* Modale de gestion des journaux (CRUD) */}
+      {journalsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          onClick={() => setJournalsModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl bg-white dark:bg-forest-900 rounded-2xl border border-[#dce6d2] dark:border-forest-700 p-5 space-y-4 text-xs shadow-2xl max-h-[85vh] flex flex-col"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#14291a] dark:text-white">Journaux comptables</h3>
+              <button
+                type="button"
+                onClick={() => setJournalsModalOpen(false)}
+                className="p-1 rounded hover:bg-black/5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {journalErr && (
+              <div className="p-2.5 rounded-lg bg-red-50 border border-red-300 text-red-800 font-semibold">
+                {journalErr}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveJournal} className="grid grid-cols-12 gap-2 items-end bg-[#f5f8f1] p-3 rounded-xl border border-[#dce6d2]">
+              <div className="col-span-3">
+                <label className="block text-[10px] font-semibold text-[#5c7361] mb-1">Code</label>
+                <input
+                  required
+                  maxLength={10}
+                  disabled={Boolean(journalForm.editingCode)}
+                  value={journalForm.code}
+                  onChange={(e) => setJournalForm((p) => ({ ...p, code: e.target.value.toUpperCase() }))}
+                  placeholder="EX: OD2"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#dce6d2] bg-white font-mono disabled:opacity-60"
+                />
+              </div>
+              <div className="col-span-4">
+                <label className="block text-[10px] font-semibold text-[#5c7361] mb-1">Libellé</label>
+                <input
+                  required
+                  value={journalForm.label}
+                  onChange={(e) => setJournalForm((p) => ({ ...p, label: e.target.value }))}
+                  placeholder="Libellé du journal"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#dce6d2] bg-white"
+                />
+              </div>
+              <div className="col-span-3">
+                <label className="block text-[10px] font-semibold text-[#5c7361] mb-1">Type</label>
+                <select
+                  value={journalForm.journal_type}
+                  onChange={(e) => setJournalForm((p) => ({ ...p, journal_type: e.target.value }))}
+                  className="w-full px-2 py-1.5 rounded-lg border border-[#dce6d2] bg-white"
+                >
+                  <option value="ACHAT">ACHAT</option>
+                  <option value="VENTE">VENTE</option>
+                  <option value="TRESORERIE">TRESORERIE</option>
+                  <option value="OD">OD</option>
+                  <option value="AN">AN</option>
+                </select>
+              </div>
+              <div className="col-span-2 flex gap-1">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-pistache-600 hover:bg-pistache-700 text-white font-bold cursor-pointer"
+                >
+                  {journalForm.editingCode ? 'Maj' : 'Créer'}
+                </button>
+              </div>
+              {journalForm.editingCode && (
+                <div className="col-span-12 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setJournalForm({ code: '', label: '', journal_type: 'OD' })}
+                    className="text-[11px] font-semibold text-[#5c7361] hover:underline cursor-pointer"
+                  >
+                    Annuler la modification
+                  </button>
+                </div>
+              )}
+            </form>
+
+            <div className="flex-1 overflow-y-auto rounded-xl border border-[#e6ece0] divide-y divide-[#eef3e8]">
+              {journals.map((j) => (
+                <div key={j.code} className="px-3 py-2 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono font-bold px-2 py-0.5 rounded bg-[#eef3e8]">{j.code}</span>
+                    <span className="font-medium truncate">{j.label}</span>
+                    <span className="text-[10px] text-[#7a8f7e] uppercase">{j.journal_type}</span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setJournalForm({
+                          code: j.code,
+                          label: j.label,
+                          journal_type: j.journal_type,
+                          editingCode: j.code,
+                        })
+                      }
+                      title="Modifier"
+                      className="p-1 rounded hover:bg-[#eef3e8] text-[#445949] cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteJournal(j.code)}
+                      disabled={busy}
+                      title="Supprimer (si aucune écriture)"
+                      className="p-1 rounded hover:bg-red-50 text-red-600 cursor-pointer disabled:opacity-40"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Clean React Delete Confirmation Modal */}

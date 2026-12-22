@@ -2,11 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   Bot,
+  Check,
   CheckCircle2,
   Cloud,
+  Copy,
   Cpu,
+  Download,
   KeyRound,
   Loader2,
+  Mail,
   RefreshCw,
   Save,
   Send,
@@ -28,22 +32,62 @@ interface Props {
   onRefreshData: () => void
 }
 
+interface WorkflowPreviewItem {
+  id: string
+  label: string
+  detail?: string
+  amount?: number
+}
+
+interface WorkflowSelectableBlock {
+  key: string
+  label: string
+  detail?: string
+  amount?: number
+}
+
+interface UiActionItem {
+  type: string
+  page?: PageId
+  reason?: string
+  url?: string
+  filename?: string
+  label?: string
+  format?: string
+  proposal_id?: number
+  workflow_type?: 'GED_BATCH' | 'REVISION_PREP' | string
+  status?: 'PENDING' | 'APPLIED' | 'REJECTED' | string
+  title?: string
+  summary?: Record<string, any>
+  preview_items?: WorkflowPreviewItem[]
+  selectable_blocks?: WorkflowSelectableBlock[]
+  recipient?: string
+  subject?: string
+  body?: string
+  total_points?: number
+}
+
 interface ChatItem {
   id: string
   role: 'user' | 'assistant'
   content: string
   modelUsed?: string
   mode?: string
-  uiActions?: { type: string; page?: PageId; reason?: string }[]
+  uiActions?: UiActionItem[]
 }
 
+const FORMAT_LABEL: Record<string, string> = { pdf: 'PDF', xlsx: 'Excel', docx: 'Word' }
+
+const fmtEur = (v: number | undefined | null) =>
+  `${Number(v || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`
+
 const QUICK_PROMPTS = [
+  { label: 'Simuler saisie lot GED', prompt: 'Simule la saisie en lot de toutes les factures en attente dans la GED sans rien enregistrer.' },
+  { label: 'Préparer révision complète', prompt: 'Prépare la révision complète du dossier (lettrage, amortissements, cut-off, créances douteuses, TVA, 471 et banque) en simulation.' },
+  { label: 'Points en suspens & mail client', prompt: 'Liste les points en suspens du dossier, rédige un brouillon d’email pour le client et prépare le PDF récapitulatif.' },
+  { label: 'Pré-contrôle bilan & liasse', prompt: 'Lance le pré-contrôle complet avant bilan et liasse fiscale et génère le Dossier de Révision PDF.' },
   { label: 'Audit anomalies bloquantes', prompt: 'Fais un audit complet des anomalies bloquantes et alertes de ce dossier.' },
   { label: 'Cadrage TVA & CA3', prompt: 'Analyse mon cadrage TVA (collectée, déductible, écart et solde CA3 à décaisser).' },
-  { label: 'Synthèse Bilan & SIG', prompt: 'Donne-moi une synthèse financière du Bilan, du Compte de Résultat et des SIG (EBE, CAF).' },
-  { label: 'Statut Banque & Suspens', prompt: 'Quelle est la situation bancaire actuelle et quels mouvements sont en suspens ?' },
-  { label: 'Portefeuille Cabinet', prompt: 'Résume le portefeuille multi-dossiers du cabinet.' },
-  { label: 'Lettrage auto 401/411', prompt: 'Lance le lettrage automatique en masse sur les comptes clients 411 et fournisseurs 401.' },
 ]
 
 function sanitizeAgentContent(text: string): string {
@@ -333,7 +377,69 @@ export const AiAgentDrawer: React.FC<Props> = ({
   const [messages, setMessages] = useState<ChatItem[]>([])
   const [input, setInput] = useState<string>('')
   const [sending, setSending] = useState<boolean>(false)
+  const [proposalStates, setProposalStates] = useState<
+    Record<number, { status: 'PENDING' | 'APPLIED' | 'REJECTED'; busy?: boolean; error?: string; result?: any }>
+  >({})
+  const [proposalSelections, setProposalSelections] = useState<Record<number, string[]>>({})
+  const [copiedDraftKey, setCopiedDraftKey] = useState<string | null>(null)
+  const [expandedDrafts, setExpandedDrafts] = useState<Record<string, boolean>>({})
   const chatEndRef = useRef<HTMLDivElement | null>(null)
+
+  const toggleBlockSelection = (proposalId: number, key: string, allKeys: string[]) => {
+    setProposalSelections((prev) => {
+      const current = prev[proposalId] ?? allKeys
+      const next = current.includes(key) ? current.filter((k) => k !== key) : [...current, key]
+      return { ...prev, [proposalId]: next }
+    })
+  }
+
+  const handleApplyProposal = async (act: UiActionItem) => {
+    if (!act.proposal_id) return
+    const pid = act.proposal_id
+    const allBlockKeys = (act.selectable_blocks || []).map((b) => b.key)
+    const selected = act.workflow_type === 'REVISION_PREP' ? (proposalSelections[pid] ?? allBlockKeys) : undefined
+    if (act.workflow_type === 'REVISION_PREP' && (!selected || selected.length === 0)) {
+      setProposalStates((prev) => ({
+        ...prev,
+        [pid]: { ...(prev[pid] || { status: 'PENDING' }), error: 'Sélectionnez au moins un bloc à appliquer.' },
+      }))
+      return
+    }
+    setProposalStates((prev) => ({ ...prev, [pid]: { status: 'PENDING', busy: true } }))
+    try {
+      const res = await api.applyAiWorkflowProposal(pid, selected)
+      setProposalStates((prev) => ({ ...prev, [pid]: { status: 'APPLIED', busy: false, result: res.result } }))
+      onRefreshData()
+    } catch (err: any) {
+      setProposalStates((prev) => ({
+        ...prev,
+        [pid]: { status: 'PENDING', busy: false, error: err?.message || 'Erreur lors de la validation.' },
+      }))
+    }
+  }
+
+  const handleRejectProposal = async (proposalId: number) => {
+    setProposalStates((prev) => ({ ...prev, [proposalId]: { status: 'PENDING', busy: true } }))
+    try {
+      await api.rejectAiWorkflowProposal(proposalId)
+      setProposalStates((prev) => ({ ...prev, [proposalId]: { status: 'REJECTED', busy: false } }))
+    } catch (err: any) {
+      setProposalStates((prev) => ({
+        ...prev,
+        [proposalId]: { status: 'PENDING', busy: false, error: err?.message || 'Erreur lors de l’annulation.' },
+      }))
+    }
+  }
+
+  const handleCopyEmailDraft = async (draftKey: string, subject: string, body: string) => {
+    try {
+      await navigator.clipboard.writeText(`Objet : ${subject}\n\n${body}`)
+      setCopiedDraftKey(draftKey)
+      setTimeout(() => setCopiedDraftKey((k) => (k === draftKey ? null : k)), 2000)
+    } catch {
+      // ignore clipboard errors on restricted contexts
+    }
+  }
 
   const selectedProviderMeta = useMemo(
     () => providers.find((p) => p.id === providerType) || null,
@@ -680,6 +786,208 @@ export const AiAgentDrawer: React.FC<Props> = ({
                       }`}
                     >
                       <div className="space-y-1.5 break-words">{renderFormattedText(m.content)}</div>
+
+                      {(m.uiActions || []).filter((a) => a.type === 'WORKFLOW_PROPOSAL' && a.proposal_id).map((a) => {
+                        const pid = a.proposal_id as number
+                        const st = proposalStates[pid] || { status: (a.status as 'PENDING' | 'APPLIED' | 'REJECTED') || 'PENDING' }
+                        const blockKeys = (a.selectable_blocks || []).map((b) => b.key)
+                        const selectedKeys = proposalSelections[pid] ?? blockKeys
+                        const sum = a.summary || {}
+                        return (
+                          <div
+                            key={`wp_${pid}`}
+                            className="mt-2.5 p-3 rounded-xl border border-[#c9dbb6] dark:border-forest-600 bg-white dark:bg-forest-900 space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-[11px] font-bold text-[#14291a] dark:text-white leading-snug">
+                                  {a.title || 'Proposition de workflow'}
+                                </div>
+                                {a.workflow_type === 'GED_BATCH' && (
+                                  <div className="text-[10.5px] text-[#5c7361] dark:text-slate-300 mt-0.5">
+                                    {sum.ready_count || 0} pièce(s) · {sum.achats_count || 0} achat(s) / {sum.ventes_count || 0} vente(s) · Total TTC{' '}
+                                    <strong className="num">{fmtEur(sum.total_ttc)}</strong>
+                                    {sum.duplicates_skipped_count ? ` · ${sum.duplicates_skipped_count} doublon(s) écarté(s)` : ''}
+                                  </div>
+                                )}
+                              </div>
+                              {st.status === 'PENDING' && (
+                                <span className="shrink-0 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 text-[9.5px] font-bold">
+                                  Simulation (0 écriture)
+                                </span>
+                              )}
+                              {st.status === 'APPLIED' && (
+                                <span className="shrink-0 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 text-[9.5px] font-bold inline-flex items-center gap-1">
+                                  <CheckCircle2 className="w-3 h-3" /> Appliqué en brouillard
+                                </span>
+                              )}
+                              {st.status === 'REJECTED' && (
+                                <span className="shrink-0 px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200 text-[9.5px] font-bold">
+                                  Annulé
+                                </span>
+                              )}
+                            </div>
+
+                            {(a.preview_items || []).length > 0 && (
+                              <div className="max-h-36 overflow-y-auto divide-y divide-[#eef3e8] dark:divide-forest-800 border border-[#e6ece0] dark:border-forest-700 rounded-lg">
+                                {(a.preview_items || []).map((it) => (
+                                  <div key={it.id} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10.5px]">
+                                    <div className="min-w-0">
+                                      <div className="font-semibold truncate">{it.label}</div>
+                                      {it.detail && <div className="text-[10px] text-[#7a8f7e] truncate">{it.detail}</div>}
+                                    </div>
+                                    {typeof it.amount === 'number' && <span className="num font-bold shrink-0">{fmtEur(it.amount)}</span>}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {(a.selectable_blocks || []).length > 0 && (
+                              <div className="space-y-1.5">
+                                {(a.selectable_blocks || []).map((b) => {
+                                  const checked = selectedKeys.includes(b.key)
+                                  return (
+                                    <label
+                                      key={b.key}
+                                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[#e6ece0] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-800/50 cursor-pointer text-[10.5px]"
+                                    >
+                                      <span className="flex items-center gap-2 min-w-0">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          disabled={st.status !== 'PENDING' || st.busy}
+                                          onChange={() => toggleBlockSelection(pid, b.key, blockKeys)}
+                                          className="accent-pistache-600 rounded"
+                                        />
+                                        <span className="min-w-0">
+                                          <span className="font-semibold block truncate">{b.label}</span>
+                                          {b.detail && <span className="text-[10px] text-[#7a8f7e] block truncate">{b.detail}</span>}
+                                        </span>
+                                      </span>
+                                      {typeof b.amount === 'number' && <span className="num font-bold shrink-0">{fmtEur(b.amount)}</span>}
+                                    </label>
+                                  )
+                                })}
+                              </div>
+                            )}
+
+                            {st.error && <div className="text-[10.5px] text-red-600 dark:text-red-400 font-medium">{st.error}</div>}
+
+                            {st.status === 'APPLIED' && st.result && (
+                              <div className="text-[10.5px] text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 rounded-lg px-2.5 py-1.5">
+                                {a.workflow_type === 'GED_BATCH'
+                                  ? `${st.result.booked_count || 0} écriture(s) créée(s) en brouillard (${st.result.skipped_count || 0} ignorée(s)).`
+                                  : `Blocs appliqués : ${(st.result.applied_blocks || []).join(', ')} ✓`}
+                              </div>
+                            )}
+
+                            {st.status === 'PENDING' && (
+                              <div className="flex items-center gap-2 pt-0.5">
+                                <button
+                                  type="button"
+                                  disabled={st.busy}
+                                  onClick={() => handleApplyProposal(a)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-[11px] font-bold hover:opacity-90 cursor-pointer disabled:opacity-50"
+                                >
+                                  {st.busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                                  Valider et appliquer en brouillard
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={st.busy}
+                                  onClick={() => handleRejectProposal(pid)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#dce6d2] dark:border-forest-700 text-[11px] font-semibold text-[#5c7361] dark:text-slate-300 hover:text-red-600 cursor-pointer disabled:opacity-50"
+                                >
+                                  Annuler
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+
+                      {(m.uiActions || []).filter((a) => a.type === 'EMAIL_DRAFT' && a.body).map((a, idx) => {
+                        const draftKey = `${m.id}_em_${idx}`
+                        const isExpanded = Boolean(expandedDrafts[draftKey])
+                        const subject = a.subject || 'Points en suspens'
+                        const body = a.body || ''
+                        const mailtoHref = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+                        return (
+                          <div
+                            key={draftKey}
+                            className="mt-2.5 p-3 rounded-xl border border-[#c9dbb6] dark:border-forest-600 bg-white dark:bg-forest-900 space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#14291a] dark:text-white">
+                                  <Mail className="w-3.5 h-3.5 text-pistache-600 shrink-0" />
+                                  Brouillon d&apos;email client ({a.total_points || 0} point(s))
+                                </div>
+                                <div className="text-[10.5px] text-[#5c7361] dark:text-slate-300 truncate mt-0.5">
+                                  Objet : <strong>{subject}</strong>
+                                </div>
+                              </div>
+                              <span className="shrink-0 px-2 py-0.5 rounded-full bg-pistache-100 text-pistache-800 dark:bg-forest-700 dark:text-pistache-200 text-[9.5px] font-bold">
+                                Non envoyé
+                              </span>
+                            </div>
+                            <pre
+                              className={`text-[10.5px] whitespace-pre-wrap font-sans bg-[#fafbf8] dark:bg-forest-800/60 border border-[#e6ece0] dark:border-forest-700 rounded-lg p-2.5 text-[#2d4032] dark:text-slate-200 ${
+                                isExpanded ? '' : 'max-h-28 overflow-hidden'
+                              }`}
+                            >
+                              {body}
+                            </pre>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyEmailDraft(draftKey, subject, body)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                              >
+                                {copiedDraftKey === draftKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                                {copiedDraftKey === draftKey ? 'Copié ✓' : "Copier l'email"}
+                              </button>
+                              <a
+                                href={mailtoHref}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-pistache-600/40 bg-white dark:bg-forest-900 text-[11px] font-semibold text-[#14291a] dark:text-slate-100 hover:bg-pistache-50 dark:hover:bg-forest-700"
+                              >
+                                <Mail className="w-3.5 h-3.5 text-pistache-600" />
+                                Ouvrir dans Mail
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => setExpandedDrafts((prev) => ({ ...prev, [draftKey]: !prev[draftKey] }))}
+                                className="px-2 py-1.5 text-[10.5px] font-semibold text-[#5c7361] dark:text-slate-300 hover:underline cursor-pointer"
+                              >
+                                {isExpanded ? 'Réduire' : 'Tout afficher'}
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      })}
+
+                      {(m.uiActions || []).filter((a) => a.type === 'DOWNLOAD' && a.url).length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {(m.uiActions || [])
+                            .filter((a) => a.type === 'DOWNLOAD' && a.url)
+                            .map((a) => (
+                              <button
+                                key={a.url}
+                                type="button"
+                                onClick={() =>
+                                  api.downloadAiDocument(a.url as string, a.filename || 'document').catch((err: any) =>
+                                    alert(err?.message || 'Téléchargement impossible.')
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-pistache-600/40 bg-white dark:bg-forest-900 px-2.5 py-1.5 text-[11px] font-semibold text-[#14291a] dark:text-slate-100 hover:bg-pistache-50 dark:hover:bg-forest-700"
+                                title={a.filename}
+                              >
+                                <Download className="w-3.5 h-3.5 text-pistache-600" />
+                                {a.label || a.filename} ({FORMAT_LABEL[a.format || ''] || (a.format || '').toUpperCase()})
+                              </button>
+                            ))}
+                        </div>
+                      )}
 
                       {m.modelUsed && (
                         <div className="mt-1.5 text-[10px] text-[#7a8f7e] flex items-center justify-between gap-2">

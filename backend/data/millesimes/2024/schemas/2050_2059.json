@@ -745,6 +745,34 @@
           ]
         },
         {
+          "zone_code": "FM",
+          "column": "MONTANT",
+          "label": "Production stockée (71)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "71"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
+          "zone_code": "FN",
+          "column": "MONTANT",
+          "label": "Production immobilisée (72)",
+          "type": "NUMERIC",
+          "pcg_rules": [
+            {
+              "prefixes": [
+                "72"
+              ],
+              "side": "CREDIT"
+            }
+          ]
+        },
+        {
           "zone_code": "FO",
           "column": "MONTANT",
           "label": "Subventions d'exploitation",
@@ -780,7 +808,7 @@
           "label": "TOTAL DES PRODUITS D'EXPLOITATION (I)",
           "type": "COMPUTED",
           "is_total": true,
-          "formula": "FL + FO + FQ"
+          "formula": "FL + FM + FN + FO + FQ"
         },
         {
           "zone_code": "FS",

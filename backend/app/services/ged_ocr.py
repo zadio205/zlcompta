@@ -1,7 +1,7 @@
 """
 OCR Factures & GED (Dossier Permanent / Dossier Annuel) — inspiré de Pennylane, DATEV & ACD :
 - Extraction automatique depuis PDF (via pypdf) ou texte : Fournisseur, SIREN, Date, N° Facture, HT, TVA, TTC, compte PCG suggéré
-- Stockage GED local (`backend/data/ged/`) avec consultation inline côte-à-côte en saisie
+- Stockage GED local classé par dossier (`DATA_DIR/dossiers/dossier_<id>/ged/`) avec consultation inline côte-à-côte en saisie
 """
 import hashlib
 import json
@@ -26,6 +26,7 @@ from .ocr_engine import (
     matches_active_company,
 )
 from .paf import append_audit_block
+from .storage import get_dossier_ged_dir, get_dossier_previews_dir, resolve_ged_path
 
 GED_DIR = DATA_DIR / "ged"
 GED_DIR.mkdir(parents=True, exist_ok=True)
@@ -41,11 +42,19 @@ def _list_cached_preview_pages(cache_dir: Path) -> List[Path]:
     return sorted(pages, key=_page_idx)
 
 
-def render_ged_pdf_preview_pages(doc_id: int, pdf_path: Path, max_pages: int = 10) -> List[Path]:
+def render_ged_pdf_preview_pages(
+    doc_id: int,
+    pdf_path: Path,
+    max_pages: int = 10,
+    company_id: Optional[int] = None,
+) -> List[Path]:
     """Rend les pages d'un PDF GED en images PNG mises en cache (macOS PDFKit puis fallback pdftoppm)."""
     if not pdf_path.exists():
         return []
-    cache_dir = GED_DIR / "_previews" / f"doc_{doc_id}"
+    if company_id is not None:
+        cache_dir = get_dossier_previews_dir(company_id, doc_id)
+    else:
+        cache_dir = GED_DIR / "_previews" / f"doc_{doc_id}"
     pdf_mtime = pdf_path.stat().st_mtime
     if cache_dir.exists():
         existing = _list_cached_preview_pages(cache_dir)
@@ -200,8 +209,8 @@ def save_ged_document(
     run_ocr: bool = True,
 ) -> GedDocument:
     ts_suffix = int(datetime.utcnow().timestamp() * 1000) % 1000000
-    safe_name = f"c{company_id}_{int(date.today().strftime('%Y%m%d'))}_{ts_suffix}_{re.sub(r'[^a-zA-Z0-9._-]', '_', filename)}"
-    dest = GED_DIR / safe_name
+    safe_name = f"{int(date.today().strftime('%Y%m%d'))}_{ts_suffix}_{re.sub(r'[^a-zA-Z0-9._-]', '_', filename)}"
+    dest = get_dossier_ged_dir(company_id) / safe_name
     dest.write_bytes(file_bytes)
     file_sha256 = hashlib.sha256(file_bytes).hexdigest()
     company = db.query(Company).filter(Company.id == company_id).first()
@@ -280,7 +289,7 @@ def save_ged_document(
         category=category,
         filename=filename,
         mime_type=mime_type or "application/pdf",
-        file_path=str(dest),
+        file_path=str(dest.resolve()),
         ocr_summary=json.dumps(ocr_data, ensure_ascii=False),
         status=initial_status,
     )
@@ -295,7 +304,7 @@ def _norm_text_key(val: Optional[str]) -> str:
 
 
 def _get_doc_sha256_and_size(doc: GedDocument, ocr: dict) -> Tuple[str, int]:
-    p = Path(doc.file_path) if doc.file_path else None
+    p = resolve_ged_path(doc.file_path, doc.company_id)
     file_size = 0
     if p and p.exists():
         try:
@@ -542,16 +551,20 @@ def book_ged_documents_batch(
     fiscal_year_id: int,
     items: List[dict],
     actor_name: str = "Claire Moreau (Expert-Comptable)",
+    actor_role: str = "EXPERT_COMPTABLE",
 ) -> dict:
     """
     Comptabilise en lot plusieurs factures OCR sélectionnées :
-    - Crée les écritures comptables équilibrées dans le journal choisi (AC / OD / VE…)
+    - Crée les écritures comptables équilibrées (factures & avoirs) dans le journal choisi
+    - Résilient par pièce (si une pièce échoue, les autres continuent)
     - Met à jour `GedDocument.linked_entry_id` et `GedDocument.status = "COMPTABILISE"`
-    - Mémorise la règle fournisseur (`SupplierOcrRule`) par SIREN si demandé.
+    - Trace PAF SHA-256 avec actor_name & actor_role.
     """
     fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
     if not fy:
         raise HTTPException(status_code=404, detail="Exercice introuvable.")
+    if fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : comptabilisation GED interdite.")
     if not items:
         raise HTTPException(status_code=400, detail="Aucune facture sélectionnée pour la comptabilisation par lot.")
 
@@ -613,26 +626,29 @@ def book_ged_documents_batch(
 
         is_sale = journal_code == "VE" or account_num.startswith("7")
         is_immo = account_num.startswith(("20", "21", "23"))
+        is_credit_note = bool(item.get("is_credit_note") if item.get("is_credit_note") is not None else ocr.get("is_credit_note", False))
         aux_code = f"{'CLI' if is_sale else 'FRN'}-{siren or doc.id}"
-        entry_label = f"Facture {invoice_number} — {supplier_name}"
+        doc_kind_lbl = "Avoir" if is_credit_note else "Facture"
+        entry_label = f"{doc_kind_lbl} {invoice_number} — {supplier_name}"
 
         if is_sale:
             _ensure_ged_account(db, company_id, "411000", "Clients", 4)
             _ensure_ged_account(db, company_id, "445710", "TVA collectée", 4)
+            _ensure_ged_account(db, company_id, account_num, "Produits", 7, category="PRODUITS")
             lines = [
                 {
                     "account_num": "411000",
                     "comp_aux_num": aux_code,
                     "comp_aux_lib": supplier_name,
                     "line_label": entry_label,
-                    "debit": amount_ttc,
-                    "credit": 0.0,
+                    "debit": 0.0 if is_credit_note else amount_ttc,
+                    "credit": amount_ttc if is_credit_note else 0.0,
                 },
                 {
                     "account_num": account_num,
                     "line_label": entry_label,
-                    "debit": 0.0,
-                    "credit": amount_ht,
+                    "debit": amount_ht if is_credit_note else 0.0,
+                    "credit": 0.0 if is_credit_note else amount_ht,
                     "tva_rate": tva_rate,
                 },
             ]
@@ -640,8 +656,8 @@ def book_ged_documents_batch(
                 lines.append({
                     "account_num": "445710",
                     "line_label": f"TVA collectée {tva_rate:g}% — {invoice_number}",
-                    "debit": 0.0,
-                    "credit": amount_tva,
+                    "debit": amount_tva if is_credit_note else 0.0,
+                    "credit": 0.0 if is_credit_note else amount_tva,
                     "tva_rate": tva_rate,
                 })
         else:
@@ -649,12 +665,13 @@ def book_ged_documents_batch(
             tiers_acc = "404000" if is_immo else "401000"
             _ensure_ged_account(db, company_id, tva_acc, "TVA déductible sur immobilisations" if is_immo else "TVA déductible sur autres biens et services", 4)
             _ensure_ged_account(db, company_id, tiers_acc, "Fournisseurs d'immobilisations" if is_immo else "Fournisseurs", 4)
+            _ensure_ged_account(db, company_id, account_num, "Immobilisation" if is_immo else "Achats", 2 if is_immo else 6, category="IMMO" if is_immo else "CHARGES")
             lines = [
                 {
                     "account_num": account_num,
                     "line_label": entry_label,
-                    "debit": amount_ht,
-                    "credit": 0.0,
+                    "debit": 0.0 if is_credit_note else amount_ht,
+                    "credit": amount_ht if is_credit_note else 0.0,
                     "tva_rate": tva_rate,
                 },
             ]
@@ -662,8 +679,8 @@ def book_ged_documents_batch(
                 lines.append({
                     "account_num": tva_acc,
                     "line_label": f"TVA déductible {tva_rate:g}% — {invoice_number}",
-                    "debit": amount_tva,
-                    "credit": 0.0,
+                    "debit": 0.0 if is_credit_note else amount_tva,
+                    "credit": amount_tva if is_credit_note else 0.0,
                     "tva_rate": tva_rate,
                 })
             lines.append({
@@ -671,25 +688,31 @@ def book_ged_documents_batch(
                 "comp_aux_num": aux_code,
                 "comp_aux_lib": supplier_name,
                 "line_label": entry_label,
-                "debit": 0.0,
-                "credit": amount_ttc,
+                "debit": amount_ttc if is_credit_note else 0.0,
+                "credit": 0.0 if is_credit_note else amount_ttc,
             })
 
-        entry = create_journal_entry(
-            db,
-            company_id,
-            JournalEntryCreate(
-                fiscal_year_id=fiscal_year_id,
-                journal_code=journal_code,
-                ecriture_date=ecriture_date,
-                piece_ref=invoice_number,
-                piece_date=ecriture_date,
-                label=entry_label,
-                validate_immediately=False,
-                source="OCR_BATCH",
-                lines=lines,
-            ),
-        )
+        try:
+            entry = create_journal_entry(
+                db,
+                company_id,
+                JournalEntryCreate(
+                    fiscal_year_id=fiscal_year_id,
+                    journal_code=journal_code,
+                    ecriture_date=ecriture_date,
+                    piece_ref=invoice_number,
+                    piece_date=ecriture_date,
+                    label=entry_label,
+                    validate_immediately=False,
+                    source="OCR_BATCH",
+                    lines=lines,
+                ),
+            )
+        except HTTPException as exc:
+            db.rollback()
+            skipped_count += 1
+            results.append({"doc_id": doc_id, "filename": doc.filename, "status": "ERROR", "detail": exc.detail})
+            continue
 
         doc.linked_entry_id = entry.id
         doc.status = "COMPTABILISE"
@@ -754,6 +777,7 @@ def book_ged_documents_batch(
                 "ecritures": [r["ecriture_num"] for r in results if r.get("ecriture_num")],
             },
             actor_name=actor_name,
+            actor_role=actor_role,
         )
         db.commit()
 
@@ -840,20 +864,25 @@ def _create_accounting_entry_for_ged_doc(
         _ensure_ged_account(db, company_id, "411000", "Clients", 4)
         _ensure_ged_account(db, company_id, "445710", "TVA collectée", 4)
         _ensure_ged_account(db, company_id, account_num, "Prestations de services" if account_num == "706000" else "Ventes de marchandises", 7, category="PRODUITS")
+        is_cn = False
+        try:
+            is_cn = bool(json.loads(doc.ocr_summary or "{}").get("is_credit_note", False))
+        except Exception:
+            pass
         lines = [
             {
                 "account_num": "411000",
                 "comp_aux_num": aux_code,
                 "comp_aux_lib": counterparty_name,
                 "line_label": entry_label,
-                "debit": amount_ttc,
-                "credit": 0.0,
+                "debit": 0.0 if is_cn else amount_ttc,
+                "credit": amount_ttc if is_cn else 0.0,
             },
             {
                 "account_num": account_num,
                 "line_label": entry_label,
-                "debit": 0.0,
-                "credit": amount_ht,
+                "debit": amount_ht if is_cn else 0.0,
+                "credit": 0.0 if is_cn else amount_ht,
                 "tva_rate": tva_rate,
             },
         ]
@@ -861,8 +890,8 @@ def _create_accounting_entry_for_ged_doc(
             lines.append({
                 "account_num": "445710",
                 "line_label": f"TVA collectée {tva_rate:g}% — {invoice_number}",
-                "debit": 0.0,
-                "credit": amount_tva,
+                "debit": amount_tva if is_cn else 0.0,
+                "credit": 0.0 if is_cn else amount_tva,
                 "tva_rate": tva_rate,
             })
     else:
@@ -871,12 +900,17 @@ def _create_accounting_entry_for_ged_doc(
         _ensure_ged_account(db, company_id, tva_acc, "TVA déductible", 4)
         _ensure_ged_account(db, company_id, tiers_acc, "Fournisseurs", 4)
         _ensure_ged_account(db, company_id, account_num, "Achats", 6, category="CHARGES")
+        is_cn = False
+        try:
+            is_cn = bool(json.loads(doc.ocr_summary or "{}").get("is_credit_note", False))
+        except Exception:
+            pass
         lines = [
             {
                 "account_num": account_num,
                 "line_label": entry_label,
-                "debit": amount_ht,
-                "credit": 0.0,
+                "debit": 0.0 if is_cn else amount_ht,
+                "credit": amount_ht if is_cn else 0.0,
                 "tva_rate": tva_rate,
             },
         ]
@@ -884,8 +918,8 @@ def _create_accounting_entry_for_ged_doc(
             lines.append({
                 "account_num": tva_acc,
                 "line_label": f"TVA déductible {tva_rate:g}% — {invoice_number}",
-                "debit": amount_tva,
-                "credit": 0.0,
+                "debit": 0.0 if is_cn else amount_tva,
+                "credit": amount_tva if is_cn else 0.0,
                 "tva_rate": tva_rate,
             })
         lines.append({
@@ -893,8 +927,8 @@ def _create_accounting_entry_for_ged_doc(
             "comp_aux_num": aux_code,
             "comp_aux_lib": counterparty_name,
             "line_label": entry_label,
-            "debit": 0.0,
-            "credit": amount_ttc,
+            "debit": amount_ttc if is_cn else 0.0,
+            "credit": 0.0 if is_cn else amount_ttc,
         })
 
     return create_journal_entry(
@@ -920,6 +954,7 @@ def audit_and_fix_ged_directions(
     apply_fix: bool = False,
     doc_ids: Optional[List[int]] = None,
     actor_name: str = "Claire Moreau (Expert-Comptable)",
+    actor_role: str = "EXPERT_COMPTABLE",
 ) -> dict:
     """
     Audite et corrige les pièces GED dont le sens (Achat vs Vente), la catégorie, le tiers ou le montant
@@ -961,7 +996,7 @@ def audit_and_fix_ged_directions(
         cat_upper = (doc.category or "").strip().upper()
         if cat_upper not in ("ACHATS", "VENTES", "FACTURE"):
             continue
-        p = Path(doc.file_path) if doc.file_path else None
+        p = resolve_ged_path(doc.file_path, doc.company_id)
         if not p or not p.exists():
             continue
 
@@ -1055,11 +1090,16 @@ def audit_and_fix_ged_directions(
 
         if old_entry:
             old_eid = old_entry.id
+            old_fy = next((fy for fy in fiscal_years if fy.id == old_entry.fiscal_year_id), None)
+            if old_fy and old_fy.is_closed:
+                continue
             if old_eid not in handled_old_entry_ids:
                 # Détacher toute autre pièce pointant éventuellement sur old_eid pour éviter une référence orpheline
                 for other_d in docs:
                     if other_d.id != doc.id and other_d.linked_entry_id == old_eid:
-                        pass
+                        other_d.linked_entry_id = None
+                        if other_d.status in ("RATTACHEE", "COMPTABILISE"):
+                            other_d.status = "A_VALIDER"
                 if (old_entry.status or "").upper() == "VALIDE":
                     ext = extourne_entry(
                         db,
@@ -1070,9 +1110,10 @@ def audit_and_fix_ged_directions(
                     )
                     extourned_entries.append({"entry_id": old_eid, "ecriture_num": old_entry.ecriture_num, "extourne_num": ext.ecriture_num})
                 else:
+                    from .accounting import delete_open_entry
+
                     deleted_open_entries.append({"entry_id": old_eid, "ecriture_num": old_entry.ecriture_num})
-                    db.delete(old_entry)
-                    db.flush()
+                    delete_open_entry(db, company_id, old_eid)
                 handled_old_entry_ids.add(old_eid)
 
             # Vérifier si cette pièce est le doublon d'une pièce déjà ré-imputée dans cette passe
@@ -1152,6 +1193,7 @@ def audit_and_fix_ged_directions(
                 "deleted_open_entries": deleted_open_entries,
             },
             actor_name=actor_name,
+            actor_role=actor_role,
         )
         db.commit()
 

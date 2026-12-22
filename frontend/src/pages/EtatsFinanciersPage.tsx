@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Download, FolderArchive, Globe2, FileSpreadsheet, Lock } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Download, FolderArchive, Globe2, FileSpreadsheet, Lock, X } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { Company, FiscalYear } from '../types'
 
@@ -15,38 +15,81 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
   const [fecInfo, setFecInfo] = useState<any>(null)
   const [standard, setStandard] = useState<'PCG' | 'IFRS'>('PCG')
   const [dividendes, setDividendes] = useState('0')
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
   const [closeMsg, setCloseMsg] = useState('')
+  const [closeErr, setCloseErr] = useState('')
+  const [dlBusy, setDlBusy] = useState<string>('')
+  const [dlErr, setDlErr] = useState('')
+  const [closing, setClosing] = useState(false)
 
-  const load = () => {
-    Promise.all([
-      api.getStatements(company.id, fy.id),
-      api.getPreClose(company.id, fy.id),
-      api.validateFec(company.id, fy.id).catch(() => null),
-    ]).then(([s, p, f]) => {
+  const load = async () => {
+    try {
+      const [s, p, f] = await Promise.all([
+        api.getStatements(company.id, fy.id),
+        api.getPreClose(company.id, fy.id),
+        api.validateFec(company.id, fy.id).catch(() => null),
+      ])
       setStmts(s)
       setPreClose(p)
       setFecInfo(f)
-    })
+    } catch (err: any) {
+      setDlErr(err?.message || 'Erreur lors du chargement des états financiers.')
+    }
   }
 
   useEffect(() => {
-    load()
+    setCloseMsg('')
+    setCloseErr('')
+    setDlErr('')
+    void load()
   }, [company.id, fy.id])
+
+  const handleDownloadFec = async (includeDocuments: boolean) => {
+    const key = includeDocuments ? 'fec-zip' : 'fec-txt'
+    setDlBusy(key)
+    setDlErr('')
+    try {
+      await api.downloadFecFile(company.id, fy.id, includeDocuments)
+    } catch (err: any) {
+      setDlErr(err?.message || 'Erreur lors du téléchargement du FEC.')
+    } finally {
+      setDlBusy('')
+    }
+  }
+
+  const handleDownloadPdf = async (docId: string, label: string) => {
+    setDlBusy(docId)
+    setDlErr('')
+    try {
+      const fname = `${docId}-${company.siren || company.id}-${fy.millesime}.pdf`
+      await api.downloadStatementPdf(company.id, fy.id, docId, fname)
+    } catch (err: any) {
+      setDlErr(err?.message || `Erreur lors du téléchargement de « ${label} ».`)
+    } finally {
+      setDlBusy('')
+    }
+  }
 
   const handleClose = async () => {
     setCloseMsg('')
+    setCloseErr('')
+    setClosing(true)
     try {
       const res = await api.closeFiscalYear(company.id, fy.id, {
         reserve_legale_pct: 5.0,
-        dividendes_amount: parseFloat(dividendes) || 0,
+        dividendes_amount: Math.max(0, parseFloat(dividendes) || 0),
       })
+      setCloseConfirmOpen(false)
       setCloseMsg(
         `Exercice clôturé & scellé PAF ✓ — À-Nouveaux N+1 générés (${res.an_ecriture_num}) et affectation du résultat (${res.affectation_ecriture_num || 'N/A'}) créés sur ${res.next_fiscal_year_label}.`
       )
-      load()
+      await load()
       onReloadCompanies?.()
     } catch (err: any) {
-      setCloseMsg(err.message)
+      setCloseConfirmOpen(false)
+      setCloseErr(err?.message || 'Erreur lors de la clôture de l’exercice.')
+    } finally {
+      setClosing(false)
     }
   }
 
@@ -56,16 +99,18 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
   const cr = stmts.compte_de_resultat
   const sig = stmts.sig
   const ifrs = stmts.ifrs_dual_ledger
+  const bilanDiff = Math.round((Number(actif.total_actif || 0) - Number(passif.total_passif || 0)) * 100) / 100
+  const bilanBalanced = Math.abs(bilanDiff) <= 0.05
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#14291a] dark:text-white">
-            États Financiers, Dual-Ledger IFRS & Export FEC
+            États Financiers, Dual-Ledger IFRS &amp; Export FEC
           </h1>
           <p className="text-xs text-[#5c7361] dark:text-slate-400 mt-1">
-            Bilan avant répartition, Compte de Résultat en liste ({stmts.fiscal_year.pcg_version}), SIG & contrôle DGFiP 18 colonnes
+            Bilan avant répartition, Compte de Résultat en liste ({stmts.fiscal_year.pcg_version}), SIG &amp; contrôle DGFiP 18 colonnes
           </p>
         </div>
 
@@ -89,29 +134,43 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
             </button>
           </div>
 
-          <a
-            href={api.getFecDownloadUrl(company.id, fy.id)}
-            download
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-pistache-600 hover:bg-pistache-700 text-white shadow-xs"
+          <button
+            type="button"
+            disabled={dlBusy === 'fec-txt'}
+            onClick={() => void handleDownloadFec(false)}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-pistache-600 hover:bg-pistache-700 text-white shadow-xs cursor-pointer disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
-            Exporter FEC (.txt)
-          </a>
+            {dlBusy === 'fec-txt' ? 'Génération…' : 'Exporter FEC (.txt)'}
+          </button>
 
-          <a
-            href={api.getFecDownloadUrl(company.id, fy.id, true)}
-            download
+          <button
+            type="button"
+            disabled={dlBusy === 'fec-zip'}
+            onClick={() => void handleDownloadFec(true)}
             title="Archive ZIP contenant le FEC 18 colonnes, le dossier justificatifs/ renommé par N° de pièce (PieceRef) et index_pieces.csv"
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#14291a] hover:bg-[#1e3a26] dark:bg-forest-800 dark:hover:bg-forest-700 text-white border border-[#284831] shadow-xs"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#14291a] hover:bg-[#1e3a26] dark:bg-forest-800 dark:hover:bg-forest-700 text-white border border-[#284831] shadow-xs cursor-pointer disabled:opacity-50"
           >
             <FolderArchive className="w-3.5 h-3.5 text-pistache-400" />
-            <span>Exporter FEC + Pièces (.zip)</span>
+            <span>{dlBusy === 'fec-zip' ? 'Archive…' : 'Exporter FEC + Pièces (.zip)'}</span>
             <span className="num px-1.5 py-0.5 rounded-md bg-white/15 text-pistache-200 text-[10px] font-bold">
               {fecInfo?.attached_documents_count ?? 0}
             </span>
-          </a>
+          </button>
         </div>
       </div>
+
+      {dlErr && (
+        <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-xs font-semibold text-red-800 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            {dlErr}
+          </span>
+          <button type="button" onClick={() => setDlErr('')} className="cursor-pointer">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Éditions PDF Officielles */}
       <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-3.5 flex flex-wrap items-center gap-2">
@@ -124,19 +183,93 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
           { id: 'liasse', label: 'Liasse Fiscale PDF' },
           { id: 'tva', label: 'Déclaration TVA PDF' },
         ].map((d) => (
-          <a
+          <button
             key={d.id}
-            href={api.getStatementPdfUrl(company.id, fy.id, d.id)}
-            download
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-pistache-100 dark:bg-pistache-500/20 text-pistache-900 dark:text-pistache-200 hover:bg-pistache-200"
+            type="button"
+            disabled={dlBusy === d.id}
+            onClick={() => void handleDownloadPdf(d.id, d.label)}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-pistache-100 dark:bg-pistache-500/20 text-pistache-900 dark:text-pistache-200 hover:bg-pistache-200 cursor-pointer disabled:opacity-50"
           >
-            <Download className="w-3 h-3" /> {d.label}
-          </a>
+            <Download className="w-3 h-3" /> {dlBusy === d.id ? 'Génération…' : d.label}
+          </button>
         ))}
       </div>
 
+      {/* Statut de conformité FEC DGFiP 18 colonnes */}
+      {fecInfo && (
+        <div
+          className={`rounded-2xl border p-4 text-xs space-y-2 ${
+            fecInfo.dgfip_compliant
+              ? 'bg-pistache-50/70 border-pistache-300 text-pistache-950'
+              : 'bg-red-50/80 border-red-300 text-red-950'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold">
+              {fecInfo.dgfip_compliant ? (
+                <CheckCircle2 className="w-4 h-4 text-pistache-600 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+              )}
+              <span>
+                Contrôle FEC DGFiP 18 colonnes :{' '}
+                {fecInfo.dgfip_compliant ? 'Conforme ✓' : `${(fecInfo.errors || []).length} erreur(s) bloquante(s)`}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 num text-[11px]">
+              <span>{fecInfo.entries_count ?? 0} écritures</span>
+              <span>{fecInfo.lines_count ?? 0} lignes</span>
+              <span>D {fmtEur(fecInfo.total_debit)}</span>
+              <span>C {fmtEur(fecInfo.total_credit)}</span>
+              {(fecInfo.warnings_count ?? 0) > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold">
+                  {fecInfo.warnings_count} alerte(s)
+                </span>
+              )}
+            </div>
+          </div>
+          {Array.isArray(fecInfo.errors) && fecInfo.errors.length > 0 && (
+            <ul className="list-disc list-inside text-[11px] space-y-0.5 text-red-800">
+              {fecInfo.errors.slice(0, 5).map((e: string, idx: number) => (
+                <li key={idx}>{e}</li>
+              ))}
+            </ul>
+          )}
+          {Array.isArray(fecInfo.warnings) && fecInfo.warnings.length > 0 && (
+            <ul className="list-disc list-inside text-[11px] space-y-0.5 text-amber-900">
+              {fecInfo.warnings.slice(0, 4).map((w: string, idx: number) => (
+                <li key={idx}>{w}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {standard === 'PCG' ? (
         <>
+          {/* Badge d'équilibre Actif / Passif */}
+          <div className="flex justify-end">
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+                bilanBalanced
+                  ? 'bg-pistache-50 border-pistache-300 text-pistache-900'
+                  : 'bg-red-50 border-red-300 text-red-800'
+              }`}
+            >
+              {bilanBalanced ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-pistache-600" />
+                  Bilan équilibré (Actif = Passif)
+                </>
+              ) : (
+                <>
+                  <AlertCircle className="w-3.5 h-3.5 text-red-600" />
+                  Écart Actif / Passif : {fmtEur(bilanDiff)}
+                </>
+              )}
+            </span>
+          </div>
+
           {/* Bilan Actif / Passif */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 shadow-xs">
@@ -162,6 +295,12 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
                 <Row label="Capital social" value={passif.capital_social} />
                 <Row label="Réserves" value={passif.reserves} />
                 <Row label="Report à nouveau" value={passif.report_a_nouveau} />
+                {Boolean(passif.subventions_investissement) && (
+                  <Row label="Subventions d'investissement (13)" value={passif.subventions_investissement} />
+                )}
+                {Boolean(passif.provisions_reglementees) && (
+                  <Row label="Provisions réglementées (14)" value={passif.provisions_reglementees} />
+                )}
                 <Row label="Résultat de l'exercice" value={passif.resultat_exercice} />
                 <Row label="Total Capitaux Propres" value={passif.total_capitaux_propres} bold sub />
                 <Row label="Provisions pour risques et charges" value={passif.provisions_risques_charges} />
@@ -183,11 +322,20 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
               </h2>
               <div className="space-y-2 text-xs">
                 <Row label="Chiffre d'affaires net (Ventes & Prestations)" value={cr.chiffre_affaires} bold />
+                {Boolean(cr.production_stockee) && (
+                  <Row label="Production stockée (71)" value={cr.production_stockee} />
+                )}
+                {Boolean(cr.production_immobilisee) && (
+                  <Row label="Production immobilisée (72)" value={cr.production_immobilisee} />
+                )}
                 <Row label="Subventions & autres produits d'exploitation" value={cr.subventions_exploitation + cr.autres_produits_exploitation} />
                 <Row label="Achats consommés" value={-cr.achats_consommes} />
                 <Row label="Autres achats et charges externes" value={-cr.autres_achats_charges_externes} />
                 <Row label="Impôts, taxes et versements assimilés" value={-cr.impots_taxes} />
                 <Row label="Charges de personnel" value={-cr.charges_personnel} />
+                {Boolean(cr.autres_charges_exploitation) && (
+                  <Row label="Autres charges de gestion courante (65)" value={-cr.autres_charges_exploitation} />
+                )}
                 <Row label="Dotations aux amortissements et provisions" value={-cr.dotations_amortissements} />
                 <Row label="RÉSULTAT D'EXPLOITATION" value={cr.resultat_exploitation} bold sub />
                 <Row label="Résultat financier" value={cr.resultat_financier} />
@@ -277,7 +425,7 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
             <div>
               <h2 className="text-base font-bold flex items-center gap-2">
                 <Lock className="w-4 h-4 text-pistache-600" />
-                Clôture d'Exercice, Affectation du Résultat & À-Nouveaux N+1
+                Clôture d'Exercice, Affectation du Résultat &amp; À-Nouveaux N+1
               </h2>
               <p className="text-xs text-[#5c7361]">
                 Verrouillage définitif PAF (réservé au rôle Expert-Comptable) + génération automatique de l'exercice {fy.millesime + 1} et du journal AN
@@ -285,7 +433,7 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
             </div>
             {preClose.is_closed ? (
               <span className="px-3 py-1 rounded-full text-xs font-bold bg-[#14291a] text-pistache-300">
-                Exercice Clôturé & Verrouillé 🔒
+                Exercice Clôturé &amp; Verrouillé 🔒
               </span>
             ) : (
               <div className="flex items-center gap-2">
@@ -299,29 +447,79 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
                   className="w-32 num px-2.5 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
                 />
                 <button
-                  onClick={handleClose}
-                  disabled={!preClose.can_close}
+                  type="button"
+                  onClick={() => setCloseConfirmOpen(true)}
+                  disabled={!preClose.can_close || closing}
                   className="px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
                 >
-                  Clôturer {fy.millesime} & Ouvrir {fy.millesime + 1}
+                  Clôturer {fy.millesime} &amp; Ouvrir {fy.millesime + 1}
                 </button>
               </div>
             )}
           </div>
+          {closeErr && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-xs font-semibold text-red-800">
+              {closeErr}
+            </div>
+          )}
           {closeMsg && (
             <div className="p-3 rounded-xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-300 text-xs font-semibold text-pistache-900 dark:text-pistache-200">
               {closeMsg}
             </div>
           )}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             {preClose.checks.map((c: any) => (
-              <div key={c.code} className="p-3 rounded-xl bg-[#fafbf8] dark:bg-forest-800 border border-[#eef3e8] dark:border-forest-700 flex items-center justify-between">
+              <div key={c.code} className="p-3 rounded-xl bg-[#fafbf8] dark:bg-forest-800 border border-[#eef3e8] dark:border-forest-700 flex items-center justify-between gap-2">
                 <span>{c.label}</span>
-                <span className={c.ok ? 'text-pistache-700 font-bold' : 'text-red-600 font-bold'}>
+                <span className={c.ok ? 'text-pistache-700 font-bold shrink-0' : 'text-red-600 font-bold shrink-0'}>
                   {c.ok ? 'OK ✓' : 'Bloquant'}
                 </span>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Modale de confirmation irréversible de clôture */}
+      {closeConfirmOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !closing && setCloseConfirmOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-forest-900 rounded-2xl border border-amber-300 p-5 space-y-4 text-xs shadow-2xl"
+          >
+            <div className="flex items-center gap-2 text-amber-800">
+              <Lock className="w-5 h-5 shrink-0" />
+              <h3 className="text-sm font-bold text-[#14291a] dark:text-white">
+                Confirmer la clôture définitive de l’exercice {fy.millesime}
+              </h3>
+            </div>
+            <p className="text-[#5c7361] leading-relaxed">
+              Cette opération est <strong>irréversible</strong> : toutes les écritures de {fy.millesime} seront verrouillées,
+              l’exercice {fy.millesime + 1} sera ouvert, le journal des À-Nouveaux (AN) sera généré et le résultat net (
+              <strong className="num">{fmtEur(cr.resultat_net)}</strong>) sera affecté
+              {parseFloat(dividendes) > 0 ? ` avec ${fmtEur(parseFloat(dividendes))} de dividendes` : ''}.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={closing}
+                onClick={() => setCloseConfirmOpen(false)}
+                className="px-3.5 py-2 rounded-xl border border-[#dce6d2] font-semibold cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={closing}
+                onClick={() => void handleClose()}
+                className="px-4 py-2 rounded-xl bg-[#14291a] text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                {closing ? 'Clôture en cours…' : `Clôturer définitivement ${fy.millesime}`}
+              </button>
+            </div>
           </div>
         </div>
       )}

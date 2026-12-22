@@ -18,7 +18,7 @@ Elle couvre tout le cycle d'un cabinet ou d'un service comptable :
 
 ## Comment l'écran est organisé
 
-- **La barre latérale** regroupe les 19 écrans en quatre sections. Cette documentation suit le même ordre.
+- **La barre latérale** regroupe les 20 écrans en quatre sections (incluant la [Veille réglementaire](../../gouvernance/veille-reglementaire/)). Cette documentation suit le même ordre.
 - **La barre du haut** permet de choisir le dossier et l'exercice, d'ouvrir le [Centre d'anomalies](../../revision/anomalies/), l'[Agent IA](../../ia/agent-ia/), le [Connecteur IA](../../ia/connecteur-mcp/), la [Sauvegarde](../sauvegarde/) et de créer un **Nouveau dossier**.
 - **Le profil** en bas de la barre latérale indique qui travaille : ce nom est inscrit dans la piste d'audit.
 

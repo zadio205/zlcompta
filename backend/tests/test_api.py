@@ -164,7 +164,7 @@ def test_zlcompta_v3_all_six_benchmark_packs():
 
         # Pack 1: Révision par cycles + Flux Analysis N/N-1 + Cadrage TVA
         rev = client.get(f"/api/companies/{c1['id']}/v3/revision?fiscal_year_id={fy2025['id']}").json()
-        assert len(rev["cycles"]) == 7
+        assert len(rev["cycles"]) == 8
         assert rev["has_n1_comparison"] is True
         assert "cadrage_tva" in rev
         cy0 = rev["cycles"][0]

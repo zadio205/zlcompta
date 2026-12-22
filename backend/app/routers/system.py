@@ -1,8 +1,9 @@
 """
 Routes Système & Exploitation Production ZLCompta :
-- Informations d'installation (version, dossier de données, taille base, sauvegardes)
+- Informations d'installation (version, dossier de données, classement par dossier_<id>, sauvegardes)
+- Sauvegarde & restauration sélective par dossier(s) au choix (`dossiers/dossier_<id>/`)
 - Chargement optionnel des dossiers de démonstration
-- Sauvegarde à chaud SQLite (archive complète .zip avec GED + millésimes, ou export .db brut)
+- Sauvegarde à chaud SQLite cabinet complet (archive .zip avec dossiers/ + ged/ + millésimes, ou export .db brut)
 - Restauration sécurisée avec contrôle d'intégrité SQLite et instantané de sécurité automatique
 - Réinitialisation en base vierge (avec sauvegarde préalable automatique)
 """
@@ -17,25 +18,55 @@ import tempfile
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from ..database import BACKUPS_DIR, DATA_DIR, DB_PATH, Base, SessionLocal, engine, get_db
+from .. import database as _db_mod
+from ..database import Base, get_db
 from ..models import Company, GedDocument, JournalEntry
 from ..seed import ensure_default_users, seed_demo_companies
+from ..services.dossier_backup import (
+    build_dossiers_backup_zip,
+    inspect_backup_zip_manifest,
+    restore_dossiers_backup_zip,
+)
+from ..services.storage import (
+    get_cabinet_backups_dir,
+    get_dossier_backups_dir,
+    get_dossier_disk_stats,
+    get_selection_backups_dir,
+    migrate_ged_to_dossier_layout,
+)
 
 APP_VERSION = "0.0.2"
 
 router = APIRouter(prefix="/api/system", tags=["Système & Sauvegardes"])
 
 
+class DossiersBackupReq(BaseModel):
+    company_ids: List[int]
+
+
+def _data_dir() -> Path:
+    return Path(_db_mod.DATA_DIR)
+
+
+def _db_path() -> Path:
+    return Path(_db_mod.DB_PATH)
+
+
+def _backups_dir() -> Path:
+    return Path(_db_mod.BACKUPS_DIR)
+
+
 def _safe_sqlite_snapshot(dest_path: Path) -> None:
     """Effectue une copie cohérente à chaud de la base SQLite (compatible WAL)."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    src_conn = sqlite3.connect(str(DB_PATH))
+    src_conn = sqlite3.connect(str(_db_path()))
     dst_conn = sqlite3.connect(str(dest_path))
     try:
         src_conn.backup(dst_conn)
@@ -45,8 +76,9 @@ def _safe_sqlite_snapshot(dest_path: Path) -> None:
 
 
 def _build_backup_zip_to_path(zip_path: Path) -> dict:
-    """Construit une archive ZIP complète (zlcompta.db cohérent + ged/ + millesimes/ + manifest.json)."""
+    """Construit une archive ZIP cabinet complète (zlcompta.db + dossiers/ + ged/ résiduel + millesimes/ + manifest.json)."""
     zip_path.parent.mkdir(parents=True, exist_ok=True)
+    data_dir = _data_dir()
     ged_files = 0
     millesime_files = 0
 
@@ -57,14 +89,22 @@ def _build_backup_zip_to_path(zip_path: Path) -> dict:
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             zf.write(tmp_db, arcname="zlcompta.db")
 
-            ged_dir = DATA_DIR / "ged"
+            dossiers_dir = data_dir / "dossiers"
+            if dossiers_dir.is_dir():
+                for f in dossiers_dir.rglob("*"):
+                    if f.is_file():
+                        zf.write(f, arcname=f"dossiers/{f.relative_to(dossiers_dir).as_posix()}")
+                        if "/ged/" in f"/{f.relative_to(dossiers_dir).as_posix()}":
+                            ged_files += 1
+
+            ged_dir = data_dir / "ged"
             if ged_dir.is_dir():
                 for f in ged_dir.rglob("*"):
                     if f.is_file():
                         zf.write(f, arcname=f"ged/{f.relative_to(ged_dir).as_posix()}")
                         ged_files += 1
 
-            millesimes_dir = DATA_DIR / "millesimes"
+            millesimes_dir = data_dir / "millesimes"
             if millesimes_dir.is_dir():
                 for f in millesimes_dir.rglob("*.json"):
                     if f.is_file():
@@ -74,6 +114,7 @@ def _build_backup_zip_to_path(zip_path: Path) -> dict:
             manifest = {
                 "app": "ZLCompta",
                 "version": APP_VERSION,
+                "scope": "cabinet",
                 "created_at": datetime.now().isoformat(timespec="seconds"),
                 "db_size_bytes": tmp_db.stat().st_size,
                 "ged_files_count": ged_files,
@@ -84,6 +125,7 @@ def _build_backup_zip_to_path(zip_path: Path) -> dict:
     return {
         "filename": zip_path.name,
         "path": str(zip_path),
+        "scope": "cabinet",
         "size_bytes": zip_path.stat().st_size,
         "ged_files_count": ged_files,
         "millesime_files_count": millesime_files,
@@ -91,37 +133,80 @@ def _build_backup_zip_to_path(zip_path: Path) -> dict:
     }
 
 
-def _create_local_snapshot(prefix: str = "zlcompta-backup") -> dict:
-    BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    zip_path = BACKUPS_DIR / f"{prefix}-{stamp}.zip"
-    info = _build_backup_zip_to_path(zip_path)
-
-    # Conservation des 30 sauvegardes locales les plus récentes
-    existing = sorted(BACKUPS_DIR.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for old in existing[30:]:
+def _prune_old_zips(directory: Path, keep: int = 30) -> None:
+    if not directory.is_dir():
+        return
+    existing = sorted(directory.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in existing[keep:]:
         try:
             old.unlink()
         except OSError:
             pass
+
+
+def _create_local_snapshot(prefix: str = "zlcompta-backup") -> dict:
+    target_dir = get_cabinet_backups_dir()
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    zip_path = target_dir / f"{prefix}-{stamp}.zip"
+    info = _build_backup_zip_to_path(zip_path)
+    info["rel_path"] = zip_path.relative_to(_backups_dir()).as_posix()
+    _prune_old_zips(target_dir, keep=30)
     return info
 
 
 def _list_local_backups() -> list[dict]:
-    if not BACKUPS_DIR.is_dir():
+    root = _backups_dir()
+    if not root.is_dir():
         return []
-    files = sorted(BACKUPS_DIR.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    files = sorted(
+        (p for p in root.rglob("*.zip") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
     out = []
     for f in files:
         st = f.stat()
+        rel = f.relative_to(root).as_posix()
+        meta = inspect_backup_zip_manifest(f)
         out.append(
             {
                 "filename": f.name,
+                "rel_path": rel,
+                "scope": meta["scope"],
+                "company_ids": meta["company_ids"],
+                "dossier_labels": meta["dossier_labels"],
                 "size_bytes": st.st_size,
                 "created_at": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
             }
         )
     return out
+
+
+def _build_dossiers_storage_summary(db: Session) -> list[dict]:
+    companies = db.query(Company).order_by(Company.id.asc()).all()
+    items = []
+    for c in companies:
+        stats = get_dossier_disk_stats(c.id)
+        entries_count = db.query(JournalEntry).filter(JournalEntry.company_id == c.id).count()
+        ged_count = db.query(GedDocument).filter(GedDocument.company_id == c.id).count()
+        bkp_dir = _backups_dir() / f"dossier_{c.id}"
+        backups_count = len(list(bkp_dir.glob("*.zip"))) if bkp_dir.is_dir() else 0
+        items.append(
+            {
+                "id": c.id,
+                "name": c.name,
+                "siren": c.siren,
+                "folder": f"dossier_{c.id}",
+                "relative_dir": stats["relative_dir"],
+                "entries_count": entries_count,
+                "ged_count": ged_count,
+                "ged_files_count": stats["ged_files_count"],
+                "ged_disk_bytes": stats["ged_disk_bytes"],
+                "previews_disk_bytes": stats["previews_disk_bytes"],
+                "backups_count": backups_count,
+            }
+        )
+    return items
 
 
 def _validate_sqlite_file(db_file: Path) -> None:
@@ -152,8 +237,9 @@ def _validate_sqlite_file(db_file: Path) -> None:
 
 
 def _cleanup_wal_files() -> None:
+    db_path = _db_path()
     for suffix in ("-wal", "-shm"):
-        p = Path(f"{DB_PATH}{suffix}")
+        p = Path(f"{db_path}{suffix}")
         if p.exists():
             try:
                 p.unlink()
@@ -161,24 +247,55 @@ def _cleanup_wal_files() -> None:
                 pass
 
 
+def _parse_company_ids_param(raw: str) -> List[int]:
+    ids: List[int] = []
+    for part in (raw or "").split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if not token.isdigit():
+            raise HTTPException(status_code=400, detail=f"Identifiant de dossier invalide : {token}")
+        ids.append(int(token))
+    if not ids:
+        raise HTTPException(status_code=400, detail="Veuillez indiquer au moins un dossier (company_ids).")
+    return ids
+
+
+def _dir_size_bytes(directory: Path) -> int:
+    if not directory.is_dir():
+        return 0
+    total = 0
+    for f in directory.rglob("*"):
+        if f.is_file():
+            try:
+                total += f.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
 @router.get("/info")
 def system_info(db: Session = Depends(get_db)):
+    data_dir = _data_dir()
+    db_path = _db_path()
+    backups_dir = _backups_dir()
     companies_count = db.query(Company).count()
     entries_count = db.query(JournalEntry).count()
     ged_count = db.query(GedDocument).count()
-    db_size = DB_PATH.stat().st_size if DB_PATH.exists() else 0
+    db_size = db_path.stat().st_size if db_path.exists() else 0
 
-    ged_dir = DATA_DIR / "ged"
-    ged_disk_bytes = sum(f.stat().st_size for f in ged_dir.rglob("*") if f.is_file()) if ged_dir.is_dir() else 0
+    ged_disk_bytes = _dir_size_bytes(data_dir / "dossiers") + _dir_size_bytes(data_dir / "ged")
     backups = _list_local_backups()
+    dossiers = _build_dossiers_storage_summary(db)
 
     return {
         "app": "ZLCompta",
         "version": APP_VERSION,
         "environment": os.environ.get("ZLCOMPTA_ENV", "development"),
-        "data_dir": str(DATA_DIR),
-        "db_path": str(DB_PATH),
-        "backups_dir": str(BACKUPS_DIR),
+        "data_dir": str(data_dir),
+        "dossiers_dir": str(data_dir / "dossiers"),
+        "db_path": str(db_path),
+        "backups_dir": str(backups_dir),
         "db_size_bytes": db_size,
         "ged_disk_bytes": ged_disk_bytes,
         "companies_count": companies_count,
@@ -186,7 +303,26 @@ def system_info(db: Session = Depends(get_db)):
         "ged_count": ged_count,
         "backups_count": len(backups),
         "last_backup": backups[0] if backups else None,
-        "backups": backups[:15],
+        "backups": backups[:20],
+        "dossiers": dossiers,
+    }
+
+
+@router.get("/dossiers/storage")
+def list_dossiers_storage(db: Session = Depends(get_db)):
+    return {
+        "dossiers_dir": str(_data_dir() / "dossiers"),
+        "dossiers": _build_dossiers_storage_summary(db),
+    }
+
+
+@router.post("/dossiers/migrate-storage")
+def trigger_migrate_dossiers_storage(db: Session = Depends(get_db)):
+    res = migrate_ged_to_dossier_layout(db)
+    return {
+        "status": "ok",
+        **res,
+        "dossiers": _build_dossiers_storage_summary(db),
     }
 
 
@@ -208,27 +344,88 @@ def trigger_seed_demo(db: Session = Depends(get_db)):
 
 @router.get("/backups")
 def list_backups():
-    return {"backups_dir": str(BACKUPS_DIR), "backups": _list_local_backups()}
+    return {"backups_dir": str(_backups_dir()), "backups": _list_local_backups()}
 
 
 @router.post("/backup/create-local")
 def create_local_backup():
-    info = _create_local_snapshot(prefix="zlcompta-manuel")
-    return {"status": "ok", "backup": info, "backups": _list_local_backups()[:15]}
+    info = _create_local_snapshot(prefix="zlcompta-cabinet")
+    return {"status": "ok", "backup": info, "backups": _list_local_backups()[:20]}
 
 
-@router.get("/backups/{filename}")
-def download_local_backup(filename: str):
-    safe_name = Path(filename).name
-    if safe_name != filename or not safe_name.endswith(".zip"):
+@router.get("/backup/dossiers/download")
+def download_dossiers_backup(
+    company_ids: str = Query(..., description="Liste d'IDs de dossiers séparés par des virgules (ex: 1,2)"),
+    db: Session = Depends(get_db),
+):
+    ids = _parse_company_ids_param(company_ids)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    prefix = f"zlcompta-dossier_{ids[0]}" if len(ids) == 1 else f"zlcompta-selection-{len(ids)}-dossiers"
+    zip_name = f"{prefix}-{stamp}.zip"
+
+    with tempfile.TemporaryDirectory(prefix="zlcompta_dl_dos_") as tmpdir:
+        tmp_zip = Path(tmpdir) / zip_name
+        build_dossiers_backup_zip(db, ids, tmp_zip, app_version=APP_VERSION)
+        data = tmp_zip.read_bytes()
+
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
+    )
+
+
+@router.post("/backup/dossiers/create-local")
+def create_dossiers_local_backup(req: DossiersBackupReq, db: Session = Depends(get_db)):
+    ids = sorted({int(x) for x in (req.company_ids or [])})
+    if not ids:
+        raise HTTPException(status_code=400, detail="Veuillez sélectionner au moins un dossier.")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    if len(ids) == 1:
+        target_dir = get_dossier_backups_dir(ids[0])
+        zip_name = f"zlcompta-dossier_{ids[0]}-{stamp}.zip"
+    else:
+        target_dir = get_selection_backups_dir()
+        zip_name = f"zlcompta-selection-{len(ids)}-dossiers-{stamp}.zip"
+
+    zip_path = target_dir / zip_name
+    info = build_dossiers_backup_zip(db, ids, zip_path, app_version=APP_VERSION)
+    info["rel_path"] = zip_path.relative_to(_backups_dir()).as_posix()
+    _prune_old_zips(target_dir, keep=30)
+    return {"status": "ok", "backup": info, "backups": _list_local_backups()[:20]}
+
+
+@router.post("/backup/dossiers/restore")
+async def restore_dossiers_backup(
+    file: UploadFile = File(...),
+    company_ids: Optional[str] = Query(default=None, description="Filtre optionnel d'IDs à restaurer depuis l'archive"),
+    db: Session = Depends(get_db),
+):
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Fichier de sauvegarde vide.")
+    filter_ids = _parse_company_ids_param(company_ids) if company_ids else None
+
+    safety_backup = _create_local_snapshot(prefix="zlcompta-avant-restauration-dossier") if _db_path().exists() else None
+    result = restore_dossiers_backup_zip(db, raw, selected_company_ids=filter_ids)
+    labels = ", ".join(f"dossier_{d['id']} ({d['name']})" for d in result["restored_dossiers"])
+    result["message"] = f"{result['restored_count']} dossier(s) restauré(s) sans modifier les autres : {labels}."
+    result["safety_backup"] = safety_backup["filename"] if safety_backup else None
+    return result
+
+
+@router.get("/backups/{backup_path:path}")
+def download_local_backup(backup_path: str):
+    if not backup_path or not backup_path.endswith(".zip") or ".." in Path(backup_path).parts:
         raise HTTPException(status_code=400, detail="Nom de sauvegarde invalide.")
-    target = (BACKUPS_DIR / safe_name).resolve()
-    if not str(target).startswith(str(BACKUPS_DIR.resolve())) or not target.is_file():
+    root = _backups_dir().resolve()
+    target = (root / backup_path).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
         raise HTTPException(status_code=404, detail="Sauvegarde introuvable.")
     return FileResponse(
         path=target,
         media_type="application/zip",
-        filename=safe_name,
+        filename=target.name,
     )
 
 
@@ -247,26 +444,54 @@ def download_backup(format: Literal["zip", "db"] = Query(default="zip")):
         )
 
     with tempfile.TemporaryDirectory(prefix="zlcompta_dl_") as tmpdir:
-        tmp_zip = Path(tmpdir) / f"zlcompta-backup-{stamp}.zip"
+        tmp_zip = Path(tmpdir) / f"zlcompta-cabinet-{stamp}.zip"
         _build_backup_zip_to_path(tmp_zip)
         data = tmp_zip.read_bytes()
     return StreamingResponse(
         io.BytesIO(data),
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="zlcompta-backup-{stamp}.zip"'},
+        headers={"Content-Disposition": f'attachment; filename="zlcompta-cabinet-{stamp}.zip"'},
     )
 
 
 @router.post("/backup/restore")
-async def restore_backup(file: UploadFile = File(...)):
+async def restore_backup(file: UploadFile = File(...), db: Session = Depends(get_db)):
     filename = (file.filename or "").lower()
     raw = await file.read()
     if not raw:
         raise HTTPException(status_code=400, detail="Fichier de sauvegarde vide.")
 
+    # Auto-détection d'une archive sélective par dossier(s) (scope == "dossiers")
+    if filename.endswith(".zip") or zipfile.is_zipfile(io.BytesIO(raw)):
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+                if "manifest.json" in zf.namelist():
+                    manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                    if manifest.get("scope") == "dossiers":
+                        safety_backup = (
+                            _create_local_snapshot(prefix="zlcompta-avant-restauration-dossier")
+                            if _db_path().exists()
+                            else None
+                        )
+                        result = restore_dossiers_backup_zip(db, raw)
+                        labels = ", ".join(f"dossier_{d['id']} ({d['name']})" for d in result["restored_dossiers"])
+                        result["message"] = (
+                            f"{result['restored_count']} dossier(s) restauré(s) sans modifier les autres : {labels}."
+                        )
+                        result["safety_backup"] = safety_backup["filename"] if safety_backup else None
+                        return result
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+    data_dir = _data_dir()
+    db_path = _db_path()
+
     with tempfile.TemporaryDirectory(prefix="zlcompta_restore_") as tmpdir:
         tmp_root = Path(tmpdir)
         extracted_db = tmp_root / "zlcompta.db"
+        extracted_dossiers: Path | None = None
         extracted_ged: Path | None = None
         extracted_millesimes: Path | None = None
 
@@ -282,7 +507,7 @@ async def restore_backup(file: UploadFile = File(...)):
                     for member in zf.infolist():
                         # Protection contre Zip Slip
                         member_path = (tmp_root / member.filename).resolve()
-                        if not str(member_path).startswith(str(tmp_root.resolve())):
+                        if not member_path.is_relative_to(tmp_root.resolve()):
                             raise HTTPException(status_code=400, detail="Archive ZIP non sécurisée.")
                         if member.is_dir():
                             member_path.mkdir(parents=True, exist_ok=True)
@@ -293,6 +518,8 @@ async def restore_backup(file: UploadFile = File(...)):
             except zipfile.BadZipFile:
                 raise HTTPException(status_code=400, detail="Archive ZIP corrompue.")
 
+            if (tmp_root / "dossiers").is_dir():
+                extracted_dossiers = tmp_root / "dossiers"
             if (tmp_root / "ged").is_dir():
                 extracted_ged = tmp_root / "ged"
             if (tmp_root / "millesimes").is_dir():
@@ -302,23 +529,29 @@ async def restore_backup(file: UploadFile = File(...)):
 
         _validate_sqlite_file(extracted_db)
 
-        # Sauvegarde de sécurité automatique avant écrasement
-        safety_backup = _create_local_snapshot(prefix="zlcompta-avant-restauration") if DB_PATH.exists() else None
+        # Sauvegarde de sécurité automatique avant écrasement cabinet complet
+        safety_backup = _create_local_snapshot(prefix="zlcompta-avant-restauration") if db_path.exists() else None
 
         # Fermer proprement le pool SQLAlchemy avant remplacement
-        engine.dispose()
+        _db_mod.engine.dispose()
         _cleanup_wal_files()
 
-        shutil.copy2(extracted_db, DB_PATH)
+        shutil.copy2(extracted_db, db_path)
+
+        if extracted_dossiers is not None:
+            dossiers_target = data_dir / "dossiers"
+            if dossiers_target.exists():
+                shutil.rmtree(dossiers_target)
+            shutil.copytree(extracted_dossiers, dossiers_target)
 
         if extracted_ged is not None:
-            ged_target = DATA_DIR / "ged"
+            ged_target = data_dir / "ged"
             if ged_target.exists():
                 shutil.rmtree(ged_target)
             shutil.copytree(extracted_ged, ged_target)
 
         if extracted_millesimes is not None:
-            mil_target = DATA_DIR / "millesimes"
+            mil_target = data_dir / "millesimes"
             mil_target.mkdir(parents=True, exist_ok=True)
             for f in extracted_millesimes.rglob("*.json"):
                 rel = f.relative_to(extracted_millesimes)
@@ -326,17 +559,19 @@ async def restore_backup(file: UploadFile = File(...)):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, dst)
 
-        Base.metadata.create_all(bind=engine)
-        db = SessionLocal()
+        Base.metadata.create_all(bind=_db_mod.engine)
+        fresh_db = _db_mod.SessionLocal()
         try:
-            ensure_default_users(db)
-            companies_count = db.query(Company).count()
+            ensure_default_users(fresh_db)
+            migrate_ged_to_dossier_layout(fresh_db)
+            companies_count = fresh_db.query(Company).count()
         finally:
-            db.close()
+            fresh_db.close()
 
     return {
         "status": "restored",
-        "message": "Sauvegarde restaurée avec succès.",
+        "scope": "cabinet",
+        "message": "Sauvegarde cabinet complète restaurée avec succès.",
         "companies_count": companies_count,
         "safety_backup": safety_backup["filename"] if safety_backup else None,
     }
@@ -344,20 +579,23 @@ async def restore_backup(file: UploadFile = File(...)):
 
 @router.post("/reset")
 def reset_database_clean():
-    safety_backup = _create_local_snapshot(prefix="zlcompta-avant-reset") if DB_PATH.exists() else None
+    data_dir = _data_dir()
+    db_path = _db_path()
+    safety_backup = _create_local_snapshot(prefix="zlcompta-avant-reset") if db_path.exists() else None
 
-    engine.dispose()
+    _db_mod.engine.dispose()
     _cleanup_wal_files()
-    if DB_PATH.exists():
-        DB_PATH.unlink()
+    if db_path.exists():
+        db_path.unlink()
 
-    ged_dir = DATA_DIR / "ged"
-    if ged_dir.is_dir():
-        shutil.rmtree(ged_dir)
-        ged_dir.mkdir(parents=True, exist_ok=True)
+    for sub in ("dossiers", "ged"):
+        sub_dir = data_dir / sub
+        if sub_dir.is_dir():
+            shutil.rmtree(sub_dir)
+        sub_dir.mkdir(parents=True, exist_ok=True)
 
-    Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
+    Base.metadata.create_all(bind=_db_mod.engine)
+    db = _db_mod.SessionLocal()
     try:
         ensure_default_users(db)
     finally:
