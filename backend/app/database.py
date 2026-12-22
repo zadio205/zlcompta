@@ -88,10 +88,11 @@ _TRIGGERS = (
     WHEN OLD.status = 'VALIDE'
     BEGIN SELECT RAISE(ABORT, '{_VALIDATED}'); END""",
     f"""CREATE TRIGGER IF NOT EXISTS trg_validated_line_update
-    BEFORE UPDATE OF entry_id, account_num, comp_aux_num, line_label, debit, credit ON entry_lines
+    BEFORE UPDATE OF entry_id, account_num, comp_aux_num, line_label, debit, credit, tva_rate ON entry_lines
     WHEN (NEW.entry_id IS NOT OLD.entry_id OR NEW.account_num IS NOT OLD.account_num
         OR COALESCE(NEW.comp_aux_num, '') IS NOT COALESCE(OLD.comp_aux_num, '')
-        OR NEW.line_label IS NOT OLD.line_label OR NEW.debit IS NOT OLD.debit OR NEW.credit IS NOT OLD.credit)
+        OR NEW.line_label IS NOT OLD.line_label OR NEW.debit IS NOT OLD.debit OR NEW.credit IS NOT OLD.credit
+        OR NEW.tva_rate IS NOT OLD.tva_rate)
         AND EXISTS (SELECT 1 FROM journal_entries WHERE id = OLD.entry_id AND status = 'VALIDE')
     BEGIN SELECT RAISE(ABORT, '{_VALIDATED}'); END""",
     f"""CREATE TRIGGER IF NOT EXISTS trg_validated_line_delete BEFORE DELETE ON entry_lines

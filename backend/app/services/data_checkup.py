@@ -18,6 +18,7 @@ from .accounting import renumber_duplicate_entries
 from .cabinet import is_demo_company
 from .edi.transmission_status import LEGACY_FAKE_STATUSES, STATUS_GENERATED
 from .paf import append_audit_block
+from .revision import _default_guide_items
 
 _OLD_TAX_VALUES = {
     "reintegrations_fiscales": 1200.0,
@@ -54,7 +55,7 @@ def _cycle_content(cycle: RevisionCycle) -> tuple:
         guide = json.loads(cycle.guide_json or "[]")
     except ValueError:
         guide = [cycle.guide_json]
-    touched = [g for g in guide if not isinstance(g, dict) or g.get("answer", "NON_TRAITE") != "NON_TRAITE" or g.get("comment")]
+    touched = guide and guide != _default_guide_items(cycle.cycle_code)
     values = (
         cycle.status if cycle.status != "A_REVISER" else "",
         cycle.reviewer_comment or "",

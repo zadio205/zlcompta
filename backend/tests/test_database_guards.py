@@ -1,4 +1,5 @@
 """Audit de la base : ce que deux actions simultanées ou une suppression ne doivent pas abîmer."""
+import json
 import threading
 
 import pytest
@@ -21,6 +22,7 @@ from app.models import (
 from app.schemas import JournalEntryCreate
 from app.services import accounting, closing
 from app.services.data_checkup import remove_empty_duplicates
+from app.services.revision import _default_guide_items
 from app.services.paf import verify_audit_chain
 
 from helpers import entry_payload, new_company
@@ -191,6 +193,7 @@ def test_editing_and_validating_at_once_keeps_the_audit_trail_intact(client, dos
     "sql",
     [
         "UPDATE entry_lines SET debit = 1 WHERE entry_id = :id",
+        "UPDATE entry_lines SET tva_rate = 5.5 WHERE entry_id = :id",
         "DELETE FROM entry_lines WHERE entry_id = :id",
         "UPDATE journal_entries SET ecriture_date = '2025-12-31' WHERE id = :id",
         "UPDATE journal_entries SET status = 'OUVERTE' WHERE id = :id",
@@ -246,6 +249,18 @@ def test_opening_the_same_page_together_creates_each_record_once(client, dossier
         codes = [c.cycle_code for c in db.query(RevisionCycle).filter_by(company_id=cid)]
         assert codes and len(codes) == len(set(codes))
         assert db.query(TaxFormAdjustment).filter_by(company_id=cid).count() == 1
+
+
+def test_a_customised_checklist_is_kept_even_without_answers(client, dossier):
+    cid, fy = dossier
+    cycle = {"company_id": cid, "fiscal_year_id": fy, "cycle_code": "A", "label": "A", "account_prefixes": "5"}
+    guide = json.dumps([{"question": "Contrôle propre au dossier", "answer": "NON_TRAITE", "comment": ""}])
+    with SessionLocal() as db:
+        db.execute(text("DROP INDEX IF EXISTS uq_revision_cycles_code"))
+        db.add_all([RevisionCycle(**cycle), RevisionCycle(**cycle, guide_json=json.dumps(_default_guide_items("A"))), RevisionCycle(**cycle, guide_json=guide)])
+        db.commit()
+        remove_empty_duplicates(db)
+        assert [c.guide_json for c in db.query(RevisionCycle).filter_by(company_id=cid)] == [guide]
 
 
 def test_old_duplicates_are_cleaned_without_losing_any_work(client, dossier):
