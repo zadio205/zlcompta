@@ -17,10 +17,13 @@ En haut de l'écran : **Solde comptable (512000)**, **Solde relevé bancaire**, 
 
 Onglet **Passerelles & Imports** :
 
-- **Synchroniser** une connexion bancaire (Powens Open Banking ou EBICS) ;
-- ou importer un fichier : **CFONB 120**, **CAMT.053** (ISO 20022 XML), **MT940** (SWIFT) ou **CSV** bancaire.
+- importez un fichier : **CFONB 120**, **CAMT.053** (ISO 20022 XML), **MT940** (SWIFT) ou **CSV** bancaire.
 
 Les opérations arrivent dans l'onglet **Opérations**.
+
+:::note
+La connexion directe à la banque (Powens, EBICS) n'est pas encore disponible. Dans les dossiers de démonstration, le bouton **Simuler** ajoute des mouvements fictifs. Il est refusé dans vos vrais dossiers.
+:::
 
 ## Comptabiliser
 

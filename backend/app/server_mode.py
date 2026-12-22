@@ -1,4 +1,4 @@
-"""Lancement du mode serveur cabinet : HTTPS, sauvegarde quotidienne et dépannage des comptes.
+"""Lancement du mode serveur cabinet : HTTPS et dépannage des comptes.
 
     python server_entry.py server                         (ou « zlcompta-backend server »)
     python server_entry.py server reset-password <identifiant>
@@ -11,16 +11,12 @@ import logging
 import os
 import socket
 import sys
-import threading
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 logger = logging.getLogger("zlcompta.server")
 
 CERT_DAYS = 397  # au-delà, Safari et Chrome refusent le certificat
-AUTO_BACKUP_PREFIX = "zlcompta-auto"
-AUTO_BACKUP_EVERY_SECONDS = 24 * 3600
 
 
 def _local_addresses() -> set[str]:
@@ -89,28 +85,6 @@ def ensure_self_signed_cert(directory: Path, extra_names: list[str]) -> tuple[Pa
         )
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     return cert_path, key_path
-
-
-def _backup_if_due() -> None:
-    from .database import BACKUPS_DIR
-    from .routers.system import _create_local_snapshot
-
-    latest = max((p.stat().st_mtime for p in BACKUPS_DIR.glob(f"{AUTO_BACKUP_PREFIX}-*.zip")), default=0)
-    if time.time() - latest >= AUTO_BACKUP_EVERY_SECONDS:
-        info = _create_local_snapshot(prefix=AUTO_BACKUP_PREFIX)
-        logger.info("Sauvegarde automatique : %s", info["path"])
-
-
-def start_auto_backup() -> None:
-    def loop() -> None:
-        while True:
-            try:
-                _backup_if_due()
-            except Exception:
-                logger.exception("Échec de la sauvegarde automatique")
-            time.sleep(900)
-
-    threading.Thread(target=loop, name="zlcompta-auto-backup", daemon=True).start()
 
 
 def _default_paths() -> None:

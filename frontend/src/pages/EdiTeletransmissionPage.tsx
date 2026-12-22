@@ -49,21 +49,18 @@ const REGIME_OPTIONS: { value: string; label: string; regime: string; taxSystem:
   { value: 'SCI_C:IR', label: 'SCI — Revenus Fonciers Complète (2072-C / A1 / A2)', regime: 'SCI', taxSystem: 'IR', sciComplete: true },
 ]
 
-function statusBadgeClasses(status: string): string {
-  const s = (status || '').toUpperCase()
-  if (s === 'ACCEPTED' || s === 'ACCEPTE_DGFIP' || s === 'ACCEPTE_CONTRL') {
+function statusBadgeClasses(tx: EdiTransmission): string {
+  const s = (tx.status || '').toUpperCase()
+  if (tx.transmission_kind !== 'REEL') {
+    return 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-forest-800 dark:text-slate-300 dark:border-forest-700'
+  }
+  if (s === 'ACCEPTED' || s === 'ACCEPTE_ACS') {
     return 'bg-pistache-100 text-pistache-900 border-pistache-300 dark:bg-pistache-500/20 dark:text-pistache-300 dark:border-pistache-500/40'
   }
-  if (s === 'REJECTED' || s === 'REJETE') {
+  if (s === 'REJECTED' || s === 'REJETE_ARS') {
     return 'bg-red-100 text-red-800 border-red-300 dark:bg-red-950/60 dark:text-red-300 dark:border-red-800'
   }
-  if (s === 'SUBMITTED' || s === 'ENVOYE') {
-    return 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
-  }
-  if (s === 'VALIDATED') {
-    return 'bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800'
-  }
-  return 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-forest-800 dark:text-slate-300 dark:border-forest-700'
+  return 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
 }
 
 export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPlaquette }) => {
@@ -325,7 +322,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
         simulate_outcome: workspace?.provider === 'mock' ? simulateOutcome : undefined,
       })
       setMsg(
-        `Liasse ${tx.form_type || ''} millésime ${tx.millesime} télétransmise (${tx.status}) — Suivi ${tx.external_tracking_id} ✓`
+        `Liasse ${tx.form_type || ''} millésime ${tx.millesime} : ${tx.status_label || tx.status}. Suivi ${tx.external_tracking_id}.`
       )
       await loadMeta()
     } catch (err: any) {
@@ -343,7 +340,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
       const updated = await api.refreshEdiTransmissionStatus(txId)
       setTransmissions((prev) => prev.map((t) => (t.id === txId ? { ...t, ...updated } : t)))
       setMsg(
-        `Statut actualisé (${updated.external_tracking_id || txId}) : ${updated.status}${
+        `Statut actualisé (${updated.external_tracking_id || txId}) : ${updated.status_label || updated.status}${
           updated.dgfip_ack_ref ? ` • Réf. ${updated.dgfip_ack_ref}` : ''
         }`
       )
@@ -383,7 +380,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
         tax_type: payTaxType,
         amount_override: payAmount ? parseFloat(payAmount) : undefined,
       })
-      setMsg(`${procedure} transmis & accepté DGFiP — Réf. ${tx.interchange_ref} ✓`)
+      setMsg(`${procedure} : fichier généré, non transmis à la DGFiP. Réf. ${tx.interchange_ref}.`)
       setExpandedTxId(tx.id)
       setTab('JOURNAL')
       await loadMeta()
@@ -561,15 +558,15 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
               {workspace?.provider === 'mock' && (
                 <div>
                   <label className="block text-[10px] font-semibold uppercase tracking-wide text-[#5c7361] mb-1">
-                    Scénario Mock local
+                    Simulation, aucun envoi à la DGFiP
                   </label>
                   <select
                     value={simulateOutcome}
                     onChange={(e) => setSimulateOutcome(e.target.value as 'ACCEPTED' | 'REJECTED')}
                     className="px-2.5 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 font-semibold text-xs"
                   >
-                    <option value="ACCEPTED">Simuler ACCEPTED DGFiP</option>
-                    <option value="REJECTED">Simuler REJECTED (Rejet test)</option>
+                    <option value="ACCEPTED">Simuler une acceptation</option>
+                    <option value="REJECTED">Simuler un rejet</option>
                   </select>
                 </div>
               )}
@@ -1024,11 +1021,9 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                             </td>
                             <td className="px-4 py-3">
                               <span
-                                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${statusBadgeClasses(
-                                  tx.status
-                                )}`}
+                                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${statusBadgeClasses(tx)}`}
                               >
-                                {tx.status}
+                                {tx.status_label || tx.status}
                               </span>
                             </td>
                             <td className="px-4 py-3 num text-[11px] text-[#5c7361]">
@@ -1053,7 +1048,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                                     rel="noreferrer"
                                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pistache-600 hover:bg-pistache-700 text-white font-semibold"
                                   >
-                                    <Download className="w-3 h-3" /> Attestation PDF
+                                    <Download className="w-3 h-3" /> {tx.transmission_kind === 'REEL' ? 'Attestation PDF' : 'Simulation PDF'}
                                   </a>
                                 )}
                               </div>
@@ -1109,8 +1104,8 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                       </span>
                       <span className="num font-bold">{tx.external_tracking_id || tx.interchange_ref}</span>
                       <span className="text-[#5c7361]">{tx.form_code}</span>
-                      <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${statusBadgeClasses(tx.status)}`}>
-                        {tx.status}
+                      <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${statusBadgeClasses(tx)}`}>
+                        {tx.status_label || tx.status}
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1135,7 +1130,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pistache-600 text-white font-semibold"
                         >
-                          <Download className="w-3 h-3" /> Attestation PDF
+                          <Download className="w-3 h-3" /> {tx.transmission_kind === 'REEL' ? 'Attestation PDF' : 'Simulation PDF'}
                         </a>
                       )}
                     </div>
@@ -1240,7 +1235,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
               onClick={() => handleGenerateLegacy('EDI-PAIEMENT')}
               className="py-2 px-4 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-semibold cursor-pointer"
             >
-              Émettre Ordre EDI-PAIEMENT
+              Générer le fichier EDI-PAIEMENT
             </button>
           </div>
         </div>

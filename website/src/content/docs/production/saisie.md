@@ -21,7 +21,7 @@ Par journal, statut (**À valider**, **Validée**), mois ou texte libre.
 
 ## Valider
 
-Sélectionnez les écritures **À valider** puis validez-les en lot. Une écriture validée est figée et scellée dans la [Chaîne PAF](../../concepts/chaine-paf/). Pour la corriger, passez une **extourne**.
+Sélectionnez les écritures **À valider** puis validez-les en lot. Elles reçoivent leur numéro définitif dans l'ordre des dates. Une écriture validée est figée et scellée dans la [Chaîne PAF](../../concepts/chaine-paf/). Pour la corriger, passez une **extourne**.
 
 :::caution
 **Supprimer définitivement l'écriture** n'est possible que pour une écriture encore ouverte.

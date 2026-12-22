@@ -19,6 +19,7 @@ from ..services.edi import (
     compute_tva_declaration,
     generate_edi_transmission,
 )
+from ..services.edi.transmission_status import transmission_flags
 from ..services.plaquette_cerfa import (
     build_cerfa_plaquette_pdf,
     get_plaquette_catalog_for_company,
@@ -114,6 +115,7 @@ def api_plaquette_send_edi(company_id: int, payload: PlaquetteSelectionReq, db: 
         "form_code": tx.form_code,
         "period_label": tx.period_label,
         "status": tx.status,
+        **transmission_flags(tx),
         "interchange_ref": tx.interchange_ref,
         "edifact_payload": tx.edifact_payload,
         "contrl_ack": tx.contrl_ack,
@@ -194,6 +196,7 @@ def list_transmissions(company_id: int, db: Session = Depends(get_db)):
             "form_code": r.form_code,
             "period_label": r.period_label,
             "status": r.status,
+            **transmission_flags(r),
             "interchange_ref": r.interchange_ref,
             "edifact_payload": r.edifact_payload,
             "contrl_ack": r.contrl_ack,
@@ -223,6 +226,7 @@ def generate_edi(company_id: int, payload: EdiGenerateRequest, db: Session = Dep
         "form_code": tx.form_code,
         "period_label": tx.period_label,
         "status": tx.status,
+        **transmission_flags(tx),
         "interchange_ref": tx.interchange_ref,
         "edifact_payload": tx.edifact_payload,
         "contrl_ack": tx.contrl_ack,

@@ -4,8 +4,10 @@ Jeu de données de démonstration réaliste pour ZLCompta :
 2. EURL Studio Verveine (Réel Simplifié IS — Millésime 2025)
 Inclut écritures équilibrées, immobilisations, Factur-X, CARE, et quelques anomalies volontaires pour l'audit Benford.
 """
+import json
 from datetime import date
 from sqlalchemy.orm import Session
+from .actor import set_current_actor
 from .millesimes import get_millesime
 from .models import (
     Account,
@@ -24,12 +26,14 @@ from .models import (
     LabAssessment,
     Loan,
     LocalUser,
+    TaxFormAdjustment,
     ThirdParty,
 )
 from .auth.context import is_server_mode
 from .pcg_data import DEFAULT_JOURNALS, PCG_2025_ACCOUNTS
 from .schemas import FacturXCreateRequest, JournalEntryCreate
 from .services.accounting import create_journal_entry
+from .services.cabinet import DEMO_ACCOUNTANT_FULL_NAME, DEMO_ACCOUNTANT_USERNAME, PLACEHOLDER_FULL_NAME, PLACEHOLDER_USERNAME
 from .services.edi import generate_edi_transmission
 from .services.facturx import create_facturx_invoice
 
@@ -55,12 +59,17 @@ def _init_company_referentials(db: Session, company_id: int):
     db.flush()
 
 
-def ensure_default_users(db: Session):
+def ensure_default_users(db: Session, *, demo: bool = False):
+    """Crée les profils de départ : l'équipe fictive avec la démonstration, sinon un seul profil à nommer."""
     if is_server_mode():
         return  # les comptes réels sont créés au premier démarrage
     if db.query(LocalUser).count() == 0:
+        if not demo:
+            db.add(LocalUser(username=PLACEHOLDER_USERNAME, full_name=PLACEHOLDER_FULL_NAME, role="EXPERT_COMPTABLE", email=""))
+            db.commit()
+            return
         db.add_all([
-            LocalUser(username="claire.ec", full_name="Claire Moreau (Expert-Comptable)", role="EXPERT_COMPTABLE", email="claire@cabinet-zl.fr"),
+            LocalUser(username=DEMO_ACCOUNTANT_USERNAME, full_name=DEMO_ACCOUNTANT_FULL_NAME, role="EXPERT_COMPTABLE", email="claire@cabinet-zl.fr"),
             LocalUser(username="lucas.col", full_name="Lucas Bernard (Collaborateur)", role="COLLABORATEUR", email="lucas@cabinet-zl.fr"),
             LocalUser(username="sophie.dir", full_name="Sophie Laurent (Dirigeante)", role="DIRIGEANT", email="sophie@atelier-pistache.fr"),
         ])
@@ -68,12 +77,8 @@ def ensure_default_users(db: Session):
 
 
 def seed_database(db: Session, *, seed_demo: bool = True):
-    ensure_default_users(db)
-
-    if not seed_demo:
-        return
-
-    if db.query(Company).count() > 0:
+    if not seed_demo or db.query(Company).count() > 0:
+        ensure_default_users(db)
         return
 
     seed_demo_companies(db)
@@ -81,7 +86,8 @@ def seed_database(db: Session, *, seed_demo: bool = True):
 
 def seed_demo_companies(db: Session) -> list[dict]:
     """Insère les 2 dossiers de démonstration (Atelier Pistache + Studio Verveine) s'ils n'existent pas déjà."""
-    ensure_default_users(db)
+    ensure_default_users(db, demo=True)
+    set_current_actor("Jeu de démonstration", "DEMONSTRATION")
     existing_sirens = {c.siren for c in db.query(Company).all()}
     created: list[dict] = []
 
@@ -108,6 +114,18 @@ def seed_demo_companies(db: Session) -> list[dict]:
         capital_social=80000.0,
         iban="FR7630004008120001024589652",
         bic="BNPAFRPPXXX",
+        rcs_city="Lyon",
+        sie_name="SIE Lyon Presqu'île",
+        director_name="Sophie Laurent",
+        associates_json=json.dumps(
+            [
+                {"name": "Sophie Laurent", "role": "Présidente", "shares_pct": 65.0, "shares_count": 5200, "capital_amount": 52000.0},
+                {"name": "Marc Vidal", "role": "Directeur général", "shares_pct": 35.0, "shares_count": 2800, "capital_amount": 28000.0},
+            ],
+            ensure_ascii=False,
+        ),
+        mission_fee_annual=3600.0,
+        kyc_status="VALIDE",
     )
     db.add(c1)
     db.flush()
@@ -519,6 +537,9 @@ def seed_demo_companies(db: Session) -> list[dict]:
         capital_social=10000.0,
         iban="FR7610278060450002014589611",
         bic="CMCIFR2AXXX",
+        rcs_city="Aix-en-Provence",
+        mission_fee_annual=3600.0,
+        kyc_status="VALIDE",
     )
     db.add(c2)
     db.flush()
@@ -588,6 +609,23 @@ def seed_demo_companies(db: Session) -> list[dict]:
             ],
         ),
     )
+    # Retraitements fiscaux de démonstration, saisis explicitement pour alimenter les formulaires
+    for fy in db.query(FiscalYear).filter(FiscalYear.company_id.in_([c1.id, c2.id])).all():
+        db.add(
+            TaxFormAdjustment(
+                company_id=fy.company_id,
+                fiscal_year_id=fy.id,
+                reintegrations_fiscales=1200.0,
+                acomptes_is_verses=4500.0,
+                depenses_cir_personnel=15000.0,
+                depenses_cir_amort=2400.0,
+                depenses_cii_pme=5000.0,
+                dons_mecenat=2000.0,
+                effectif_moyen=8,
+                frais_reception=4200.0,
+                cadeaux_clients=1800.0,
+            )
+        )
     db.commit()
     from .services.crm_mzc import seed_crm_demo_for_company
     seed_crm_demo_for_company(db, c1.id)

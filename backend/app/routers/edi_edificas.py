@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Uplo
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from ..actor import current_actor_name
 from ..auth.context import current_user
 from ..database import get_db
 from ..models import Company, EdiConfiguration, EdiSoftwareProfile, EdiTransmission
@@ -27,6 +28,7 @@ from ..services.edi.edificas_builder import (
     EdificasBuilderService,
     load_edificas_tva_2027_spec,
 )
+from ..services.edi.transmission_status import transmission_flags, transmission_kind
 from ..services.edi.validator import EdiValidatorService
 from ..services.paf import append_audit_block
 
@@ -186,6 +188,7 @@ def _serialize_edificas_tx(tx: EdiTransmission, include_content: bool = False) -
         "form_code": tx.form_code,
         "period_label": tx.period_label,
         "status": tx.status,
+        **transmission_flags(tx),
         "external_tracking_id": tx.external_tracking_id,
         "interchange_ref": tx.interchange_ref,
         "edi_filename": tx.edi_filename or f"{tx.procedure}_{tx.id}.edi",
@@ -328,7 +331,7 @@ def api_upsert_edi_config(
                 "attestation_tva": prof.attestation_tva if prof else None,
                 "attestation_tdfc": prof.attestation_tdfc if prof else None,
             },
-            actor_name=(x_zl_actor or "Claire Moreau (Expert-Comptable)").strip(),
+            actor_name=current_actor_name(x_zl_actor),
         )
         db.commit()
 
@@ -555,8 +558,9 @@ def api_send_edificas(
             "filename": filename,
             "edi_sha256": tx.edi_sha256,
             "status": tx.status,
+            "nature": transmission_kind(tx),
         },
-        actor_name=(x_zl_actor or "Claire Moreau (Expert-Comptable)").strip(),
+        actor_name=current_actor_name(x_zl_actor),
     )
     db.commit()
 
@@ -661,7 +665,7 @@ async def api_verify_edificas_return(
                 "status": parsed["status"],
                 "autack_valid": parsed["autack"].get("valid"),
             },
-            actor_name=(x_zl_actor or "Claire Moreau (Expert-Comptable)").strip(),
+            actor_name=current_actor_name(x_zl_actor),
         )
         db.commit()
         updated_tx = _serialize_edificas_tx(tx, include_content=False)
@@ -723,7 +727,7 @@ def api_sync_edificas_ack(
             "status": tx.status,
             "dgfip_ref": ack.dgfip_ref,
         },
-        actor_name=(x_zl_actor or "Claire Moreau (Expert-Comptable)").strip(),
+        actor_name=current_actor_name(x_zl_actor),
     )
     db.commit()
 

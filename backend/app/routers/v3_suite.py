@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from ..actor import current_actor_name
 from ..auth.context import current_user, require_expert_comptable
 from ..database import get_db
 from ..models import (
@@ -154,7 +155,7 @@ def api_generate_tva_od(
     x_zl_actor: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    actor = current_actor_name(x_zl_actor)
     return generate_tva_od(
         db=db,
         company_id=company_id,
@@ -606,7 +607,7 @@ def api_fix_ged_directions(
     x_zl_actor: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    actor = current_actor_name(x_zl_actor)
     return audit_and_fix_ged_directions(
         db,
         company_id,
@@ -833,7 +834,7 @@ def api_book_ged_batch(
     x_zl_actor: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    actor = current_actor_name(x_zl_actor)
     return book_ged_documents_batch(
         db=db,
         company_id=company_id,
@@ -1612,17 +1613,26 @@ def api_update_lab(company_id: int, payload: LabUpdateReq, db: Session = Depends
 def api_lab_pdf(company_id: int, db: Session = Depends(get_db)):
     company = db.query(Company).filter(Company.id == company_id).first()
     lab = get_or_create_lab(db, company_id)
+    evaluated = lab.vigilance_level != "A_EVALUER"
+
+    def finding(value: str) -> str:
+        return value if evaluated else "À évaluer"
+
     pdf = build_table_pdf(
         title="FICHE DE VIGILANCE LAB / KYC (NORME OEC)",
-        subtitle=f"Niveau de vigilance : {lab.vigilance_level} • Score de risque : {lab.risk_score} / 100",
+        subtitle=(
+            f"Niveau de vigilance : {lab.vigilance_level} • Score de risque : {lab.risk_score} / 100"
+            if evaluated
+            else "Questionnaire à remplir par le cabinet"
+        ),
         company_header=f"{company.name} • SIREN {company.siren} • APE {company.ape_code}",
         headers=["Critère LAB / TRACFIN", "Constatation"],
         rows=[
-            ["Bénéficiaire(s) effectif(s) (RBE)", lab.beneficial_owner],
+            ["Bénéficiaire(s) effectif(s) (RBE)", lab.beneficial_owner or "À renseigner"],
             ["Vérification Registre RBE", "Vérifié ✓" if lab.rbe_verified else "Non vérifié"],
-            ["Personne Politiquement Exposée (PPE)", "OUI (Alerte)" if lab.pep_exposed else "Non"],
-            ["Exposition pays à risque GAFI", "OUI (Alerte)" if lab.high_risk_country else "Non"],
-            ["Activité à fort volume d'espèces", "OUI" if lab.cash_intensive else "Non"],
+            ["Personne Politiquement Exposée (PPE)", finding("OUI (Alerte)" if lab.pep_exposed else "Non")],
+            ["Exposition pays à risque GAFI", finding("OUI (Alerte)" if lab.high_risk_country else "Non")],
+            ["Activité à fort volume d'espèces", finding("OUI" if lab.cash_intensive else "Non")],
             ["Observations du Cabinet", lab.notes],
         ],
     )
@@ -1635,7 +1645,7 @@ class AccountRevisionReq(BaseModel):
     note: Optional[str] = None
     client_question: Optional[str] = None
     client_answer: Optional[str] = None
-    reviewed_by: str = "Claire Moreau (EC)"
+    reviewed_by: Optional[str] = None
 
 
 class ReclassifyLineReq(BaseModel):

@@ -52,9 +52,10 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
     try {
       const res = await api.syncBankConnection(company.id, connId)
       setMsg(
-        res.provider === 'POWENS'
+        `Simulation : aucun lien avec une vraie banque. ` +
+        (res.provider === 'POWENS'
           ? `Powens Open Banking synchronisé : ${res.inserted} mouvement(s) importé(s), ${res.skipped_duplicates} doublon(s) ignoré(s).`
-          : `EBICS jedeclare.com (${res.statement_report.format}) synchronisé : ${res.inserted} mouvement(s), contrôle soldes : ${res.statement_report.balance_check_ok ? 'OK ✓' : 'ÉCART'}.`
+          : `EBICS jedeclare.com (${res.statement_report.format}) synchronisé : ${res.inserted} mouvement(s), contrôle soldes : ${res.statement_report.balance_check_ok ? 'OK ✓' : 'ÉCART'}.`)
       )
       load()
     } catch (err: any) {
@@ -494,6 +495,11 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
       {tab === 'GATEWAYS' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {state.connections.length === 0 && (
+              <div className="lg:col-span-2 p-4 rounded-2xl border border-[#e6ece0] dark:border-forest-800 bg-white dark:bg-forest-900 text-xs text-[#5c7361]">
+                La connexion directe à la banque n'est pas encore disponible. Importez le relevé ci-dessous.
+              </div>
+            )}
             {state.connections.map((c: any) => (
               <div
                 key={c.id}
@@ -506,6 +512,9 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-pistache-100 text-pistache-800">
                       {c.provider === 'POWENS' ? 'Powens API v2' : 'EBICS jedeclare'}
                     </span>
+                    {c.simulation && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">Simulation</span>
+                    )}
                   </div>
                   <div className="num text-xs text-[#5c7361] mt-1">
                     IBAN : {c.iban} • Flux : {c.config_domain || 'Local'}
@@ -519,7 +528,7 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
                   className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#14291a] text-white text-xs font-semibold hover:opacity-90 cursor-pointer shrink-0"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  Synchroniser
+                  {c.simulation ? 'Simuler' : 'Synchroniser'}
                 </button>
               </div>
             ))}

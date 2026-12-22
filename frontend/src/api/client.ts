@@ -1,4 +1,4 @@
-import type { AuthStatus, ServerAccount } from '../types'
+import type { AuthStatus, DataCheckupReport, ServerAccount } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
@@ -7,10 +7,11 @@ const API_BASE =
 /** Émis quand le serveur du cabinet demande de se reconnecter. */
 export const AUTH_REQUIRED_EVENT = 'zl-auth-required'
 
-let currentActor = { name: 'Claire Moreau (Expert-Comptable)', role: 'EXPERT_COMPTABLE' }
+let currentActor = { name: '', role: '' }
 
 export function setApiActor(name: string, role: string) {
-  currentActor = { name, role }
+  // Un en-tête HTTP n'accepte que le latin-1 : les autres caractères sont remplacés
+  currentActor = { name: name.replace(/[^\x20-\xff]/g, '?'), role }
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -931,6 +932,9 @@ export const api = {
 
   // Système, Production & Sauvegardes
   getSystemInfo: () => request<any>('/system/info'),
+  getDataCheckup: () => request<DataCheckupReport>('/system/data-checkup'),
+  cleanDataCheckup: () =>
+    request<DataCheckupReport & { safety_backup: string }>('/system/data-checkup/clean', { method: 'POST' }),
   seedDemoCompanies: () => request<any>('/system/seed-demo', { method: 'POST' }),
   createLocalBackup: () => request<any>('/system/backup/create-local', { method: 'POST' }),
   getBackupDownloadUrl: (format: 'zip' | 'db' = 'zip') => `${API_BASE}/system/backup/download?format=${format}`,

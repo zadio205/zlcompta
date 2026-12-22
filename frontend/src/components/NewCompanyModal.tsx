@@ -299,7 +299,11 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', compa
       setError('Le SIREN doit contenir exactement 9 chiffres.')
       return
     }
-    const cleanSiret = (siret || `${cleanSiren}00015`).replace(/\D/g, '').slice(0, 14)
+    const cleanSiret = siret.replace(/\D/g, '').slice(0, 14)
+    if (cleanSiret && cleanSiret.length !== 14) {
+      setError('Le SIRET doit contenir exactement 14 chiffres. Laissez-le vide si vous ne le connaissez pas.')
+      return
+    }
     setLoading(true)
     try {
       const rofIs =
@@ -313,13 +317,13 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', compa
       const created = await api.createCompany({
         name,
         siren: cleanSiren,
-        siret: cleanSiret.length === 14 ? cleanSiret : `${cleanSiren}00015`,
+        siret: cleanSiret,
         tva_intracom: tvaIntracom || undefined,
         ape_code: apeCode || '6201Z',
         address,
-        postal_code: postalCode || '75008',
-        city: city || 'Paris',
-        rcs_city: city || 'Paris',
+        postal_code: postalCode,
+        city,
+        rcs_city: city,
         legal_form: legalForm,
         tax_regime: taxRegime,
         tax_system: taxSystem,

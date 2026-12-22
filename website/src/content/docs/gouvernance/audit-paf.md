@@ -14,4 +14,4 @@ sidebar:
 
 ## Registre de la Chaîne PAF
 
-Le registre cryptographique liste chaque bloc : numéro, horodatage UTC, événement, référence et empreinte SHA-256. L'indicateur **Intégrité Chaîne PAF SHA-256** confirme que la chaîne n'a pas été altérée. Voir [Chaîne PAF et intangibilité](../../concepts/chaine-paf/).
+Le registre cryptographique liste chaque bloc : numéro, horodatage UTC, auteur, événement, référence et empreinte SHA-256. L'indicateur **Intégrité Chaîne PAF SHA-256** confirme que la chaîne et les écritures validées n'ont pas été altérées. Sinon, la liste des anomalies s'affiche. Voir [Chaîne PAF et intangibilité](../../concepts/chaine-paf/).

@@ -267,10 +267,16 @@ def test_restore_and_reset_keep_other_processes_on_the_live_database(server, dos
 
 
 def test_daily_backup_and_restart(server):
-    assert list((server.data_dir / "backups").glob("zlcompta-auto-*.zip"))
     cert = (server.data_dir / "tls" / "serveur.crt").read_bytes()
     with closing(server.admin()) as a:
         server.stop()
         server.start()
         assert a.get("/api/companies").status_code == 200  # la session survit au redémarrage
     assert (server.data_dir / "tls" / "serveur.crt").read_bytes() == cert
+    # Base remplie : la sauvegarde du jour part au démarrage
+    for _ in range(100):
+        if list((server.data_dir / "backups").glob("zlcompta-auto-*.zip")):
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("Aucune sauvegarde automatique")

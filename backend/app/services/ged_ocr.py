@@ -290,6 +290,32 @@ def save_ged_document(
     return doc
 
 
+def relink_moved_documents(db: Session) -> int:
+    """
+    Retrouve les pièces après un changement de poste ou de dossier de données.
+
+    La base garde le chemin complet des fichiers, faux dès que la sauvegarde est restaurée ailleurs. Seuls les
+    chemins qui ne mènent plus à rien sont corrigés, et seulement si la pièce existe bien dans le dossier GED actuel.
+    """
+    ged_root = DATA_DIR / "ged"
+    fixed = 0
+    for doc in db.query(GedDocument).filter(GedDocument.file_path != "").all():
+        if Path(doc.file_path).is_file():
+            continue
+        parts = re.split(r"[\\/]ged[\\/]", doc.file_path)
+        # Le dossier de données peut lui-même contenir « ged » : on essaie du plus long au plus court
+        for i in range(1, len(parts)):
+            relative = "/ged/".join(parts[i:]).replace("\\", "/")
+            candidate = (ged_root / relative).resolve()
+            if candidate.is_relative_to(ged_root.resolve()) and candidate.is_file():
+                doc.file_path = str(candidate)
+                fixed += 1
+                break
+    if fixed:
+        db.commit()
+    return fixed
+
+
 def _norm_text_key(val: Optional[str]) -> str:
     return re.sub(r"\s+", " ", str(val or "").strip().lower())
 
@@ -541,7 +567,7 @@ def book_ged_documents_batch(
     company_id: int,
     fiscal_year_id: int,
     items: List[dict],
-    actor_name: str = "Claire Moreau (Expert-Comptable)",
+    actor_name: Optional[str] = None,
 ) -> dict:
     """
     Comptabilise en lot plusieurs factures OCR sélectionnées :
@@ -919,7 +945,7 @@ def audit_and_fix_ged_directions(
     company_id: int,
     apply_fix: bool = False,
     doc_ids: Optional[List[int]] = None,
-    actor_name: str = "Claire Moreau (Expert-Comptable)",
+    actor_name: Optional[str] = None,
 ) -> dict:
     """
     Audite et corrige les pièces GED dont le sens (Achat vs Vente), la catégorie, le tiers ou le montant

@@ -113,6 +113,21 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
         </div>
       </div>
 
+      {/* Ce qu'il reste à corriger avant de remettre le FEC */}
+      {fecInfo && !fecInfo.dgfip_compliant && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs space-y-1.5">
+          <div className="font-bold">Ce FEC n'est pas encore remettable à l'administration.</div>
+          <ul className="list-disc pl-4 max-h-32 overflow-y-auto">
+            {fecInfo.draft_entries_count > 0 && <li>{fecInfo.draft_entries_count} écriture(s) à valider</li>}
+            {[...fecInfo.errors.slice(0, 20), ...fecInfo.warnings.filter((w: string) => !w.includes('en brouillard'))].map(
+              (issue: string, i: number) => (
+                <li key={i}>{issue}</li>
+              )
+            )}
+          </ul>
+        </div>
+      )}
+
       {/* Éditions PDF Officielles */}
       <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-3.5 flex flex-wrap items-center gap-2">
         <span className="text-xs font-bold text-[#5c7361] mr-1">Éditions PDF :</span>

@@ -31,6 +31,7 @@ import { FiscalHubPage } from './pages/FiscalHubPage'
 import { PlaquettePage } from './pages/PlaquettePage'
 import { EdiTeletransmissionPage } from './pages/EdiTeletransmissionPage'
 import { AuditPafPage } from './pages/AuditPafPage'
+import { DataCheckupBanner } from './components/DataCheckupBanner'
 import { ContinuousClosePage } from './pages/ContinuousClosePage'
 import { CarbonCarePage } from './pages/CarbonCarePage'
 import { FacturXPage } from './pages/FacturXPage'
@@ -192,6 +193,12 @@ export function App({ session }: { session: ServerSession | null }) {
               : 'flex-1 p-6 max-w-[1440px] w-full mx-auto'
           }
         >
+          <DataCheckupBanner
+            user={selectedUser}
+            companies={companies}
+            onNameUser={() => setShowProfileSettings(true)}
+            onCleaned={() => loadCompanies(selectedCompany?.id)}
+          />
           {error ? (
             <div className="p-5 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-sm text-red-700 dark:text-red-300">
               {error}

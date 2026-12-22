@@ -36,7 +36,13 @@ interface Props {
   onTransmissionSuccess?: (tx: EdificasTransmission) => void
 }
 
-function statusPill(status: string) {
+function statusPill(status: string, kind?: string) {
+  if (kind === 'SIMULATION') {
+    return {
+      label: "SIMULATION, RIEN N'A ÉTÉ ENVOYÉ",
+      cls: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-forest-800 dark:text-slate-300 dark:border-forest-700',
+    }
+  }
   const s = (status || '').toUpperCase()
   if (s === 'ACCEPTE_ACS') {
     return {
@@ -209,7 +215,9 @@ export const EdiTransmitModal: React.FC<Props> = ({
       setActiveDraft(tx)
       setModalTab('HISTORY')
       setMsg(
-        `Transmission ${tx.partner} réussie (${tx.status}) — Suivi ${tx.external_tracking_id} ✓`
+        tx.transmission_kind === 'SIMULATION'
+          ? `Simulation ${tx.partner} terminée : rien n'a été envoyé à la DGFiP. Suivi ${tx.external_tracking_id}.`
+          : `Dépôt ${tx.partner} : ${tx.status_label || tx.status}. Suivi ${tx.external_tracking_id}.`
       )
       const txs = await api.listEdificasTransmissions(company.id, flowType)
       setTransmissions(txs)
@@ -714,7 +722,7 @@ export const EdiTransmitModal: React.FC<Props> = ({
               ) : (
                 <div className="space-y-3">
                   {transmissions.map((tx) => {
-                    const pill = statusPill(tx.status)
+                    const pill = statusPill(tx.status, tx.transmission_kind)
                     return (
                       <div
                         key={tx.id}

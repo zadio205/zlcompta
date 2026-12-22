@@ -150,7 +150,8 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
     setErrMsg('')
     try {
       const res = await api.validateEntriesBatch(company.id, ids)
-      setMsg(`${res.validated_count} écriture(s) validée(s) et scellée(s) PAF SHA-256 ✓`)
+      setMsg(`${res.validated_count} écriture(s) validée(s) et scellée(s).` +
+          (res.errors?.length ? ` ${res.errors.length} refusée(s) : ${res.errors[0].detail}` : ''))
       await loadAll()
     } catch (err: any) {
       setErrMsg(err.message)

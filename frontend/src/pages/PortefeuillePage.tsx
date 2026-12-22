@@ -4,7 +4,6 @@ import {
   ArrowRight,
   Briefcase,
   Building2,
-  CheckCircle2,
   FileSpreadsheet,
   Landmark,
   Plus,
@@ -246,8 +245,12 @@ export const PortefeuillePage: React.FC<Props> = ({
                     </td>
                     <td className="px-3 py-3">
                       {d.last_edi_status ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-pistache-100 text-pistache-800">
-                          <CheckCircle2 className="w-3 h-3" /> {d.last_edi_status}
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            d.last_edi_kind === 'REEL' ? 'bg-pistache-100 text-pistache-800' : 'bg-[#eef3e8] text-[#5c7361]'
+                          }`}
+                        >
+                          {d.last_edi_label || d.last_edi_status}
                         </span>
                       ) : (
                         <span className="text-[11px] text-[#7a8f7e]">Non télétransmis</span>

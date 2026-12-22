@@ -1,27 +1,113 @@
+import re
 from collections import defaultdict
 from datetime import date
 from typing import Dict, List, Optional
 from fastapi import HTTPException
+from sqlalchemy import Integer, cast, func
 from sqlalchemy.orm import Session
 from ..database import take_write_lock
 from ..models import Account, EntryLine, FiscalYear, GedDocument, Journal, JournalEntry, TvaPeriodLock
 from ..schemas import GuidedInvoiceCreate, JournalEntryCreate
-from .paf import append_audit_block
+from .paf import EVENT_RENUMBERING, append_audit_block, entry_seal_payload
+
+# Repère des numéros provisoires de brouillard (ex. AC-BR-00042)
+DRAFT_NUM_MARK = "BR"
 
 
-def _next_ecriture_num(db: Session, company_id: int, fiscal_year_id: int, journal_code: str, year: int) -> str:
-    # Deux saisies simultanées compteraient le même nombre d'écritures et prendraient le même numéro.
-    take_write_lock(db, company_id)
-    count = (
-        db.query(JournalEntry)
-        .filter(
-            JournalEntry.company_id == company_id,
-            JournalEntry.fiscal_year_id == fiscal_year_id,
-            JournalEntry.journal_code == journal_code,
-        )
-        .count()
+def _definitive_prefix(entry: JournalEntry, fy: FiscalYear) -> str:
+    return f"{entry.journal_code}-{fy.millesime}-"
+
+
+def _assign_definitive_num(db: Session, entry: JournalEntry, fy: FiscalYear) -> str:
+    """
+    Numéro définitif d'une écriture que l'on valide : une suite continue par journal et par exercice
+    (art. A47 A-1 du LPF). Les brouillards n'en ont pas, donc en supprimer un ne crée ni trou ni doublon.
+    L'appelant doit tenir le verrou d'écriture (`take_write_lock`).
+    """
+    prefix = _definitive_prefix(entry, fy)
+    validated = db.query(JournalEntry).filter(
+        JournalEntry.company_id == entry.company_id,
+        JournalEntry.fiscal_year_id == fy.id,
+        JournalEntry.journal_code == entry.journal_code,
+        JournalEntry.status == "VALIDE",
+        JournalEntry.id != (entry.id or 0),
     )
-    return f"{journal_code}-{year}-{count + 1:05d}"
+    # Brouillard d'une ancienne version : son numéro est déjà au format définitif, on le garde s'il est libre
+    if re.fullmatch(re.escape(prefix) + r"\d{5,}", entry.ecriture_num or ""):
+        if validated.filter(JournalEntry.ecriture_num == entry.ecriture_num).first() is None:
+            return entry.ecriture_num
+    last = (
+        validated.filter(JournalEntry.ecriture_num.like(f"{prefix}%"))
+        .with_entities(func.max(cast(func.substr(JournalEntry.ecriture_num, len(prefix) + 1), Integer)))
+        .scalar()
+    )
+    return f"{prefix}{int(last or 0) + 1:05d}"
+
+
+def _check_entry_date(fy: FiscalYear, entry_date: date) -> None:
+    if fy.start_date <= entry_date <= fy.end_date:
+        return
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"La date du {entry_date:%d/%m/%Y} est hors de l'exercice {fy.label} "
+            f"({fy.start_date:%d/%m/%Y} au {fy.end_date:%d/%m/%Y})."
+        ),
+    )
+
+
+def renumber_duplicate_entries(db: Session, company_id: int, *, apply: bool) -> dict:
+    """
+    Repère les numéros portés par plusieurs écritures validées (défaut d'une ancienne version).
+
+    Avec `apply`, la plus ancienne garde son numéro et les autres reçoivent le suivant de la suite, avec une
+    trace dans la piste d'audit. Un exercice clôturé n'est jamais modifié.
+    """
+    fixable: List[str] = []
+    closed: List[str] = []
+    seen = set()
+    if apply:
+        take_write_lock(db, company_id)
+    rows = (
+        db.query(JournalEntry)
+        .filter(JournalEntry.company_id == company_id, JournalEntry.status == "VALIDE")
+        .order_by(JournalEntry.id.asc())
+    )
+    for entry in rows.all():
+        key = (entry.fiscal_year_id, entry.journal_code, entry.ecriture_num)
+        if key not in seen:
+            seen.add(key)
+            continue
+        fy = entry.fiscal_year
+        if fy.is_closed:
+            closed.append(entry.ecriture_num)
+            continue
+        fixable.append(entry.ecriture_num)
+        if not apply:
+            continue
+        old_num = entry.ecriture_num
+        entry.ecriture_num = _assign_definitive_num(db, entry, fy)
+        db.flush()
+        append_audit_block(
+            db,
+            company_id=company_id,
+            event_type=EVENT_RENUMBERING,
+            reference=entry.ecriture_num,
+            payload={**entry_seal_payload(db, entry), "ancien_numero": old_num},
+        )
+    return {"fixable": fixable, "closed": closed}
+
+
+def _seal_entry(db: Session, entry: JournalEntry) -> None:
+    """Scelle l'écriture validée, lignes comprises, dans la piste d'audit."""
+    block = append_audit_block(
+        db,
+        company_id=entry.company_id,
+        event_type="VALIDATION_ECRITURE",
+        reference=entry.ecriture_num,
+        payload=entry_seal_payload(db, entry),
+    )
+    entry.paf_hash = block.block_hash
 
 
 def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate) -> JournalEntry:
@@ -34,6 +120,7 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
         raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
     if fy.is_closed:
         raise HTTPException(status_code=400, detail="Exercice clôturé : écritures interdites.")
+    _check_entry_date(fy, data.ecriture_date)
 
     locked_tva = (
         db.query(TvaPeriodLock)
@@ -84,26 +171,31 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
                     detail="Conformité PCG 2025 (ANC 2022-06) : les comptes 79x (transferts de charges) sont supprimés dès le millésime 2025. Utilisez 649000 ou 708000.",
                 )
 
-    ecriture_num = _next_ecriture_num(db, company_id, fy.id, data.journal_code, data.ecriture_date.year)
-    status = "VALIDE" if data.validate_immediately else "OUVERTE"
-    valid_date = data.ecriture_date if data.validate_immediately else None
+    if data.validate_immediately:
+        take_write_lock(db, company_id)
 
     entry = JournalEntry(
         company_id=company_id,
         fiscal_year_id=fy.id,
         journal_code=data.journal_code,
         journal_label=journal_label,
-        ecriture_num=ecriture_num,
+        ecriture_num="",
         ecriture_date=data.ecriture_date,
         piece_ref=data.piece_ref,
         piece_date=data.piece_date or data.ecriture_date,
         label=data.label,
-        status=status,
-        valid_date=valid_date,
+        status="OUVERTE",
         source=data.source,
     )
+    if data.validate_immediately:
+        entry.ecriture_num = _assign_definitive_num(db, entry, fy)
+        entry.status = "VALIDE"
+        entry.valid_date = date.today()  # jour de la validation, jamais la date de l'écriture
     db.add(entry)
     db.flush()
+    if not data.validate_immediately:
+        # Numéro provisoire : la suite définitive n'avance qu'à la validation
+        entry.ecriture_num = f"{entry.journal_code}-{DRAFT_NUM_MARK}-{entry.id:05d}"
 
     for l in data.lines:
         acc = accounts_map.get(l.account_num)
@@ -125,20 +217,8 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
         )
 
     if data.validate_immediately:
-        block = append_audit_block(
-            db,
-            company_id=company_id,
-            event_type="VALIDATION_ECRITURE",
-            reference=ecriture_num,
-            payload={
-                "ecriture_num": ecriture_num,
-                "date": str(data.ecriture_date),
-                "piece_ref": data.piece_ref,
-                "total": total_debit,
-                "label": data.label,
-            },
-        )
-        entry.paf_hash = block.block_hash
+        db.flush()
+        _seal_entry(db, entry)
 
     db.commit()
     db.refresh(entry)
@@ -153,25 +233,23 @@ def validate_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
     )
     if not entry:
         raise HTTPException(status_code=404, detail="Écriture introuvable.")
+    take_write_lock(db, company_id)
+    db.refresh(entry)
     if entry.status == "VALIDE":
         return entry
+    fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
+    if fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : validation interdite.")
+    _check_entry_date(fy, entry.ecriture_date)
+    total_debit = round(sum(l.debit or 0.0 for l in entry.lines), 2)
+    total_credit = round(sum(l.credit or 0.0 for l in entry.lines), 2)
+    if len(entry.lines) < 2 or abs(total_debit - total_credit) > 0.009:
+        raise HTTPException(status_code=400, detail=f"Écriture {entry.ecriture_num} déséquilibrée : validation impossible.")
+    entry.ecriture_num = _assign_definitive_num(db, entry, fy)
     entry.status = "VALIDE"
     entry.valid_date = date.today()
-    total = round(sum(l.debit for l in entry.lines), 2)
-    block = append_audit_block(
-        db,
-        company_id=company_id,
-        event_type="VALIDATION_ECRITURE",
-        reference=entry.ecriture_num,
-        payload={
-            "ecriture_num": entry.ecriture_num,
-            "date": str(entry.ecriture_date),
-            "piece_ref": entry.piece_ref,
-            "total": total,
-            "label": entry.label,
-        },
-    )
-    entry.paf_hash = block.block_hash
+    db.flush()
+    _seal_entry(db, entry)
     db.commit()
     db.refresh(entry)
     return entry
@@ -195,6 +273,19 @@ def extourne_entry(
     if not orig.lines:
         raise HTTPException(status_code=400, detail="Écriture sans lignes comptables.")
 
+    # L'extourne appartient à l'exercice de sa propre date, souvent le suivant
+    target_fy = (
+        db.query(FiscalYear)
+        .filter(
+            FiscalYear.company_id == company_id,
+            FiscalYear.start_date <= extourne_date,
+            FiscalYear.end_date >= extourne_date,
+        )
+        .first()
+    )
+    if not target_fy:
+        raise HTTPException(status_code=400, detail=f"Aucun exercice ouvert ne contient la date du {extourne_date:%d/%m/%Y}.")
+
     rev_lines = [
         {
             "account_num": l.account_num,
@@ -208,7 +299,7 @@ def extourne_entry(
         for l in orig.lines
     ]
     payload = JournalEntryCreate(
-        fiscal_year_id=orig.fiscal_year_id,
+        fiscal_year_id=target_fy.id,
         journal_code=orig.journal_code,
         ecriture_date=extourne_date,
         piece_ref=f"EXT-{orig.piece_ref}"[:40],
@@ -855,6 +946,8 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
     fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
     if fy and fy.is_closed:
         raise HTTPException(status_code=400, detail="Exercice clôturé : modification interdite.")
+    if fy:
+        _check_entry_date(fy, data.ecriture_date)
     for check_dt in {entry.ecriture_date, data.ecriture_date}:
         locked = (
             db.query(TvaPeriodLock)
@@ -929,6 +1022,9 @@ def delete_open_entry(db: Session, company_id: int, entry_id: int) -> dict:
             status_code=400,
             detail="Intangibilité PAF/FEC : une écriture validée ne peut pas être supprimée.",
         )
+    fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
+    if fy and fy.is_closed:
+        raise HTTPException(status_code=400, detail="Exercice clôturé : suppression interdite.")
     locked = (
         db.query(TvaPeriodLock)
         .filter(
