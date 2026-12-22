@@ -6,7 +6,7 @@ from datetime import date, timedelta
 import httpx
 from fastapi import HTTPException
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload
 from ..database import take_write_lock
 from ..models import CommercialDoc, EntryLine, FacturXInvoice, FiscalYear, JournalEntry, ThirdParty
 from ..schemas import FacturXCreateRequest, JournalEntryCreate
@@ -450,9 +450,11 @@ def compute_aged_balance(db: Session, company_id: int, fiscal_year_id: int) -> d
     rows = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry)
+        .options(lazyload(JournalEntry.lines))
         .filter(
             JournalEntry.company_id == company_id,
             JournalEntry.fiscal_year_id == fiscal_year_id,
+            EntryLine.account_num.like("401%") | EntryLine.account_num.like("411%"),
             (EntryLine.ecriture_let == "") | (EntryLine.ecriture_let.is_(None)),
         )
         .all()

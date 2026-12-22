@@ -40,6 +40,8 @@ const monthLabel = (ym: string) => {
   return `${months[idx] || m} ${y}`
 }
 
+const PAGE_ROWS = 100
+
 export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
   const [accounts, setAccounts] = useState<Account[]>([])
   const [journals, setJournals] = useState<Journal[]>([])
@@ -134,9 +136,16 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
     })
   }, [entries, journal, statut, mois, search])
 
+  // Toutes les écritures sont lues, mais seules les premières sont dessinées : la page reste fluide.
+  const [visible, setVisible] = useState(PAGE_ROWS)
+  useEffect(() => setVisible(PAGE_ROWS), [company.id, fy.id, journal, statut, mois, search])
+
   const openDrafts = useMemo(() => filtered.filter((e) => e.status !== 'VALIDE'), [filtered])
   const selectedOpenIds = useMemo(
-    () => selectedIds.filter((id) => openDrafts.some((e) => e.id === id)),
+    () => {
+      const open = new Set(openDrafts.map((e) => e.id))
+      return selectedIds.filter((id) => open.has(id))
+    },
     [selectedIds, openDrafts]
   )
 
@@ -326,7 +335,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                   </td>
                 </tr>
               ) : (
-                filtered.map((e) => {
+                filtered.slice(0, visible).map((e) => {
                   const totalAmt = e.lines.reduce((s, l) => s + (l.debit || 0), 0)
                   const isValide = e.status === 'VALIDE'
                   const hasPj = linkedDocByEntry.has(e.id)
@@ -448,6 +457,16 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
             </tbody>
           </table>
         </div>
+
+        {filtered.length > visible && (
+          <button
+            type="button"
+            onClick={() => setVisible((v) => v + PAGE_ROWS)}
+            className="w-full px-4 py-2.5 text-xs font-semibold text-pistache-800 dark:text-pistache-300 border-t border-[#eef3e8] dark:border-forest-800 hover:bg-[#fafcf8] cursor-pointer"
+          >
+            Afficher la suite ({visible} sur {filtered.length})
+          </button>
+        )}
 
         {/* Batch Validation Bar */}
         {selectedOpenIds.length > 0 && (

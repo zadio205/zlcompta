@@ -1,7 +1,7 @@
 from datetime import date
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, TypeAdapter
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import Account, Journal, JournalEntry
@@ -23,6 +23,7 @@ from ..services.accounting import (
     create_journal_entry,
     delete_open_entry,
     extourne_entry,
+    list_entries_data,
     unlettrage_lines,
     update_open_entry,
     validate_entry,
@@ -73,6 +74,9 @@ def list_journals(company_id: int, db: Session = Depends(get_db)):
     return db.query(Journal).filter(Journal.company_id == company_id).all()
 
 
+_ROWS_JSON = TypeAdapter(List[dict])
+
+
 @router.get("/entries", response_model=List[JournalEntryOut])
 def list_entries(
     company_id: int,
@@ -80,13 +84,8 @@ def list_entries(
     journal_code: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
-    q = db.query(JournalEntry).filter(
-        JournalEntry.company_id == company_id,
-        JournalEntry.fiscal_year_id == fiscal_year_id,
-    )
-    if journal_code:
-        q = q.filter(JournalEntry.journal_code == journal_code)
-    return q.order_by(JournalEntry.ecriture_date.desc(), JournalEntry.id.desc()).all()
+    # Réponse directe : le contrôle de chaque ligne par le schéma coûterait plus que la lecture elle-même
+    return Response(_ROWS_JSON.dump_json(list_entries_data(db, company_id, fiscal_year_id, journal_code)), media_type="application/json")
 
 
 @router.post("/entries", response_model=JournalEntryOut)
@@ -200,4 +199,5 @@ def get_general_ledger(
     account_prefix: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
-    return compute_general_ledger(db, company_id, fiscal_year_id, account_prefix)
+    rows = compute_general_ledger(db, company_id, fiscal_year_id, account_prefix)
+    return Response(_ROWS_JSON.dump_json(rows), media_type="application/json")

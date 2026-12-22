@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Building2, Database, Plus, ShieldCheck, Sparkles, Upload } from 'lucide-react'
 import { defaultFiscalYear } from './utils/fiscalYear'
-import { api, setApiActor } from './api/client'
+import { api, setApiActor, writesCount } from './api/client'
 import { AnomaliesReport, AnomalyItem, Company, FiscalYear, LocalUser, PageId, RevisionDeepLink } from './types'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
@@ -56,6 +56,7 @@ export function App({ session }: { session: ServerSession | null }) {
   const [showAiAgent, setShowAiAgent] = useState(false)
   const [showAnomalies, setShowAnomalies] = useState(false)
   const [anomalies, setAnomalies] = useState<AnomaliesReport | null>(null)
+  const anomaliesFor = useRef({ key: '', writes: 0, at: 0 })
   const [anomaliesLoading, setAnomaliesLoading] = useState(false)
   const [revisionDeepLink, setRevisionDeepLink] = useState<RevisionDeepLink | null>(null)
   const [seedingDemo, setSeedingDemo] = useState(false)
@@ -116,6 +117,7 @@ export function App({ session }: { session: ServerSession | null }) {
       setAnomalies(null)
       return
     }
+    anomaliesFor.current = { key: `${cid}-${fid}`, writes: writesCount(), at: Date.now() }
     setAnomaliesLoading(true)
     api
       .getCompanyAnomalies(cid, fid)
@@ -124,8 +126,15 @@ export function App({ session }: { session: ServerSession | null }) {
       .finally(() => setAnomaliesLoading(false))
   }
 
+  // Le contrôle relit tout le dossier : on ne le refait en changeant de page que si quelque chose a été
+  // enregistré, ou après cinq minutes (un collègue a pu travailler sur le dossier).
   useEffect(() => {
-    loadAnomalies()
+    const last = anomaliesFor.current
+    const upToDate =
+      last.key === `${selectedCompany?.id}-${selectedFy?.id}` &&
+      last.writes === writesCount() &&
+      Date.now() - last.at < 5 * 60_000
+    if (!upToDate) loadAnomalies()
   }, [selectedCompany?.id, selectedFy?.id, activePage])
 
   const handleNavigateToAnomaly = (item: AnomalyItem) => {

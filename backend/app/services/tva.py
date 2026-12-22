@@ -10,7 +10,7 @@ from collections import defaultdict
 from datetime import date
 from typing import Dict, List, Optional, Tuple
 from fastapi import HTTPException
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, lazyload, selectinload
 from ..models import Account, Company, EntryLine, FiscalYear, JournalEntry
 
 VAT_RATES = (20.0, 13.0, 10.0, 8.5, 5.5, 2.1, 1.75, 1.05, 0.9, 0.0)
@@ -356,6 +356,7 @@ def compute_vat(
     credit_rows = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .options(lazyload(JournalEntry.lines))
         .filter(
             JournalEntry.company_id == company_id,
             JournalEntry.fiscal_year_id == fiscal_year_id,

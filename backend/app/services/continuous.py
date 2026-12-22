@@ -6,8 +6,9 @@ Continuous Accounting (Comptabilité Continue) :
 - Trésorerie prédictive 3-états (Scénarios Central / Optimiste / Stress Test sur 6 mois)
 """
 from fastapi import HTTPException
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
-from ..models import FixedAsset, FiscalYear, JournalEntry
+from ..models import EntryLine, FixedAsset, FiscalYear, JournalEntry
 from ..schemas import CutoffCreateRequest, JournalEntryCreate
 from .accounting import compute_financial_statements, create_journal_entry
 from .assets import asset_amounts_for_period, depreciation_lines
@@ -44,27 +45,34 @@ def get_continuous_close_dashboard(db: Session, company_id: int, fiscal_year_id:
         .filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id)
         .first()
     )
-    entries = (
-        db.query(JournalEntry)
-        .filter(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id)
-        .all()
-    )
+    in_year = (JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id)
+
+    def has_source(source: str) -> bool:
+        return db.query(JournalEntry.id).filter(*in_year, JournalEntry.source == source).first() is not None
+
+    def lines_on(prefixes: tuple):
+        return (
+            db.query(EntryLine.id)
+            .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+            .filter(*in_year, or_(*[EntryLine.account_num.like(f"{p}%") for p in prefixes]))
+        )
+
     assets = (
         db.query(FixedAsset)
         .filter(FixedAsset.company_id == company_id, FixedAsset.is_active == True)
         .all()
     )
 
-    total_entries = len(entries)
-    validated_entries = sum(1 for e in entries if e.status == "VALIDE")
+    total_entries = db.query(JournalEntry.id).filter(*in_year).count()
+    validated_entries = db.query(JournalEntry.id).filter(*in_year, JournalEntry.status == "VALIDE").count()
     brouillard_entries = total_entries - validated_entries
 
-    all_lines = [l for e in entries for l in e.lines if l.account_num.startswith(("401", "411"))]
-    lettrable_count = len(all_lines)
-    lettred_count = sum(1 for l in all_lines if l.ecriture_let)
+    third_party_lines = lines_on(("401", "411"))
+    lettrable_count = third_party_lines.count()
+    lettred_count = third_party_lines.filter(func.coalesce(EntryLine.ecriture_let, "") != "").count()
 
-    has_amort = any(e.source == "AMORTISSEMENT" or any(l.account_num.startswith("681") for l in e.lines) for e in entries)
-    has_cutoff = any(e.source == "CUTOFF" or any(l.account_num.startswith(("486", "487", "4081", "4181")) for l in e.lines) for e in entries)
+    has_amort = has_source("AMORTISSEMENT") or lines_on(("681",)).first() is not None
+    has_cutoff = has_source("CUTOFF") or lines_on(("486", "487", "4081", "4181")).first() is not None
 
     # Close readiness score (0..100)
     score = 0

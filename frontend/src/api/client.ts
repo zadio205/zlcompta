@@ -14,6 +14,10 @@ export function setApiActor(name: string, role: string) {
   currentActor = { name: name.replace(/[^\x20-\xff]/g, '?'), role }
 }
 
+/** Nombre d'enregistrements faits depuis l'ouverture : les écrans calculés s'en servent pour savoir s'ils sont à jour. */
+let writes = 0
+export const writesCount = () => writes
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const isFormData = options?.body instanceof FormData
   const headers: Record<string, string> = {
@@ -30,6 +34,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     }
     throw new Error(err.detail || `Erreur HTTP ${res.status}`)
   }
+  if (options?.method && options.method !== 'GET') writes += 1
   return res.json()
 }
 
@@ -1232,12 +1237,13 @@ export const api = {
   getOcrStatus: () => request<any>('/ai/ocr-status'),
 }
 
+const EUR = new Intl.NumberFormat('fr-FR', {
+  style: 'currency',
+  currency: 'EUR',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+
 export function fmtEur(val: number | undefined | null): string {
-  const n = val || 0 // -0 s'affiche 0
-  return new Intl.NumberFormat('fr-FR', {
-    style: 'currency',
-    currency: 'EUR',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(n)
+  return EUR.format(val || 0) // -0 s'affiche 0
 }
