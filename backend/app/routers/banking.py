@@ -19,6 +19,7 @@ from ..services.banking import (
     sync_powens_gateway,
     verify_powens_hmac,
 )
+from ..services.imports_mass import decode_fec_bytes
 from ..services.pdf_engine import _eur, build_table_pdf
 
 router = APIRouter(prefix="/api/companies/{company_id}/banking", tags=["Banque (Powens & EBICS jedeclare)"])
@@ -80,10 +81,11 @@ def trigger_sync(company_id: int, connection_id: int, db: Session = Depends(get_
 async def import_statement(
     company_id: int,
     format_type: str = Query("CFONB120"),  # CFONB120, CAMT053, MT940, CSV
+    bank_account: str = Query("512000", pattern=r"^512[0-9A-Za-z]{0,9}$"),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
-    raw = (await file.read()).decode("utf-8", errors="ignore")
+    raw = decode_fec_bytes(await file.read())  # UTF-8 ou Windows-1252 : les accents des banques françaises sont gardés
     if format_type == "CFONB120":
         txs, report = parse_cfonb120(raw)
     elif format_type == "CAMT053":
@@ -92,8 +94,10 @@ async def import_statement(
         txs, report = parse_mt940(raw)
     else:
         txs, report = parse_csv_statement(raw)
+    if not txs:
+        raise HTTPException(status_code=400, detail=f"Aucun mouvement reconnu : vérifiez que le fichier est bien au format {format_type}.")
     company = db.query(Company).filter(Company.id == company_id).first()
-    res = ingest_bank_transactions(db, company_id, None, company.iban if company else "", txs)
+    res = ingest_bank_transactions(db, company_id, None, company.iban if company else "", txs, bank_account)
     return {"report": report, **res}
 
 

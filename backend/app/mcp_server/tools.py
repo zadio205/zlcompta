@@ -45,6 +45,7 @@ from ..models import (
 )
 from ..schemas import EntryLineCreate, JournalEntryCreate
 from ..services.accounting import (
+    PCG_2025_START,
     apply_lettrage,
     compute_auxiliary_and_aged_balance,
     compute_financial_statements,
@@ -740,7 +741,7 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
                     errors.append(f"Ligne {i} ({l.compte}) : renseignez soit un débit soit un crédit (strictement positif).")
                 if not l.compte.strip() or not l.compte.strip()[0].isdigit():
                     errors.append(f"Ligne {i} : numéro de compte invalide « {l.compte} ».")
-                if fy.millesime >= 2025 and l.compte.startswith("79"):
+                if fy.start_date >= PCG_2025_START and l.compte.startswith("79"):
                     errors.append(f"Ligne {i} : comptes 79x supprimés par le PCG 2025 (ANC 2022-06).")
             td = round(sum(l.debit for l in lignes), 2)
             tc = round(sum(l.credit for l in lignes), 2)

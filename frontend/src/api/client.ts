@@ -127,8 +127,10 @@ export const api = {
     request<any>(`/companies/${companyId}/fec/validate?fiscal_year_id=${fyId}`),
   getPreClose: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/fiscal-years/${fyId}/pre-close`),
-  closeFiscalYear: (companyId: number, fyId: number, data: any) =>
-    request<any>(`/companies/${companyId}/fiscal-years/${fyId}/close`, { method: 'POST', body: JSON.stringify(data) }),
+  closeFiscalYear: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/fiscal-years/${fyId}/close`, { method: 'POST' }),
+  allocateResult: (companyId: number, fyId: number, data: { assembly_date: string; dividendes_amount: number }) =>
+    request<any>(`/companies/${companyId}/fiscal-years/${fyId}/allocate-result`, { method: 'POST', body: JSON.stringify(data) }),
 
   // Assets & 5 PDFs
   getAssetsFull: (companyId: number, fyId: number) =>
@@ -152,10 +154,10 @@ export const api = {
     request<any>(`/companies/${companyId}/banking/state?fiscal_year_id=${fyId}`),
   syncBankConnection: (companyId: number, connId: number) =>
     request<any>(`/companies/${companyId}/banking/connections/${connId}/sync`, { method: 'POST' }),
-  importBankStatement: (companyId: number, formatType: string, file: File) => {
+  importBankStatement: (companyId: number, formatType: string, file: File, bankAccount = '512000') => {
     const fd = new FormData()
     fd.append('file', file)
-    return request<any>(`/companies/${companyId}/banking/import-statement?format_type=${formatType}`, {
+    return request<any>(`/companies/${companyId}/banking/import-statement?format_type=${formatType}&bank_account=${encodeURIComponent(bankAccount)}`, {
       method: 'POST',
       body: fd,
     })
@@ -164,8 +166,11 @@ export const api = {
     `${API_BASE}/companies/${companyId}/banking/reconciliation/pdf?fiscal_year_id=${fyId}`,
 
   // EDI & Full Tax Forms
-  getTva: (companyId: number, fyId: number) =>
-    request<any>(`/companies/${companyId}/edi/tva?fiscal_year_id=${fyId}`),
+  getTva: (companyId: number, fyId: number, periodCode = '', exigibilite = 'DEBITS') =>
+    request<any>(
+      `/companies/${companyId}/edi/tva?fiscal_year_id=${fyId}&exigibilite=${exigibilite}` +
+        (periodCode ? `&period_code=${encodeURIComponent(periodCode)}` : '')
+    ),
   getTaxForms: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/tax-forms?fiscal_year_id=${fyId}`),
   updateTaxAdjustments: (companyId: number, fyId: number, data: any) =>
@@ -455,6 +460,7 @@ export const api = {
     documents?: File[]
     attachDocuments?: boolean
     reuseExistingCompany?: boolean
+    keepValidated?: boolean
     thirdPartyMode?: 'AUTO_NORMALIZE' | 'COLLECTIVE_ONLY' | 'KEEP_RAW'
     supplierRoots?: string
     clientRoots?: string
@@ -476,6 +482,7 @@ export const api = {
     fd.append('fec_file', params.fecFile)
     fd.append('attach_documents', String(params.attachDocuments ?? true))
     fd.append('reuse_existing_company', String(params.reuseExistingCompany ?? false))
+    fd.append('keep_validated', String(params.keepValidated ?? false))
     if (params.thirdPartyMode) fd.append('third_party_mode', params.thirdPartyMode)
     if (params.supplierRoots !== undefined) fd.append('supplier_roots', params.supplierRoots)
     if (params.clientRoots !== undefined) fd.append('client_roots', params.clientRoots)
@@ -509,12 +516,14 @@ export const api = {
       clientRoots?: string
       targetSupplierPrefix?: string
       targetClientPrefix?: string
+      keepValidated?: boolean
     }
   ) => {
     const fd = new FormData()
     fd.append('file', file)
     const attach = Boolean(options?.attachDocuments && options?.documents && options.documents.length > 0)
     fd.append('attach_documents', String(attach))
+    fd.append('keep_validated', String(options?.keepValidated ?? false))
     if (options?.thirdPartyMode) fd.append('third_party_mode', options.thirdPartyMode)
     if (options?.supplierRoots !== undefined) fd.append('supplier_roots', options.supplierRoots)
     if (options?.clientRoots !== undefined) fd.append('client_roots', options.clientRoots)
@@ -1201,7 +1210,7 @@ export const api = {
 }
 
 export function fmtEur(val: number | undefined | null): string {
-  const n = val ?? 0
+  const n = val || 0 // -0 s'affiche 0
   return new Intl.NumberFormat('fr-FR', {
     style: 'currency',
     currency: 'EUR',

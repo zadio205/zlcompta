@@ -8,7 +8,6 @@ Extensions Révision & TVA niveau Pennylane / MyUnisoft :
 """
 from __future__ import annotations
 
-import calendar
 import io
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Tuple
@@ -39,6 +38,7 @@ from ..schemas import JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
 from .paf import append_audit_block
 from .revision import compute_detailed_tva_cadrage, get_revision_dossier
+from .tva import compute_vat, normal_vat_rate
 
 
 def _ensure_acc(db: Session, company_id: int, number: str, label: str, category: str = "TIERS") -> None:
@@ -48,25 +48,6 @@ def _ensure_acc(db: Session, company_id: int, number: str, label: str, category:
         db.flush()
 
 
-def resolve_tva_period_bounds(fy: FiscalYear, period_code: str) -> Tuple[date, date, str]:
-    code = (period_code or "ANNUEL").strip().upper()
-    year = fy.millesime
-    if code == "ANNUEL":
-        return fy.start_date, fy.end_date, f"Exercice {year} (CA12 / Annuel)"
-    if code.startswith("M") and len(code) == 3 and code[1:].isdigit():
-        m = int(code[1:])
-        if 1 <= m <= 12:
-            last_day = calendar.monthrange(year, m)[1]
-            return date(year, m, 1), date(year, m, last_day), f"Mois {m:02d}/{year} (CA3)"
-    if code in ("T1", "T2", "T3", "T4"):
-        q = int(code[1])
-        m_start = (q - 1) * 3 + 1
-        m_end = m_start + 2
-        last_day = calendar.monthrange(year, m_end)[1]
-        return date(year, m_start, 1), date(year, m_end, last_day), f"Trimestre {q} {year} (CA3)"
-    raise HTTPException(status_code=400, detail=f"Code période TVA invalide : {period_code}")
-
-
 def compute_periodic_tva_cadrage(
     db: Session,
     company_id: int,
@@ -74,105 +55,12 @@ def compute_periodic_tva_cadrage(
     period_code: str = "ANNUEL",
     exigibilite: str = "DEBITS",
 ) -> dict:
-    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
-    if not fy:
-        raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
-
-    start_dt, end_dt, period_label = resolve_tva_period_bounds(fy, period_code)
-    exig = (exigibilite or "DEBITS").strip().upper()
-    if exig not in ("DEBITS", "ENCAISSEMENTS"):
-        exig = "DEBITS"
-
-    entries = (
-        db.query(JournalEntry)
-        .filter(
-            JournalEntry.company_id == company_id,
-            JournalEntry.fiscal_year_id == fiscal_year_id,
-            JournalEntry.ecriture_date >= start_dt,
-            JournalEntry.ecriture_date <= end_dt,
-        )
-        .all()
-    )
-
-    rates_buckets: Dict[float, dict] = {
-        20.0: {"rate": 20.0, "label": "Taux normal 20 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        13.0: {"rate": 13.0, "label": "Taux Corse pétrole 13 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        10.0: {"rate": 10.0, "label": "Taux intermédiaire 10 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        8.5: {"rate": 8.5, "label": "Taux normal DOM 8,5 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        5.5: {"rate": 5.5, "label": "Taux réduit 5,5 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        2.1: {"rate": 2.1, "label": "Taux particulier 2,1 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        1.75: {"rate": 1.75, "label": "Taux particulier DOM 1,75 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        1.05: {"rate": 1.05, "label": "Taux super-réduit DOM 1,05 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        0.9: {"rate": 0.9, "label": "Taux super-réduit Corse 0,9 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        0.0: {"rate": 0.0, "label": "Exonéré / Export / Intra 0 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-    }
-
-    def _bucket_for_rate(raw_rate: Optional[float]) -> float:
-        r_val = round(float(raw_rate), 2) if raw_rate is not None else 20.0
-        if r_val not in rates_buckets:
-            rates_buckets[r_val] = {
-                "rate": r_val,
-                "label": f"Taux {r_val:g} %",
-                "base_ht": 0.0,
-                "tva_theorique": 0.0,
-                "tva_comptabilisee": 0.0,
-            }
-        return r_val
-
-    tva_collectee_total = 0.0
-    tva_ded_abs = 0.0
-    tva_ded_immo = 0.0
-    tva_declaree_4455 = 0.0
-    tva_credit_44567 = 0.0
-    excluded_unpaid_ca = 0.0
-
-    for e in entries:
-        # En mode ENCAISSEMENTS, pour les factures de ventes (VE), ne retenir que les écritures réglées (512 ou 411 lettré)
-        if exig == "ENCAISSEMENTS" and e.journal_code == "VE":
-            has_cash = any(l.account_num.startswith("512") or l.account_num.startswith("53") for l in e.lines)
-            c411_lines = [l for l in e.lines if l.account_num.startswith("411")]
-            is_settled = has_cash or (bool(c411_lines) and all(bool(l.ecriture_let) for l in c411_lines))
-            if not is_settled:
-                excluded_unpaid_ca += sum(max(0.0, l.credit - l.debit) for l in e.lines if l.account_num.startswith("70"))
-                continue
-
-        for l in e.lines:
-            acc = l.account_num
-            if acc.startswith("70"):
-                net_ht = round(l.credit - l.debit, 2)
-                rate = _bucket_for_rate(l.tva_rate)
-                rates_buckets[rate]["base_ht"] = round(rates_buckets[rate]["base_ht"] + net_ht, 2)
-            elif acc.startswith("4457"):
-                net_tva = round(l.credit - l.debit, 2)
-                tva_collectee_total = round(tva_collectee_total + net_tva, 2)
-                rate = _bucket_for_rate(l.tva_rate)
-                rates_buckets[rate]["tva_comptabilisee"] = round(rates_buckets[rate]["tva_comptabilisee"] + net_tva, 2)
-            elif acc.startswith("44562"):
-                tva_ded_immo = round(tva_ded_immo + (l.debit - l.credit), 2)
-            elif acc.startswith("44566") or acc.startswith("44564"):
-                tva_ded_abs = round(tva_ded_abs + (l.debit - l.credit), 2)
-            elif acc.startswith("44567"):
-                tva_credit_44567 = round(tva_credit_44567 + (l.debit - l.credit), 2)
-            elif acc.startswith("4455"):
-                tva_declaree_4455 = round(tva_declaree_4455 + (l.credit - l.debit), 2)
-
-    by_rate = []
-    total_base = 0.0
-    total_theo = 0.0
-    for r_key in sorted(rates_buckets.keys(), reverse=True):
-        b = rates_buckets[r_key]
-        theo = round(b["base_ht"] * r_key / 100.0, 2)
-        ecart = round(b["tva_comptabilisee"] - theo, 2)
-        b["tva_theorique"] = theo
-        b["ecart"] = ecart
-        total_base = round(total_base + b["base_ht"], 2)
-        total_theo = round(total_theo + theo, 2)
-        if abs(b["base_ht"]) > 0.01 or abs(b["tva_comptabilisee"]) > 0.01 or r_key == 20.0:
-            by_rate.append(b)
-
-    tva_ded_total = round(tva_ded_abs + tva_ded_immo + tva_credit_44567, 2)
-    tva_nette = round(tva_collectee_total - tva_ded_total, 2)
-    ecart_global = round(tva_collectee_total - total_theo, 2)
+    vat = compute_vat(db, company_id, fiscal_year_id, period_code, exigibilite)
+    normal = normal_vat_rate(vat["company"])
+    by_rate = [
+        r for r in vat["by_rate"]
+        if abs(r["base_ht"]) > 0.01 or abs(r["tva_comptabilisee"]) > 0.01 or r["rate"] == normal
+    ]
 
     locks = (
         db.query(TvaPeriodLock)
@@ -183,26 +71,27 @@ def compute_periodic_tva_cadrage(
     active_lock = next((lk for lk in locks if lk.period_code == period_code.upper()), None)
 
     return {
-        "period_code": period_code.upper(),
-        "period_label": period_label,
-        "start_date": start_dt.isoformat(),
-        "end_date": end_dt.isoformat(),
-        "exigibilite": exig,
-        "excluded_unpaid_ca": round(excluded_unpaid_ca, 2),
-        "entries_count": len(entries),
+        "period_code": vat["period_code"],
+        "period_label": vat["period_label"],
+        "start_date": vat["start_date"].isoformat(),
+        "end_date": vat["end_date"].isoformat(),
+        "exigibilite": vat["exigibilite"],
+        "excluded_unpaid_ca": vat["excluded_unpaid_ca"],
+        "warnings": vat["warnings"],
+        "entries_count": vat["entries_count"],
         "by_rate": by_rate,
         "totals": {
-            "ca_ht": total_base,
-            "tva_theorique": total_theo,
-            "tva_collectee": tva_collectee_total,
-            "ecart_collectee": ecart_global,
-            "tva_deductible_abs": tva_ded_abs,
-            "tva_deductible_immo": tva_ded_immo,
-            "credit_tva_reporte": tva_credit_44567,
-            "tva_deductible_totale": tva_ded_total,
-            "tva_nette_a_payer": max(0.0, tva_nette),
-            "credit_tva_degage": abs(min(0.0, tva_nette)),
-            "tva_deja_declaree_4455": tva_declaree_4455,
+            "ca_ht": vat["ca_ht"],
+            "tva_theorique": vat["tva_theorique"],
+            "tva_collectee": vat["tva_collectee"],
+            "ecart_collectee": vat["ecart_collectee"],
+            "tva_deductible_abs": vat["tva_deductible_abs"],
+            "tva_deductible_immo": vat["tva_deductible_immo"],
+            "credit_tva_reporte": vat["credit_reporte"],
+            "tva_deductible_totale": vat["tva_deductible_totale"],
+            "tva_nette_a_payer": vat["tva_a_payer"],
+            "credit_tva_degage": vat["credit_tva"],
+            "tva_deja_declaree_4455": vat["tva_deja_declaree_4455"],
         },
         "is_locked": active_lock is not None,
         "active_lock": {

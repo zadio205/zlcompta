@@ -25,6 +25,7 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
   const [tab, setTab] = useState<'TXS' | 'RULES' | 'GATEWAYS'>('TXS')
   const [state, setState] = useState<any>(null)
   const [msg, setMsg] = useState('')
+  const [bankAccount, setBankAccount] = useState('512000')
   const [fmtType, setFmtType] = useState('CFONB120')
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [accountOverrides, setAccountOverrides] = useState<Record<number, string>>({})
@@ -110,10 +111,11 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
+    e.target.value = '' // permet de choisir à nouveau le même fichier corrigé
     if (!f) return
     setMsg('')
     try {
-      const res = await api.importBankStatement(company.id, fmtType, f)
+      const res = await api.importBankStatement(company.id, fmtType, f, bankAccount.trim() || '512000')
       setMsg(`Import ${res.report.format} : ${res.inserted} ligne(s) ajoutée(s), ${res.skipped_duplicates} doublon(s) ignoré(s).`)
       load()
     } catch (err: any) {
@@ -316,7 +318,10 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
                       <td className="px-3 py-2.5">
                         <div className="font-semibold text-[#14291a] dark:text-white">{t.label}</div>
                         <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                          <span className="text-[10px] text-[#7a8f7e]">{t.source_channel}</span>
+                          <span className="text-[10px] text-[#7a8f7e]">
+                            {t.source_channel}
+                            {(state.bank_accounts || []).length > 1 && ` • ${t.bank_account}`}
+                          </span>
                           {t.invoice_match && !t.reconciled && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-pistache-100 text-pistache-900 text-[10px] font-semibold">
                               <Link2 className="w-3 h-3" /> Correspondance : {t.invoice_match.label}
@@ -539,7 +544,22 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
               <Upload className="w-4 h-4 text-pistache-600" />
               Import manuel de relevé bancaire (CFONB 120, CAMT.053 XML, MT940, CSV) :
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1.5 text-xs">
+                Compte
+                <input
+                  list="comptes-banque"
+                  value={bankAccount}
+                  onChange={(e) => setBankAccount(e.target.value)}
+                  title="Compte 512 de la banque de ce relevé"
+                  className="w-24 num px-2.5 py-1.5 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs font-semibold"
+                />
+                <datalist id="comptes-banque">
+                  {(state.bank_accounts || []).map((b: any) => (
+                    <option key={b.account_num} value={b.account_num}>{b.account_label}</option>
+                  ))}
+                </datalist>
+              </label>
               <select
                 value={fmtType}
                 onChange={(e) => setFmtType(e.target.value)}

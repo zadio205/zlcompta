@@ -14,6 +14,7 @@ import {
   X,
   AlertTriangle,
 } from 'lucide-react'
+import { nextPeriod } from '../utils/fiscalYear'
 import { api, fmtEur } from '../api/client'
 import { Company, CompanyAssociate, FiscalYear } from '../types'
 
@@ -74,10 +75,13 @@ export const FicheClientPage: React.FC<Props> = ({ company, fy, onReloadCompanie
         internal_notes: p.internal_notes || '',
       })
       setAssociates(p.associates || [])
-      const maxYr = Math.max(...(p.fiscal_years || []).map((f: FiscalYear) => f.millesime), 2025)
-      setNewFyYear(String(maxYr + 1))
-      setNewFyStart(`${maxYr + 1}-01-01`)
-      setNewFyEnd(`${maxYr + 1}-12-31`)
+      const lastEnd = (p.fiscal_years || []).map((f: FiscalYear) => f.end_date).sort().pop()
+      if (lastEnd) {
+        const next = nextPeriod(lastEnd)
+        setNewFyYear(next.end.slice(0, 4))
+        setNewFyStart(next.start)
+        setNewFyEnd(next.end)
+      }
     } catch (err: any) {
       setErrMsg(err.message)
     }

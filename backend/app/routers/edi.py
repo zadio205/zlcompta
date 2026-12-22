@@ -175,8 +175,14 @@ def get_liasse(company_id: int, fiscal_year_id: int = Query(...), db: Session = 
 
 
 @router.get("/tva")
-def get_tva(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
-    return compute_tva_declaration(db, company_id, fiscal_year_id)
+def get_tva(
+    company_id: int,
+    fiscal_year_id: int = Query(...),
+    period_code: Optional[str] = None,
+    exigibilite: str = "DEBITS",
+    db: Session = Depends(get_db),
+):
+    return compute_tva_declaration(db, company_id, fiscal_year_id, period_code, exigibilite)
 
 
 @router.get("/transmissions")
@@ -218,6 +224,8 @@ def generate_edi(company_id: int, payload: EdiGenerateRequest, db: Session = Dep
         period_label=payload.period_label,
         tax_type=payload.tax_type,
         amount_override=payload.amount_override,
+        period_code=payload.period_code,
+        exigibilite=payload.exigibilite,
     )
     return {
         "id": tx.id,

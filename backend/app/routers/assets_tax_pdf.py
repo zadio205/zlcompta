@@ -23,7 +23,7 @@ from ..services.assets import (
     get_assets_full_overview,
     import_assets_from_tabular_file,
 )
-from ..services.closing import check_pre_closing, close_fiscal_year_and_open_next
+from ..services.closing import allocate_result, check_pre_closing, close_fiscal_year_and_open_next
 from ..services.edi import compute_liasse_fiscale, compute_tva_declaration
 from ..services.facturx import import_facturx_xml
 from ..services.pdf_engine import _eur, build_facturx_hybrid_pdf, build_table_pdf, extract_facturx_from_pdf
@@ -37,6 +37,7 @@ class AssetDisposalRequest(BaseModel):
     disposal_date: date
     disposal_price: float = 0.0
     disposal_type: str = "CESSION"
+    tva_rate: Optional[float] = None  # None : taux normal du dossier
 
 
 class TaxAdjustmentUpdate(BaseModel):
@@ -54,9 +55,10 @@ class TaxAdjustmentUpdate(BaseModel):
     cadeaux_clients: float = 0.0
 
 
-class CloseYearRequest(BaseModel):
-    reserve_legale_pct: float = 5.0
+class AllocateResultRequest(BaseModel):
+    assembly_date: date
     dividendes_amount: float = 0.0
+    reserve_legale_pct: float = 5.0
 
 
 # --- Rôles Locaux & Paramètres de Profil (avec photo de profil) ---
@@ -182,7 +184,7 @@ async def assets_import_file(
 @router.post("/companies/{company_id}/assets/{asset_id}/dispose")
 def asset_dispose(company_id: int, asset_id: int, payload: AssetDisposalRequest, db: Session = Depends(get_db)):
     return dispose_fixed_asset(
-        db, company_id, asset_id, payload.fiscal_year_id, payload.disposal_date, payload.disposal_price, payload.disposal_type
+        db, company_id, asset_id, payload.fiscal_year_id, payload.disposal_date, payload.disposal_price, payload.disposal_type, payload.tva_rate
     )
 
 
@@ -425,7 +427,6 @@ def get_pre_close(company_id: int, fiscal_year_id: int, db: Session = Depends(ge
 def post_close_year(
     company_id: int,
     fiscal_year_id: int,
-    payload: CloseYearRequest,
     x_zl_actor: Optional[str] = Header(default=None, alias="X-ZL-Actor"),
     x_zl_role: str = Header(default="EXPERT_COMPTABLE", alias="X-ZL-Role"),
     db: Session = Depends(get_db),
@@ -434,8 +435,25 @@ def post_close_year(
         db,
         company_id,
         fiscal_year_id,
-        reserve_legale_pct=payload.reserve_legale_pct,
-        dividendes_amount=payload.dividendes_amount,
         actor_name=x_zl_actor,
+        actor_role=x_zl_role,
+    )
+
+
+@router.post("/companies/{company_id}/fiscal-years/{fiscal_year_id}/allocate-result")
+def post_allocate_result(
+    company_id: int,
+    fiscal_year_id: int,
+    payload: AllocateResultRequest,
+    x_zl_role: str = Header(default="EXPERT_COMPTABLE", alias="X-ZL-Role"),
+    db: Session = Depends(get_db),
+):
+    return allocate_result(
+        db,
+        company_id,
+        fiscal_year_id,
+        assembly_date=payload.assembly_date,
+        dividendes_amount=payload.dividendes_amount,
+        reserve_legale_pct=payload.reserve_legale_pct,
         actor_role=x_zl_role,
     )

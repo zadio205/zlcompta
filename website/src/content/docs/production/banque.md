@@ -17,7 +17,11 @@ En haut de l'écran : **Solde comptable (512000)**, **Solde relevé bancaire**, 
 
 Onglet **Passerelles & Imports** :
 
-- importez un fichier : **CFONB 120**, **CAMT.053** (ISO 20022 XML), **MT940** (SWIFT) ou **CSV** bancaire.
+1. indiquez le **compte 512** de la banque concernée (512000 par défaut) ;
+2. choisissez le format : **CFONB 120**, **CAMT.053** (ISO 20022 XML), **MT940** (SWIFT) ou **CSV** bancaire ;
+3. choisissez le fichier.
+
+Pour un CSV, ZLCompta reconnaît les colonnes par leur titre : date, libellé, puis montant ou débit et crédit. Si une date ou un montant est illisible, l'import est refusé avec le numéro de la ligne. Un relevé importé deux fois n'ajoute pas de doublon.
 
 Les opérations arrivent dans l'onglet **Opérations**.
 

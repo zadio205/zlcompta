@@ -28,4 +28,4 @@ L'OD d'inventaire est générée en un clic.
 
 ## Amortissements
 
-Le registre calcule les dotations en **linéaire prorata temporis** et génère les écritures sur les comptes 681 / 28.
+Le registre calcule les dotations en **linéaire prorata temporis** et génère les écritures sur les comptes 681 / 28, en brouillard. Relancer le calcul n'ajoute que ce qui manque.

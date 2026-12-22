@@ -15,7 +15,11 @@ Cet écran gère le référentiel des tiers (comptes 411 et 401), la facturation
 
 ## Facturer
 
-Le cycle est **Devis → Facture Factur-X → Avoir**. Depuis la liste des documents : **Facturer**, marquer **Payée**, **Relancer** ou émettre un **Avoir**. Voir aussi [Factur-X PDF/A-3](../../revision/facturx/).
+Le cycle est **Devis → Facture Factur-X → Avoir**. Depuis la liste des documents : **Facturer**, marquer **Payée**, **Relancer** ou émettre un **Avoir**. 
+
+Le numéro est donné par ZLCompta, dans une suite sans trou par année et par type : `DEV-2026-0001`, `FAC-2026-0001`, `AV-2026-0001`. Un devis se facture une seule fois. Un avoir passe l'écriture inverse de la facture et se lettre avec elle.
+
+Voir aussi [Factur-X PDF/A-3](../../revision/facturx/).
 
 ## Balance âgée
 

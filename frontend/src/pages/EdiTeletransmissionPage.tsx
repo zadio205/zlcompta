@@ -23,6 +23,7 @@ import {
   Sparkles,
   Search,
 } from 'lucide-react'
+import { tvaPeriodCode, tvaPeriods } from '../utils/fiscalYear'
 import { api, fmtEur } from '../api/client'
 import { LiasseZoneDrawer } from '../components/LiasseZoneDrawer'
 import {
@@ -93,6 +94,8 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
 
   // États complémentaires (TVA, Paiement, Transmissions, Millésimes)
   const [tva, setTva] = useState<any>(null)
+  const [tvaPeriod, setTvaPeriod] = useState('') // vide : dernière période terminée
+  const [tvaExig, setTvaExig] = useState<'DEBITS' | 'ENCAISSEMENTS'>('DEBITS')
   const [transmissions, setTransmissions] = useState<EdiTransmission[]>([])
   const [millesimes, setMillesimes] = useState<any[]>([])
   const [editingYear, setEditingYear] = useState<number | null>(null)
@@ -164,17 +167,30 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
   }
 
   const loadMeta = async () => {
-    const [t, txs, m] = await Promise.all([
-      api.getTva(company.id, fy.id),
+    const [txs, m] = await Promise.all([
       api.listEdiGatewayTransmissions(company.id),
       api.listMillesimesV2(),
     ])
-    setTva(t)
     setTransmissions(txs)
     setMillesimes(m)
     const maxY = Math.max(...m.map((x: any) => x.millesime), 2026)
     setCloneToYear(String(maxY + 1))
   }
+
+  useEffect(() => {
+    setTvaPeriod('')
+  }, [company.id, fy.id])
+
+  useEffect(() => {
+    let current = true
+    api
+      .getTva(company.id, fy.id, tvaPeriod, tvaExig)
+      .then((t) => current && setTva(t))
+      .catch((err) => current && tvaPeriod && setErrMsg(err.message))
+    return () => {
+      current = false
+    }
+  }, [company.id, fy.id, tvaPeriod, tvaExig])
 
   useEffect(() => {
     loadMeta()
@@ -376,7 +392,9 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
       const tx = await api.generateEdi(company.id, {
         fiscal_year_id: fy.id,
         procedure,
-        period_label: procedure === 'EDI-TVA' ? `Période ${fy.millesime}` : fy.label,
+        period_label: fy.label,
+        period_code: tva?.period_code,
+        exigibilite: tvaExig,
         tax_type: payTaxType,
         amount_override: payAmount ? parseFloat(payAmount) : undefined,
       })
@@ -1159,7 +1177,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
             <div>
               <h2 className="text-sm font-bold flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4 text-pistache-600" />
-                Déclaration {tva.form}
+                Déclaration {tva.form}, {tva.period_label}
               </h2>
               <p className="text-xs text-[#5c7361]">
                 TVA collectée : <strong className="num">{fmtEur(tva.tva_collectee)}</strong> • Déductible :{' '}
@@ -1171,14 +1189,45 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
               onClick={() => handleGenerateLegacy('EDI-TVA')}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white text-xs font-semibold cursor-pointer"
             >
-              <Send className="w-3.5 h-3.5" /> Transmettre EDI-TVA ({tva.tva_regime})
+              <Send className="w-3.5 h-3.5" /> Générer le fichier EDI-TVA
             </button>
           </div>
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <label className="flex items-center gap-1.5 font-semibold">
+              Période
+              <select
+                value={tvaPeriod || tvaPeriodCode(tva.period_code, fy)}
+                onChange={(e) => setTvaPeriod(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+              >
+                {tvaPeriods(fy).map((p) => (
+                  <option key={p.code} value={p.code}>{p.label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5 font-semibold">
+              TVA due
+              <select
+                value={tvaExig}
+                onChange={(e) => setTvaExig(e.target.value as 'DEBITS' | 'ENCAISSEMENTS')}
+                className="px-2.5 py-1.5 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+              >
+                <option value="DEBITS">à la facture (débits)</option>
+                <option value="ENCAISSEMENTS">au règlement (encaissements)</option>
+              </select>
+            </label>
+          </div>
+          {(tva.warnings || []).map((w: string) => (
+            <div key={w} className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 text-xs text-amber-900 dark:text-amber-200">
+              {w}
+            </div>
+          ))}
           <table className="w-full text-xs">
             <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase text-[#5c7361]">
               <tr>
                 <th className="px-3 py-2 text-left w-20">Ligne</th>
                 <th className="px-3 py-2 text-left">Libellé officiel DGFiP</th>
+                <th className="px-3 py-2 text-right">Base HT</th>
                 <th className="px-3 py-2 text-right">Montant</th>
               </tr>
             </thead>
@@ -1187,6 +1236,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                 <tr key={l.code}>
                   <td className="px-3 py-2 num font-bold text-pistache-800 dark:text-pistache-300">{l.code}</td>
                   <td className="px-3 py-2">{l.label}</td>
+                  <td className="px-3 py-2 num text-right">{l.base === undefined ? '' : fmtEur(l.base)}</td>
                   <td className="px-3 py-2 num text-right font-semibold">{fmtEur(l.amount)}</td>
                 </tr>
               ))}
