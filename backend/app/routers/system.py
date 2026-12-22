@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from ..database import BACKUPS_DIR, DATA_DIR, DB_PATH, Base, SessionLocal, engine, get_db
 from ..models import Company, GedDocument, JournalEntry
 from ..seed import ensure_default_users, seed_demo_companies
+from ..services.data_checkup import run_checkup
 
 APP_VERSION = "0.0.2"
 
@@ -188,6 +189,19 @@ def system_info(db: Session = Depends(get_db)):
         "last_backup": backups[0] if backups else None,
         "backups": backups[:15],
     }
+
+
+@router.get("/data-checkup")
+def get_data_checkup(db: Session = Depends(get_db)):
+    """Données supposées par d'anciennes versions, à corriger ou à vérifier (aucune modification)."""
+    return run_checkup(db)
+
+
+@router.post("/data-checkup/clean")
+def clean_data_checkup(db: Session = Depends(get_db)):
+    safety_backup = _create_local_snapshot(prefix="zlcompta-avant-correction")
+    report = run_checkup(db, clean=True)
+    return {**report, "safety_backup": safety_backup["filename"]}
 
 
 @router.post("/seed-demo")

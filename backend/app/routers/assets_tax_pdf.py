@@ -433,7 +433,7 @@ def post_close_year(
     company_id: int,
     fiscal_year_id: int,
     payload: CloseYearRequest,
-    x_zl_actor: str = Header(default="Claire Moreau (EC)", alias="X-ZL-Actor"),
+    x_zl_actor: Optional[str] = Header(default=None, alias="X-ZL-Actor"),
     x_zl_role: str = Header(default="EXPERT_COMPTABLE", alias="X-ZL-Role"),
     db: Session = Depends(get_db),
 ):

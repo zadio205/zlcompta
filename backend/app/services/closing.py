@@ -7,6 +7,7 @@ Moteur de Clôture d'Exercice Réelle, Affectation du Résultat & Génération d
 - Affectation du résultat (Réserve légale 5% plafonnée à 10% capital, Autres réserves, RAN, Dividendes 457000)
 """
 from datetime import date, datetime
+from typing import Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ..millesimes import get_millesime
@@ -55,7 +56,7 @@ def close_fiscal_year_and_open_next(
     fiscal_year_id: int,
     reserve_legale_pct: float = 5.0,
     dividendes_amount: float = 0.0,
-    actor_name: str = "Claire Moreau (EC)",
+    actor_name: Optional[str] = None,
     actor_role: str = "EXPERT_COMPTABLE",
 ) -> dict:
     if actor_role != "EXPERT_COMPTABLE":

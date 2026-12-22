@@ -18,9 +18,10 @@ from datetime import date, datetime
 from typing import List, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
-from ..models import BankConnection, BankRule, BankTransaction
+from ..models import BankConnection, BankRule, BankTransaction, Company
 from ..schemas import JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
+from .cabinet import is_demo_company
 
 OVERPUNCH_POS = {"{": "0", "A": "1", "B": "2", "C": "3", "D": "4", "E": "5", "F": "6", "G": "7", "H": "8", "I": "9"}
 OVERPUNCH_NEG = {"}": "0", "J": "1", "K": "2", "L": "3", "M": "4", "N": "5", "O": "6", "P": "7", "Q": "8", "R": "9"}
@@ -264,10 +265,25 @@ def ingest_bank_transactions(
     return {"inserted": inserted, "skipped_duplicates": skipped}
 
 
+def ensure_simulation_allowed(db: Session, company_id: int, conn: BankConnection) -> None:
+    """Les mouvements simulés sont réservés aux dossiers de démonstration."""
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if conn.mode == "SIMULATOR" and is_demo_company(company):
+        return
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            "La synchronisation bancaire automatique n'est pas encore disponible : aucun mouvement n'a été importé. "
+            "Importez le relevé de la banque (CFONB 120, CAMT.053, MT940 ou CSV) dans l'onglet Passerelles."
+        ),
+    )
+
+
 def sync_powens_gateway(db: Session, company_id: int, connection_id: int) -> dict:
     conn = db.query(BankConnection).filter(BankConnection.id == connection_id, BankConnection.company_id == company_id).first()
     if not conn:
         raise HTTPException(status_code=404, detail="Connexion Powens introuvable.")
+    ensure_simulation_allowed(db, company_id, conn)
     # Simulateur Powens réaliste (inclut une opération coming=true et des opérations comptabilisées)
     sim_txs = [
         {
@@ -302,20 +318,21 @@ def sync_powens_gateway(db: Session, company_id: int, connection_id: int) -> dic
     conn.last_sync_at = datetime.utcnow()
     conn.bank_balance = 109450.00
     db.commit()
-    return {"provider": "POWENS", "mode": conn.mode, "webview_url": f"https://webview.powens.com/fr/connect?domain={conn.config_domain or 'sandbox.biapi.pro'}&connector_uuids=338178e6-3d01-564f-9a7b-52ca442459bf", **res}
+    return {"provider": "POWENS", "mode": conn.mode, "simulation": True, "webview_url": f"https://webview.powens.com/fr/connect?domain={conn.config_domain or 'sandbox.biapi.pro'}&connector_uuids=338178e6-3d01-564f-9a7b-52ca442459bf", **res}
 
 
 def sync_ebics_jedeclare_gateway(db: Session, company_id: int, connection_id: int) -> dict:
     conn = db.query(BankConnection).filter(BankConnection.id == connection_id, BankConnection.company_id == company_id).first()
     if not conn:
         raise HTTPException(status_code=404, detail="Connexion EBICS jedeclare introuvable.")
+    ensure_simulation_allowed(db, company_id, conn)
     cfonb_raw = build_sample_cfonb120_jedeclare(conn.iban)
     txs, report = parse_cfonb120(cfonb_raw)
     res = ingest_bank_transactions(db, company_id, conn.id, conn.iban, txs)
     conn.last_sync_at = datetime.utcnow()
     conn.bank_balance = report["new_balance_eur"]
     db.commit()
-    return {"provider": "EBICS_JEDECLARE", "mode": conn.mode, "statement_report": report, **res}
+    return {"provider": "EBICS_JEDECLARE", "mode": conn.mode, "simulation": True, "statement_report": report, **res}
 
 
 def book_bank_transaction(db: Session, company_id: int, tx_id: int, fiscal_year_id: int, target_account: str | None = None) -> dict:
@@ -484,6 +501,7 @@ def get_bank_reconciliation_state(db: Session, company_id: int, fiscal_year_id: 
                 "id": c.id,
                 "provider": c.provider,
                 "mode": c.mode,
+                "simulation": c.mode == "SIMULATOR",
                 "bank_name": c.bank_name,
                 "iban": c.iban,
                 "config_domain": c.config_domain,

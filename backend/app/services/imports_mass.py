@@ -1029,11 +1029,11 @@ def reprise_dossier_from_fec(
         final_system = (tax_system or insee.get("tax_system") or "IS").strip()
         final_tva_reg = (tva_regime or insee.get("tva_regime") or "CA3_MENSUEL").strip()
         final_addr = (address or insee.get("address") or "").strip()
-        final_cp = (postal_code or insee.get("postal_code") or "75008").strip()
-        final_city = (city or insee.get("city") or "Paris").strip()
+        final_cp = (postal_code or insee.get("postal_code") or "").strip()
+        final_city = (city or insee.get("city") or "").strip()
         final_ape = (ape_code or insee.get("ape_code") or "6201Z").strip()
         final_dir = (director_name or insee.get("director_name") or "").strip()
-        final_siret = str(insee.get("siret") or f"{clean_siren}00018")[:14]
+        final_siret = str(insee.get("siret") or "")[:14]
         rof_is = (
             "BNC1"
             if final_regime == "BNC"

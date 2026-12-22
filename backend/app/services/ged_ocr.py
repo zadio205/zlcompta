@@ -541,7 +541,7 @@ def book_ged_documents_batch(
     company_id: int,
     fiscal_year_id: int,
     items: List[dict],
-    actor_name: str = "Claire Moreau (Expert-Comptable)",
+    actor_name: Optional[str] = None,
 ) -> dict:
     """
     Comptabilise en lot plusieurs factures OCR sélectionnées :
@@ -919,7 +919,7 @@ def audit_and_fix_ged_directions(
     company_id: int,
     apply_fix: bool = False,
     doc_ids: Optional[List[int]] = None,
-    actor_name: str = "Claire Moreau (Expert-Comptable)",
+    actor_name: Optional[str] = None,
 ) -> dict:
     """
     Audite et corrige les pièces GED dont le sens (Achat vs Vente), la catégorie, le tiers ou le montant

@@ -70,7 +70,7 @@ export const FicheClientPage: React.FC<Props> = ({ company, fy, onReloadCompanie
         sie_name: p.sie_name || '',
         mission_type: p.mission_type || 'PRESENTATION',
         mission_fee_annual: p.mission_fee_annual ?? 0,
-        kyc_status: p.kyc_status || 'VALIDE',
+        kyc_status: p.kyc_status || 'A_COMPLETER',
         internal_notes: p.internal_notes || '',
       })
       setAssociates(p.associates || [])
@@ -304,9 +304,9 @@ export const FicheClientPage: React.FC<Props> = ({ company, fy, onReloadCompanie
           </div>
         </div>
         <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-3.5">
-          <div className="text-[11px] text-[#5c7361]">Dernier dépôt EDI-TDFC</div>
+          <div className="text-[11px] text-[#5c7361]">Dernier fichier EDI</div>
           <div className="num text-sm font-bold mt-1 truncate">
-            {profile.stats?.last_edi_status ? `${profile.stats.last_edi_status} (${profile.stats.last_edi_ref})` : 'Aucun dépôt'}
+            {profile.stats?.last_edi_status ? `${profile.stats.last_edi_label || profile.stats.last_edi_status} (${profile.stats.last_edi_ref})` : 'Aucun fichier'}
           </div>
         </div>
       </div>
@@ -666,6 +666,13 @@ export const FicheClientPage: React.FC<Props> = ({ company, fy, onReloadCompanie
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
+                  {associates.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-3 text-[#5c7361]">
+                        Aucun associé renseigné. Ils sont repris dans le tableau 2059-F et l'annexe.
+                      </td>
+                    </tr>
+                  )}
                   {associates.map((a, idx) => (
                     <tr key={idx}>
                       <td className="px-2 py-1.5">

@@ -125,7 +125,7 @@ class MockEdiAdapter(EdiProvider):
             external_tracking_id=tracking_id,
             status="SUBMITTED",
             submitted_at=now,
-            message=f"Télétransmission simulée acceptée pour dépôt DGFiP ({len(payload.forms)} formulaires).",
+            message=f"Simulation terminée, rien n'a été envoyé à la DGFiP ({len(payload.forms)} formulaires).",
             raw_response={"tracking_id": tracking_id, "simulate_outcome": simulate_outcome},
         )
 
@@ -178,7 +178,7 @@ class MockEdiAdapter(EdiProvider):
             rightMargin=16 * mm,
             topMargin=16 * mm,
             bottomMargin=16 * mm,
-            title=f"Accusé de Réception EDI-TDFC - {external_tracking_id}",
+            title=f"Simulation EDI-TDFC (aucun envoi) - {external_tracking_id}",
         )
         styles = getSampleStyleSheet()
         title_s = ParagraphStyle("t", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=13, textColor=colors.white)
@@ -187,7 +187,7 @@ class MockEdiAdapter(EdiProvider):
 
         story = []
         hdr = Table(
-            [[Paragraph("<b>ACCUSÉ DE RÉCEPTION EDI-TDFC (SIMULATEUR LOCAL ZLCOMPTA)</b>", title_s)]],
+            [[Paragraph("<b>SIMULATION EDI-TDFC : AUCUN ENVOI À LA DGFIP</b>", title_s)]],
             colWidths=[178 * mm],
         )
         hdr.setStyle(TableStyle([
@@ -201,12 +201,12 @@ class MockEdiAdapter(EdiProvider):
 
         rows = [
             [Paragraph("<b>Identifiant de suivi partenaire</b>", bold_s), Paragraph(external_tracking_id, sub_s)],
-            [Paragraph("<b>Statut DGFiP</b>", bold_s), Paragraph(f"<b>{st.status}</b>", bold_s)],
-            [Paragraph("<b>Référence Accusé DGFiP</b>", bold_s), Paragraph(st.dgfip_ack_ref or "N/A", sub_s)],
+            [Paragraph("<b>Statut simulé</b>", bold_s), Paragraph(f"<b>{st.status}</b>", bold_s)],
+            [Paragraph("<b>Référence simulée</b>", bold_s), Paragraph(st.dgfip_ack_ref or "N/A", sub_s)],
             [Paragraph("<b>Déclarant</b>", bold_s), Paragraph(str(declarant.get("name", "Dossier ZLCompta")), sub_s)],
             [Paragraph("<b>SIREN / ROF</b>", bold_s), Paragraph(f"{declarant.get('siren', '—')} / {declarant.get('rof', '—')}", sub_s)],
             [Paragraph("<b>Millésime / Famille</b>", bold_s), Paragraph(f"{payload.get('millesime', '—')} / {payload.get('form_type', '—')}", sub_s)],
-            [Paragraph("<b>Formulaires transmis</b>", bold_s), Paragraph(", ".join(sorted((payload.get("forms") or {}).keys())) or "—", sub_s)],
+            [Paragraph("<b>Formulaires testés</b>", bold_s), Paragraph(", ".join(sorted((payload.get("forms") or {}).keys())) or "—", sub_s)],
             [Paragraph("<b>Horodatage UTC</b>", bold_s), Paragraph(st.updated_at.strftime("%d/%m/%Y %H:%M:%S UTC"), sub_s)],
             [Paragraph("<b>Empreinte SHA-256 (AUTACK simulé)</b>", bold_s), Paragraph(digest, sub_s)],
         ]

@@ -14,12 +14,12 @@ export const GouvernanceV3Page: React.FC<Props> = ({ company, fy }) => {
   const [msg, setMsg] = useState('')
 
   // NDF/IK form
-  const [emp, setEmp] = useState('Sophie Laurent')
+  const [emp, setEmp] = useState('')
   const [expType, setExpType] = useState<'IK' | 'REPAS' | 'HOTEL'>('IK')
-  const [desc, setDesc] = useState('Trajet client Lyon ↔ Annecy')
-  const [km, setKm] = useState('145')
+  const [desc, setDesc] = useState('')
+  const [km, setKm] = useState('')
   const [cv, setCv] = useState('5')
-  const [ttc, setTtc] = useState('95')
+  const [ttc, setTtc] = useState('')
 
   // LAB interactive state
   const [labForm, setLabForm] = useState<any>(null)
@@ -358,8 +358,14 @@ export const GouvernanceV3Page: React.FC<Props> = ({ company, fy }) => {
                 <ShieldCheck className="w-4 h-4 text-pistache-600" /> Questionnaire Interactif LAB / KYC (Norme OEC / TRACFIN)
               </h2>
               <p className="text-xs text-[#5c7361]">
-                Niveau de vigilance : <strong className="text-pistache-700">{data.lab.vigilance_level}</strong> • Score de risque :{' '}
-                <strong className="num">{data.lab.risk_score} / 100</strong>
+                {data.lab.vigilance_level === 'A_EVALUER' ? (
+                  <strong className="text-amber-700">À évaluer : remplissez le questionnaire puis enregistrez.</strong>
+                ) : (
+                  <>
+                    Niveau de vigilance : <strong className="text-pistache-700">{data.lab.vigilance_level}</strong> • Score de risque :{' '}
+                    <strong className="num">{data.lab.risk_score} / 100</strong>
+                  </>
+                )}
               </p>
             </div>
             <div className="flex gap-2">

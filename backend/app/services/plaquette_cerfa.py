@@ -19,7 +19,9 @@ from sqlalchemy.orm import Session
 from ..millesimes import compute_is_french, get_millesime, list_millesimes, load_modular_schemas
 from ..models import Company, EdiTransmission, FiscalYear, FixedAsset
 from .accounting import compute_financial_statements, compute_trial_balance
+from .cabinet import accountant_display_name, company_associates, company_legal_context
 from .edi import compute_liasse_fiscale
+from .edi.transmission_status import STATUS_GENERATED
 from .liasse.builder import load_persisted_zone_overrides
 from .liasse_engine import evaluate_liasse_from_millesime, validate_selected_forms_or_raise
 from .paf import append_audit_block
@@ -38,6 +40,25 @@ def _eur(v: float) -> str:
 
 def _eur2(v: float) -> str:
     return f"{v:,.2f} €".replace(",", " ").replace(".", ",")
+
+
+def _associate_rows(company: Company) -> List[dict]:
+    """Lignes du 2059-F : les associés saisis dans la fiche client, et eux seuls."""
+    rows = []
+    for idx, a in enumerate(company_associates(company), start=1):
+        name = str(a.get("name") or "").strip()
+        if not name:
+            continue
+        role = str(a.get("role") or "").strip()
+        pct = float(a.get("shares_pct") or 0.0)
+        amount = float(a.get("capital_amount") or 0.0) or round(float(company.capital_social or 0.0) * pct / 100.0, 2)
+        rows.append({
+            "code": f"F{idx}",
+            "label": f"{name} ({role})" if role else name,
+            "value": amount,
+            "cols": [f"{pct:.1f} %".replace(".", ","), str(a.get("shares_count") or ""), _eur(amount)],
+        })
+    return rows or [{"code": "F1", "label": "Associés à renseigner dans la fiche client", "value": 0.0, "cols": ["", "", ""]}]
 
 
 def _compute_form_data_map(
@@ -67,10 +88,7 @@ def _compute_form_data_map(
 
     adj = tax_bundle["adjustments"]
     company_ctx = {
-        "owner_summary": f"Associé / Dirigeant principal — {company.name}",
-        "owner_pct": 100.0,
-        "capital_social": float(company.capital_social or 0.0),
-        "subsidiaries_note": "Néant — aucune filiale détenue à ≥ 10 %",
+        **company_legal_context(db, company),
     }
     persisted_ov, persisted_meta = load_persisted_zone_overrides(db, company.id, fy.id, eff_millesime)
     engine_res = evaluate_liasse_from_millesime(
@@ -165,7 +183,7 @@ def _compute_form_data_map(
                 {"code": "H2", "label": "Rémunérations personnel & dirigeants", "value": cr["charges_personnel"], "cols": [_eur(cr["charges_personnel"])]},
                 {"code": "I1", "label": "Frais de réception / restaurant (2067-SD)", "value": adj.get("frais_reception", 0.0), "cols": [_eur(adj.get("frais_reception", 0.0))]},
                 {"code": "I2", "label": "Cadeaux de toute nature (2067-SD)", "value": adj.get("cadeaux_clients", 0.0), "cols": [_eur(adj.get("cadeaux_clients", 0.0))]},
-                {"code": "J1", "label": "Nom et adresse du comptable / OGA", "value": 0.0, "cols": ["Cabinet ZLCompta — Claire Moreau (EC)"]},
+                {"code": "J1", "label": "Nom et adresse du comptable / OGA", "value": 0.0, "cols": [accountant_display_name(db, company) or "À renseigner"]},
             ],
         },
         "2031-SD": {
@@ -277,17 +295,15 @@ def _compute_form_data_map(
                 {"code": "OA", "label": "Chiffre d'affaires de référence CVAE", "value": cr["chiffre_affaires"], "cols": [_eur(cr["chiffre_affaires"])]},
                 {"code": "ON", "label": "Consommations en provenance de tiers", "value": round(cr["achats_consommes"] + cr["autres_achats_charges_externes"], 2), "cols": [_eur(cr["achats_consommes"] + cr["autres_achats_charges_externes"])]},
                 {"code": "SA", "label": "VALEUR AJOUTÉE PRODUITE", "value": sig["valeur_ajoutee"], "is_total": True, "cols": [_eur(sig["valeur_ajoutee"])]},
-                {"code": "YP", "label": "Effectif moyen du personnel (ETP)", "value": 4.0, "cols": ["4 ETP"]},
+                {"code": "YP", "label": "Effectif moyen du personnel (ETP)", "value": float(adj.get("effectif_moyen") or 0), "cols": [f"{adj.get('effectif_moyen') or 0} ETP"]},
             ],
         },
         "2059-F-SD": {
             "summary_value": f"Capital {_eur(company.capital_social)}",
             "columns": ["Associé / Actionnaire", "Détention %", "Nombre de parts / actions", "Montant détenu"],
-            "rows": [
-                {"code": "F1", "label": "M. Jean-Luc Moreau (Président / Associé unique)", "value": company.capital_social, "cols": ["100,0 %", "1 000", _eur(company.capital_social)]},
-            ],
+            "rows": _associate_rows(company),
         },
-        "2059-G-SD": {"summary_value": "Aucune filiale", "columns": ["Case", "Filiales et participations (2059-G-SD)", "Info"], "rows": [{"code": "G1", "label": "Participations ≥ 10 % détenues à la clôture", "value": 0.0, "cols": ["Néant"]}]},
+        "2059-G-SD": {"summary_value": "Non renseigné", "columns": ["Case", "Filiales et participations (2059-G-SD)", "Info"], "rows": [{"code": "G1", "label": "Participations ≥ 10 % détenues à la clôture", "value": 0.0, "cols": ["Aucune filiale renseignée dans le dossier"]}]},
     }
 
     # Injection 100 % dynamique de tous les tableaux déclarés dans `millesime["tables_schema"]`
@@ -797,15 +813,6 @@ def send_selected_forms_edi_tdfc(
     segments.append(f"UNZ+1+{ref}'")
     payload = "\n".join(segments)
 
-    sig_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32].upper()
-    contrl = (
-        f"UNH+2+CONTRL:D:00B:UN'\n"
-        f"UCI+{ref}+{company.siren}:14+DGFIP:14+7'\n"
-        f"FTX+ACB+++ACCUSE RECEPTION DGFIP OK - {len(edi_forms)} FORMULAIRES TDFC MILLESIME {fy.millesime}'\n"
-        f"UNT+4+2'"
-    )
-    autack = f"AUTACK+SHA256+{sig_hash}+PARTENAIRE_EDI_DGFIP_{fy.millesime}'"
-
     form_codes_summary = ", ".join(f["code"] for f in edi_forms[:4]) + (f" (+{len(edi_forms)-4})" if len(edi_forms) > 4 else "")
     tx = EdiTransmission(
         company_id=company_id,
@@ -814,11 +821,9 @@ def send_selected_forms_edi_tdfc(
         procedure="EDI-TDFC",
         form_code=f"{len(edi_forms)} formulaires : {form_codes_summary}"[:60],
         period_label=fy.label,
-        status="ACCEPTE_DGFIP",
+        status=STATUS_GENERATED,  # aucun envoi : le fichier reste sur ce poste
         interchange_ref=ref,
         edifact_payload=payload,
-        contrl_ack=contrl,
-        autack_signature=autack,
         amount_due=0.0,
     )
     db.add(tx)
@@ -828,9 +833,9 @@ def send_selected_forms_edi_tdfc(
     append_audit_block(
         db,
         company_id,
-        "EDI_TDFC_PLAQUETTE",
+        "EDI_TDFC_GENERATION",
         ref,
-        {"ref": ref, "forms": [f["code"] for f in edi_forms], "autack": sig_hash},
+        {"ref": ref, "forms": [f["code"] for f in edi_forms], "sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(), "status": STATUS_GENERATED},
     )
     db.commit()
     return tx

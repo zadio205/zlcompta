@@ -24,6 +24,7 @@ from ..models import (
 )
 from ..pcg_data import DEFAULT_JOURNALS, PCG_2025_ACCOUNTS
 from ..schemas import CompanyCreate, CompanyOut, CompanyUpdate, FiscalYearCreate, FiscalYearOut
+from ..services.edi.transmission_status import transmission_kind, transmission_label
 from ..services.imports_mass import preview_fec_bytes, reprise_dossier_from_fec
 from ..services.paf import append_audit_block
 
@@ -43,16 +44,6 @@ def _serialize_company_profile(db: Session, company: Company) -> dict:
         associates = json.loads(company.associates_json or "[]")
     except Exception:
         associates = []
-    if not associates:
-        associates = [
-            {
-                "name": company.director_name or f"Dirigeant principal — {company.name}",
-                "role": "Président" if company.legal_form == "SAS" else "Gérant",
-                "shares_pct": 100.0,
-                "shares_count": 1000,
-                "capital_amount": float(company.capital_social or 0.0),
-            }
-        ]
     entries_count = db.query(JournalEntry).filter(JournalEntry.company_id == company.id).count()
     parties_count = db.query(ThirdParty).filter(ThirdParty.company_id == company.id).count()
     last_edi = (
@@ -68,6 +59,8 @@ def _serialize_company_profile(db: Session, company: Company) -> dict:
         "third_parties_count": parties_count,
         "fiscal_years_count": len(company.fiscal_years),
         "last_edi_status": last_edi.status if last_edi else None,
+        "last_edi_label": transmission_label(last_edi) if last_edi else None,
+        "last_edi_kind": transmission_kind(last_edi) if last_edi else None,
         "last_edi_ref": (last_edi.external_tracking_id or last_edi.interchange_ref) if last_edi else None,
     }
     return out
@@ -250,6 +243,8 @@ def get_cabinet_portfolio(db: Session = Depends(get_db)):
                 "draft_entries": draft_entries,
                 "overdue_invoices": overdue_invoices,
                 "last_edi_status": last_edi.status if last_edi else None,
+                "last_edi_label": transmission_label(last_edi) if last_edi else None,
+                "last_edi_kind": transmission_kind(last_edi) if last_edi else None,
                 "last_edi_type": last_edi.flow_type if last_edi else None,
             }
         )
@@ -371,7 +366,7 @@ def update_company_profile(company_id: int, payload: CompanyUpdate, db: Session 
 
     if "siret" in updates and updates["siret"] is not None:
         clean_siret = "".join(ch for ch in updates["siret"] if ch.isdigit())
-        if len(clean_siret) != 14:
+        if clean_siret and len(clean_siret) != 14:
             raise HTTPException(status_code=400, detail="Le SIRET doit contenir exactement 14 chiffres.")
         updates["siret"] = clean_siret
 

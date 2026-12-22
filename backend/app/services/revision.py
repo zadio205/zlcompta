@@ -13,6 +13,7 @@ from datetime import date, datetime
 from typing import List, Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from ..actor import current_actor_name
 from ..models import Account, AccountRevisionState, EntryLine, FiscalYear, JournalEntry, RevisionCycle
 from ..schemas import CutoffCreateRequest, JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
@@ -663,7 +664,7 @@ def generate_tva_od(
     mode: str = "CA3",
     period_label: Optional[str] = None,
     od_date: Optional[date] = None,
-    actor_name: str = "Claire Moreau (Expert-Comptable)",
+    actor_name: Optional[str] = None,
 ) -> dict:
     """
     Génère en 1 clic une écriture d'OD de TVA équilibrée et scellée PAF :
@@ -997,7 +998,7 @@ def update_account_revision_state(
     note: Optional[str] = None,
     client_question: Optional[str] = None,
     client_answer: Optional[str] = None,
-    reviewed_by: str = "Claire Moreau (EC)",
+    reviewed_by: Optional[str] = None,
     comp_aux_num: Optional[str] = None,
 ) -> dict:
     skey = _state_key(account_num, comp_aux_num)
@@ -1025,7 +1026,7 @@ def update_account_revision_state(
         st.client_question = client_question
     if client_answer is not None:
         st.client_answer = client_answer
-    st.reviewed_by = reviewed_by
+    st.reviewed_by = current_actor_name(reviewed_by)
     st.updated_at = datetime.utcnow()
     db.commit()
     return {"account_num": account_num, "comp_aux_num": comp_aux_num, "status": st.status, "reviewed_by": st.reviewed_by}

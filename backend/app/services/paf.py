@@ -1,7 +1,9 @@
 import hashlib
 import json
 from datetime import datetime
+from typing import Optional
 from sqlalchemy.orm import Session
+from ..actor import current_actor_name, current_actor_role
 from ..models import AuditChainBlock
 
 
@@ -11,9 +13,11 @@ def append_audit_block(
     event_type: str,
     reference: str,
     payload: dict,
-    actor_name: str = "Claire Moreau (EC)",
-    actor_role: str = "EXPERT_COMPTABLE",
+    actor_name: Optional[str] = None,
+    actor_role: Optional[str] = None,
 ) -> AuditChainBlock:
+    actor_name = current_actor_name(actor_name)
+    actor_role = current_actor_role(actor_role)
     last_block = (
         db.query(AuditChainBlock)
         .filter(AuditChainBlock.company_id == company_id)

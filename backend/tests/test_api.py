@@ -418,7 +418,8 @@ def test_plaquette_cerfa_selective_and_annual_millesime_update():
         )
         assert r_edi.status_code == 200
         tx = r_edi.json()
-        assert tx["procedure"] == "EDI-TDFC" and tx["status"] == "ACCEPTE_DGFIP"
+        assert tx["procedure"] == "EDI-TDFC" and tx["status"] == "GENERE_NON_TRANSMIS"
+        assert tx["transmission_kind"] == "NON_TRANSMIS" and not tx["contrl_ack"]
         assert "RFF+ROF:IS1" in tx["edifact_payload"]
         assert "GIS+2065      :TDFC:2025" in tx["edifact_payload"]
         assert "GIS+2050      :TDFC:2025" in tx["edifact_payload"]
