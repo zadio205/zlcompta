@@ -1,10 +1,10 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import BankConnection, BankRule, Company
+from ..schemas import ApiModel
 from ..services.banking import (
     apply_bank_rules_to_pending,
     book_bank_transaction,
@@ -25,7 +25,7 @@ from ..services.pdf_engine import _eur, build_table_pdf
 router = APIRouter(prefix="/api/companies/{company_id}/banking", tags=["Banque (Powens & EBICS jedeclare)"])
 
 
-class ConnectionCreate(BaseModel):
+class ConnectionCreate(ApiModel):
     provider: str  # POWENS, EBICS_JEDECLARE
     mode: str = "SIMULATOR"  # SIMULATOR, LIVE
     bank_name: str
@@ -35,20 +35,20 @@ class ConnectionCreate(BaseModel):
     config_client_id: str = ""
 
 
-class RuleCreate(BaseModel):
+class RuleCreate(ApiModel):
     keyword: str
     target_account: str
     tva_rate: float = 20.0
     label_override: str = ""
 
 
-class BatchBookItem(BaseModel):
+class BatchBookItem(ApiModel):
     tx_id: int
     target_account: Optional[str] = None
     matched_doc_id: Optional[int] = None
 
 
-class BatchBookRequest(BaseModel):
+class BatchBookRequest(ApiModel):
     fiscal_year_id: int
     items: List[BatchBookItem]
 

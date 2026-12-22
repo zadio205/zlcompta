@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -351,7 +352,7 @@ def _parse_amount_fr(raw: str) -> Optional[float]:
     s = re.sub(r"[\s\u00a0\u202f]", "", raw or "").replace(",", ".")
     try:
         val = float(s)
-        return round(val, 2) if val >= 0 else None
+        return round(val, 2) if 0 <= val < math.inf else None
     except ValueError:
         return None
 

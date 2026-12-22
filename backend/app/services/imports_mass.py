@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import mimetypes
 import re
 import uuid
@@ -42,7 +43,7 @@ from ..models import (
 )
 from ..pcg_data import DEFAULT_JOURNALS, PCG_2025_ACCOUNTS
 from ..schemas import JournalEntryCreate
-from .accounting import PCG_2025_START, create_journal_entry, validate_entry
+from .accounting import PCG_2025_START, create_journal_entry, release_lettrage, validate_entry
 from .crm_billing import lookup_siren_insee
 from .paf import append_audit_block
 
@@ -99,9 +100,10 @@ def _parse_fec_amount(raw: str) -> float:
     if not s:
         return 0.0
     try:
-        return round(float(s), 2)
+        value = round(float(s), 2)
     except ValueError:
         return 0.0
+    return value if math.isfinite(value) else 0.0
 
 
 def _normalize_piece_key(raw: str) -> str:
@@ -1343,6 +1345,7 @@ def mass_reclassify_account(
         )
         .all()
     )
+    release_lettrage(db, company_id, lines, together=True)
     for l in lines:
         l.account_num = to_account
     db.commit()

@@ -1,9 +1,15 @@
 from datetime import date
 from typing import List, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-class CompanyCreate(BaseModel):
+class ApiModel(BaseModel):
+    """Base des données reçues : « NaN » et l'infini, que Python lit comme des nombres, sont refusés."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+
+class CompanyCreate(ApiModel):
     name: str
     siren: str = Field(..., min_length=9, max_length=9)
     siret: str = Field(default="", pattern=r"^(\d{14})?$")  # vide si inconnu, jamais reconstitué
@@ -43,7 +49,7 @@ class CompanyCreate(BaseModel):
     copy_third_parties: bool = False
 
 
-class CompanyUpdate(BaseModel):
+class CompanyUpdate(ApiModel):
     name: Optional[str] = None
     siren: Optional[str] = None
     siret: Optional[str] = None
@@ -76,7 +82,7 @@ class CompanyUpdate(BaseModel):
     internal_notes: Optional[str] = None
 
 
-class FiscalYearOut(BaseModel):
+class FiscalYearOut(ApiModel):
     id: int
     company_id: int
     label: str
@@ -90,7 +96,7 @@ class FiscalYearOut(BaseModel):
         from_attributes = True
 
 
-class CompanyOut(BaseModel):
+class CompanyOut(ApiModel):
     id: int
     name: str
     siren: str
@@ -128,14 +134,14 @@ class CompanyOut(BaseModel):
         from_attributes = True
 
 
-class FiscalYearCreate(BaseModel):
+class FiscalYearCreate(ApiModel):
     label: str
     millesime: int
     start_date: date
     end_date: date
 
 
-class AccountOut(BaseModel):
+class AccountOut(ApiModel):
     id: int
     number: str
     label: str
@@ -152,7 +158,7 @@ class AccountOut(BaseModel):
         from_attributes = True
 
 
-class AccountCreate(BaseModel):
+class AccountCreate(ApiModel):
     number: str
     label: str
     category: str = "CHARGES_EXPLOIT"
@@ -162,7 +168,7 @@ class AccountCreate(BaseModel):
     tva_default_rate: Optional[float] = None
 
 
-class JournalOut(BaseModel):
+class JournalOut(ApiModel):
     id: int
     code: str
     label: str
@@ -172,7 +178,7 @@ class JournalOut(BaseModel):
         from_attributes = True
 
 
-class EntryLineCreate(BaseModel):
+class EntryLineCreate(ApiModel):
     account_num: str
     account_label: Optional[str] = None
     comp_aux_num: str = ""
@@ -185,7 +191,7 @@ class EntryLineCreate(BaseModel):
     tva_rate: Optional[float] = None
 
 
-class JournalEntryCreate(BaseModel):
+class JournalEntryCreate(ApiModel):
     fiscal_year_id: int
     journal_code: str
     ecriture_date: date
@@ -197,7 +203,7 @@ class JournalEntryCreate(BaseModel):
     lines: List[EntryLineCreate]
 
 
-class GuidedInvoiceCreate(BaseModel):
+class GuidedInvoiceCreate(ApiModel):
     fiscal_year_id: int
     operation_type: str  # ACHAT, VENTE, BANQUE
     ecriture_date: date
@@ -211,7 +217,7 @@ class GuidedInvoiceCreate(BaseModel):
     validate_immediately: bool = False
 
 
-class EntryLineOut(BaseModel):
+class EntryLineOut(ApiModel):
     id: int
     account_num: str
     account_label: str
@@ -235,7 +241,7 @@ class EntryLineOut(BaseModel):
         from_attributes = True
 
 
-class JournalEntryOut(BaseModel):
+class JournalEntryOut(ApiModel):
     id: int
     company_id: int
     fiscal_year_id: int
@@ -258,12 +264,12 @@ class JournalEntryOut(BaseModel):
         from_attributes = True
 
 
-class LettrageRequest(BaseModel):
+class LettrageRequest(ApiModel):
     line_ids: List[int]
     letter_code: Optional[str] = None
 
 
-class FixedAssetCreate(BaseModel):
+class FixedAssetCreate(ApiModel):
     name: str
     asset_account: str = "218300"
     depreciation_account: str = "281830"
@@ -275,7 +281,7 @@ class FixedAssetCreate(BaseModel):
     method: str = "LINEAIRE"
 
 
-class CutoffCreateRequest(BaseModel):
+class CutoffCreateRequest(ApiModel):
     fiscal_year_id: int
     cutoff_type: str  # CCA, PCA, FNP, FAE
     cutoff_date: date
@@ -285,7 +291,7 @@ class CutoffCreateRequest(BaseModel):
     tva_rate: float = 20.0
 
 
-class FacturXCreateRequest(BaseModel):
+class FacturXCreateRequest(ApiModel):
     fiscal_year_id: int
     direction: str = "SORTANTE"  # SORTANTE, ENTRANTE
     invoice_number: str
@@ -302,14 +308,14 @@ class FacturXCreateRequest(BaseModel):
     auto_book: bool = True
 
 
-class FacturXImportXMLRequest(BaseModel):
+class FacturXImportXMLRequest(ApiModel):
     fiscal_year_id: int
     xml_content: str
     direction: str = "ENTRANTE"
     auto_book: bool = True
 
 
-class EdiGenerateRequest(BaseModel):
+class EdiGenerateRequest(ApiModel):
     fiscal_year_id: int
     procedure: str  # EDI-TDFC, EDI-TVA, EDI-PAIEMENT
     period_label: str = "Exercice complet"
@@ -319,7 +325,7 @@ class EdiGenerateRequest(BaseModel):
     exigibilite: str = "DEBITS"
 
 
-class CareItemCreate(BaseModel):
+class CareItemCreate(ApiModel):
     fiscal_year_id: int
     capital_type: str  # NATUREL, HUMAIN
     label: str

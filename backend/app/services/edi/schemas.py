@@ -4,14 +4,16 @@ Découple totalement le moteur comptable ZLCompta du format de transport partena
 """
 from datetime import date, datetime
 from typing import Any, Dict, List, Literal, Optional, Union
-from pydantic import BaseModel, Field
+from pydantic import Field
+
+from ...schemas import ApiModel
 
 
 EdiTransmissionStatus = Literal["DRAFT", "VALIDATED", "SUBMITTED", "ACCEPTED", "REJECTED"]
 ZoneValue = Union[float, int, str]
 
 
-class EdiDeclarant(BaseModel):
+class EdiDeclarant(ApiModel):
     siren: str = Field(..., description="Numéro SIREN à 9 chiffres")
     siret: Optional[str] = Field(default=None, description="Numéro SIRET à 14 chiffres")
     name: str = Field(..., description="Dénomination sociale ou nom du déclarant")
@@ -24,14 +26,14 @@ class EdiDeclarant(BaseModel):
     country: str = "FR"
 
 
-class EdiFormPayload(BaseModel):
+class EdiFormPayload(ApiModel):
     form_code: str = Field(..., description="Code officiel DGFiP (ex. 2033-A-SD, 2050-SD, 2065-SD, 2035-A-SD, 2072-S-A1-SD)")
     cerfa_ref: Optional[str] = Field(default=None, description="Numéro CERFA millésimé (ex. 15948*08)")
     edifact_code: Optional[str] = Field(default=None, description="Code tableau EDIFACT sur 10 caractères")
     zones: Dict[str, ZoneValue] = Field(default_factory=dict, description="Zones TDFC {code_zone: valeur}")
 
 
-class EdiDeclarationPivot(BaseModel):
+class EdiDeclarationPivot(ApiModel):
     """
     Format Pivot Interne envoyé aux adapters EDI (`MockEdiAdapter`, `PartnerApiAdapter`).
     Contient le millésime, le déclarant (SIREN/SIRET/ROF), les dates d'exercice et le dictionnaire
@@ -53,7 +55,7 @@ class EdiDeclarationPivot(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class EdiSubmissionResult(BaseModel):
+class EdiSubmissionResult(ApiModel):
     provider: str
     external_tracking_id: str
     status: EdiTransmissionStatus = "SUBMITTED"
@@ -62,7 +64,7 @@ class EdiSubmissionResult(BaseModel):
     raw_response: Dict[str, Any] = Field(default_factory=dict)
 
 
-class EdiStatusResponse(BaseModel):
+class EdiStatusResponse(ApiModel):
     provider: str
     external_tracking_id: str
     status: EdiTransmissionStatus
@@ -73,7 +75,7 @@ class EdiStatusResponse(BaseModel):
     raw_response: Dict[str, Any] = Field(default_factory=dict)
 
 
-class EdiWebhookPayload(BaseModel):
+class EdiWebhookPayload(ApiModel):
     external_tracking_id: str
     status: Literal["SUBMITTED", "ACCEPTED", "REJECTED"]
     dgfip_ack_ref: Optional[str] = None

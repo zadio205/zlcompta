@@ -11,12 +11,11 @@ from datetime import date
 from typing import Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..auth.context import current_user
 from ..models import Company, FacturXInvoice, FiscalYear, LocalUser
-from ..schemas import FacturXImportXMLRequest
+from ..schemas import ApiModel, FacturXImportXMLRequest
 from ..services.accounting import compute_financial_statements, compute_general_ledger, compute_trial_balance
 from ..services.assets import (
     dispose_fixed_asset,
@@ -33,7 +32,7 @@ from ..services.tax_forms import compute_all_tax_forms, get_or_create_adjustment
 router = APIRouter(prefix="/api", tags=["ZLCompta v2 — PDF, Immo, Fiscalité Complète, Clôture & Rôles"])
 
 
-class AssetDisposalRequest(BaseModel):
+class AssetDisposalRequest(ApiModel):
     fiscal_year_id: int
     disposal_date: date
     disposal_price: float = 0.0
@@ -41,7 +40,7 @@ class AssetDisposalRequest(BaseModel):
     tva_rate: Optional[float] = None  # None : taux normal du dossier
 
 
-class TaxAdjustmentUpdate(BaseModel):
+class TaxAdjustmentUpdate(ApiModel):
     reintegrations_fiscales: float = 0.0
     deductions_fiscales: float = 0.0
     deficits_anterieurs: float = 0.0
@@ -56,21 +55,21 @@ class TaxAdjustmentUpdate(BaseModel):
     cadeaux_clients: float = 0.0
 
 
-class AllocateResultRequest(BaseModel):
+class AllocateResultRequest(ApiModel):
     assembly_date: date
     dividendes_amount: float = 0.0
     reserve_legale_pct: float = 5.0
 
 
 # --- Rôles Locaux & Paramètres de Profil (avec photo de profil) ---
-class LocalUserUpdateRequest(BaseModel):
+class LocalUserUpdateRequest(ApiModel):
     full_name: Optional[str] = None
     role: Optional[str] = None
     email: Optional[str] = None
     avatar_url: Optional[str] = None
 
 
-class LocalUserCreateRequest(BaseModel):
+class LocalUserCreateRequest(ApiModel):
     full_name: str
     role: str = "COLLABORATEUR"
     email: str = ""

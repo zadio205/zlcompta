@@ -24,7 +24,7 @@ from fastapi import HTTPException
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy.orm import Session
 
 from ..database import SessionLocal
@@ -43,7 +43,7 @@ from ..models import (
     RevisionCycle,
     TvaPeriodLock,
 )
-from ..schemas import EntryLineCreate, JournalEntryCreate
+from ..schemas import ApiModel, EntryLineCreate, JournalEntryCreate
 from ..services.accounting import (
     PCG_2025_START,
     apply_lettrage,
@@ -213,7 +213,7 @@ def _entry_dict(e: JournalEntry, with_lines: bool = True) -> dict:
 # Schémas d'entrée
 # --------------------------------------------------------------------------------------
 
-class LigneEcriture(BaseModel):
+class LigneEcriture(ApiModel):
     compte: str = Field(description="Numéro de compte PCG (ex. 401000, 606100, 445660, 512000).")
     libelle: str = Field(description="Libellé de la ligne.")
     debit: float = Field(0.0, ge=0, description="Montant au débit en euros (0 si crédit).")
