@@ -20,6 +20,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy.orm import Session
 
+from ..database import get_or_create, take_write_lock
 from ..millesimes import get_millesime
 from ..models import (
     Account,
@@ -127,6 +128,7 @@ def lock_tva_period(
     exigibilite: str = "DEBITS",
     actor: str = "Cabinet",
 ) -> dict:
+    take_write_lock(db, company_id)
     existing = (
         db.query(TvaPeriodLock)
         .filter(
@@ -194,13 +196,13 @@ def unlock_tva_period(db: Session, company_id: int, lock_id: int, actor: str = "
 # ---------------------------------------------------------------------------
 
 def get_or_create_revision_settings(db: Session, company_id: int) -> CompanyRevisionSetting:
-    s = db.query(CompanyRevisionSetting).filter(CompanyRevisionSetting.company_id == company_id).first()
-    if not s:
-        s = CompanyRevisionSetting(company_id=company_id, materiality_amount=500.0, materiality_pct_ca=1.0)
-        db.add(s)
-        db.commit()
-        db.refresh(s)
-    return s
+    query = db.query(CompanyRevisionSetting).filter(CompanyRevisionSetting.company_id == company_id)
+    return get_or_create(
+        db,
+        company_id,
+        query,
+        lambda: CompanyRevisionSetting(company_id=company_id, materiality_amount=500.0, materiality_pct_ca=1.0),
+    )
 
 
 # ---------------------------------------------------------------------------

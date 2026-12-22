@@ -8,6 +8,7 @@ Moteur de Calcul du Catalogue Complet des Formulaires Fiscaux DGFiP (Millésimes
 - Tableaux annexes liasse 2054, 2055, 2056, 2057, 2058-A/B/C, 2059-A
 """
 from sqlalchemy.orm import Session
+from ..database import get_or_create
 from ..millesimes import compute_corporate_tax_is
 from ..models import Company, FiscalYear, TaxFormAdjustment
 from .accounting import compute_financial_statements
@@ -20,19 +21,14 @@ TS_THRESHOLDS = {
 }
 
 
-def _get_or_create_adjustment(db: Session, company_id: int, fiscal_year_id: int) -> TaxFormAdjustment:
-    adj = (
-        db.query(TaxFormAdjustment)
-        .filter(TaxFormAdjustment.company_id == company_id, TaxFormAdjustment.fiscal_year_id == fiscal_year_id)
-        .first()
+def get_or_create_adjustment(db: Session, company_id: int, fiscal_year_id: int) -> TaxFormAdjustment:
+    query = db.query(TaxFormAdjustment).filter(
+        TaxFormAdjustment.company_id == company_id, TaxFormAdjustment.fiscal_year_id == fiscal_year_id
     )
-    if not adj:
-        # Aucun retraitement supposé : tout part de zéro, le cabinet saisit ses propres montants.
-        adj = TaxFormAdjustment(company_id=company_id, fiscal_year_id=fiscal_year_id)
-        db.add(adj)
-        db.commit()
-        db.refresh(adj)
-    return adj
+    # Aucun retraitement supposé : tout part de zéro, le cabinet saisit ses propres montants.
+    return get_or_create(
+        db, company_id, query, lambda: TaxFormAdjustment(company_id=company_id, fiscal_year_id=fiscal_year_id)
+    )
 
 
 def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int) -> dict:
@@ -40,7 +36,7 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int) -> 
     fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
     stmts = compute_financial_statements(db, company_id, fiscal_year_id)
     assets = get_assets_full_overview(db, company_id, fiscal_year_id)
-    adj = _get_or_create_adjustment(db, company_id, fiscal_year_id)
+    adj = get_or_create_adjustment(db, company_id, fiscal_year_id)
 
     m = fy.millesime
     cr = stmts["compte_de_resultat"]

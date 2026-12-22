@@ -269,6 +269,7 @@ class BankRule(Base):
 
 class TaxFormAdjustment(Base):
     __tablename__ = "tax_form_adjustments"
+    __table_args__ = (Index("uq_tax_form_adjustments_exercice", "company_id", "fiscal_year_id", unique=True),)
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
@@ -390,6 +391,7 @@ class CareCapitalItem(Base):
 
 class RevisionCycle(Base):
     __tablename__ = "revision_cycles"
+    __table_args__ = (Index("uq_revision_cycles_code", "company_id", "fiscal_year_id", "cycle_code", unique=True),)
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)

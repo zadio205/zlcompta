@@ -14,6 +14,7 @@ from typing import List, Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ..actor import current_actor_name
+from ..database import take_write_lock
 from ..models import Account, AccountRevisionState, EntryLine, FiscalYear, JournalEntry, RevisionCycle
 from ..schemas import CutoffCreateRequest, JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
@@ -101,13 +102,18 @@ def _parse_guide_items(c: RevisionCycle) -> List[dict]:
 
 
 def _ensure_cycles(db: Session, company_id: int, fiscal_year_id: int) -> List[RevisionCycle]:
-    existing = (
+    query = (
         db.query(RevisionCycle)
         .filter(RevisionCycle.company_id == company_id, RevisionCycle.fiscal_year_id == fiscal_year_id)
         .order_by(RevisionCycle.cycle_code.asc())
-        .all()
     )
+    existing = query.all()
     if existing:
+        return existing
+    take_write_lock(db, company_id)  # deux ouvertures simultanées de la page créaient chaque cycle deux fois
+    existing = query.all()
+    if existing:
+        db.commit()
         return existing
     cycles = []
     for code, label, prefixes in DEFAULT_CYCLES:
@@ -928,6 +934,7 @@ def update_account_revision_state(
     comp_aux_num: Optional[str] = None,
 ) -> dict:
     skey = _state_key(account_num, comp_aux_num)
+    take_write_lock(db, company_id)
     st = (
         db.query(AccountRevisionState)
         .filter(
@@ -999,6 +1006,7 @@ def point_all_account_lines(
 
 
 def reclassify_single_line(db: Session, company_id: int, line_id: int, new_account_num: str) -> dict:
+    take_write_lock(db, company_id)
     row = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry)

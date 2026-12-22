@@ -11,7 +11,7 @@ from app.database import SessionLocal
 from app.main import app
 from app.models import AuditChainBlock, FiscalYear, JournalEntry
 
-from helpers import entry_payload, new_company
+from helpers import entry_payload, lift_database_guards, new_company
 
 
 @pytest.fixture
@@ -132,6 +132,7 @@ def test_fec_reports_missing_numbers(client, dossier):
     cid, fy = dossier
     e = [create(client, cid, fy, validate_immediately=True) for _ in range(3)][1]
     with SessionLocal() as db:
+        lift_database_guards(db)
         db.delete(db.get(JournalEntry, e["id"]))
         db.commit()
     report = fec_report(client, cid, fy)
@@ -154,6 +155,7 @@ def test_changing_a_validated_entry_breaks_the_audit_trail(client, dossier, tamp
     e = create(client, cid, fy, validate_immediately=True)
     assert client.get(f"/api/companies/{cid}/paf-chain").json()["is_intact"] is True
     with SessionLocal() as db:
+        lift_database_guards(db)
         db.execute(text(tampering), {"id": e["id"]})
         db.commit()
     paf = client.get(f"/api/companies/{cid}/paf-chain").json()
