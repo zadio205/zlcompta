@@ -28,6 +28,7 @@ from ..models import (
     CrmTask,
     ThirdParty,
 )
+from ..services.crm_billing import next_doc_number
 from ..services.crm_mzc import (
     _serialize_opportunity,
     _serialize_proposition,
@@ -49,6 +50,7 @@ from ..services.crm_mzc import (
     seed_crm_demo_for_company,
     trigger_crm_event,
 )
+from ..services.tva import normal_vat_rate
 
 router = APIRouter(prefix="/api/companies/{company_id}/crm", tags=["CRM Cabinet (MZC)"])
 
@@ -708,23 +710,25 @@ def api_proposition_to_doc(company_id: int, prop_id: int, payload: PropositionTo
     if not tp_id:
         raise HTTPException(status_code=400, detail="Aucun client rattaché à cette proposition.")
 
-    count = db.query(CommercialDoc).filter(CommercialDoc.company_id == company_id).count()
-    prefix = "DEV" if payload.doc_type == "DEVIS" else "FAC"
+    if payload.doc_type not in ("DEVIS", "FACTURE"):
+        raise HTTPException(status_code=400, detail="Type de document inconnu.")
     today = date.today()
-    tva = round(float(pr.total_ht or 0) * 0.20, 2)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    tva_rate = normal_vat_rate(company)
+    tva = round(float(pr.total_ht or 0) * tva_rate / 100.0, 2)
     ttc = round(float(pr.total_ht or 0) + tva, 2)
     doc = CommercialDoc(
         company_id=company_id,
         fiscal_year_id=payload.fiscal_year_id,
         third_party_id=tp_id,
         doc_type=payload.doc_type,
-        doc_number=f"{prefix}-{today.year}-{count + 201:03d}",
+        doc_number=next_doc_number(db, company_id, payload.doc_type, today),
         issue_date=today,
         due_date=today + timedelta(days=30),
         status="EMIS",
         description=pr.titre[:250],
         amount_ht=round(float(pr.total_ht or 0), 2),
-        tva_rate=20.0,
+        tva_rate=tva_rate,
         amount_tva=tva,
         amount_ttc=ttc,
     )

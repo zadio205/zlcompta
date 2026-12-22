@@ -17,6 +17,7 @@ from ..accounting import compute_trial_balance
 from ..liasse_engine import evaluate_liasse_from_millesime, validate_selected_forms_or_raise
 from ..cabinet import company_legal_context
 from ..paf import append_audit_block
+from ..tva import compute_vat, default_period_code
 from .transmission_status import STATUS_GENERATED
 
 
@@ -219,54 +220,67 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
     }
 
 
-def compute_tva_declaration(db: Session, company_id: int, fiscal_year_id: int) -> dict:
+def compute_tva_declaration(
+    db: Session,
+    company_id: int,
+    fiscal_year_id: int,
+    period_code: Optional[str] = None,
+    exigibilite: str = "DEBITS",
+) -> dict:
+    """Lignes de la CA3 ou de la CA12 pour une période (par défaut, la dernière période terminée du dossier)."""
     company = db.query(Company).filter(Company.id == company_id).first()
-    fy = (
-        db.query(FiscalYear)
-        .filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id)
-        .first()
-    )
-    balance = compute_trial_balance(db, company_id, fiscal_year_id)
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not company or not fy:
+        raise HTTPException(status_code=404, detail="Dossier ou exercice introuvable.")
+    vat = compute_vat(db, company_id, fiscal_year_id, period_code or default_period_code(company, fy), exigibilite)
+    taxable = [r for r in vat["by_rate"] if r["rate"] > 0]
+    exempt = round(sum(r["base_ht"] for r in vat["by_rate"] if r["rate"] == 0), 2)
 
-    def bal(prefixes, credit_minus_debit=True):
-        total = 0.0
-        for r in balance:
-            if any(r["account_num"].startswith(p) for p in prefixes):
-                total += (r["credit"] - r["debit"]) if credit_minus_debit else (r["debit"] - r["credit"])
-        return round(total, 2)
-
-    base_ht_ventes = max(0.0, bal(["70"], credit_minus_debit=True))
-    tva_collectee = max(0.0, bal(["44571"], credit_minus_debit=True))
-    tva_ded_immo = max(0.0, bal(["44562"], credit_minus_debit=False))
-    tva_ded_abs = max(0.0, bal(["44566"], credit_minus_debit=False))
-    credit_report = max(0.0, bal(["44567"], credit_minus_debit=False))
-    total_deductible = round(tva_ded_immo + tva_ded_abs + credit_report, 2)
-    solde = round(tva_collectee - total_deductible, 2)
-    tva_a_payer = max(0.0, solde)
-    credit_tva = abs(solde) if solde < 0 else 0.0
-
-    form_name = "CA12 (Régime Simplifié Annuel)" if company.tva_regime == "CA12" else "CA3 (3310-CA3)"
+    lines = [
+        {"code": "A1", "label": "Ventes, prestations de services (Base HT)", "amount": round(sum(r["base_ht"] for r in taxable) - vat["intra_base"], 2)},
+    ]
+    if vat["intra_base"]:
+        lines.append({"code": "B2", "label": "Acquisitions intracommunautaires (Base HT)", "amount": vat["intra_base"]})
+    if exempt:
+        lines.append({"code": "E2", "label": "Opérations non imposables (Base HT)", "amount": exempt})
+    for r in taxable:
+        lines.append({
+            "code": r["ca3_line"],
+            "label": f"{r['ca3_label']} — TVA brute",
+            "base": r["base_ht"],
+            "amount": r["tva_comptabilisee"],
+        })
+    lines.append({"code": "16", "label": "Total de la TVA brute due", "amount": vat["tva_collectee"]})
+    if vat["intra_tva"]:
+        lines.append({"code": "17", "label": "Dont TVA sur acquisitions intracommunautaires", "amount": vat["intra_tva"]})
+    lines += [
+        {"code": "19", "label": "Biens constituant des immobilisations (TVA déductible)", "amount": vat["tva_deductible_immo"]},
+        {"code": "20", "label": "Autres biens et services (TVA déductible)", "amount": vat["tva_deductible_abs"]},
+        {"code": "22", "label": "Report du crédit de TVA de la période précédente", "amount": vat["credit_reporte"]},
+        {"code": "23", "label": "Total de la TVA déductible", "amount": vat["tva_deductible_totale"]},
+        {"code": "25", "label": "Crédit de TVA (si ligne 23 > ligne 16)", "amount": vat["credit_tva"]},
+        {"code": "28", "label": "TVA nette due (si ligne 16 > ligne 23)", "amount": vat["tva_a_payer"]},
+        {"code": "32", "label": "TOTAL À PAYER", "amount": vat["tva_a_payer"]},
+    ]
+    warnings = list(vat["warnings"])
+    if abs(vat["ecart_collectee"]) >= 5.0:
+        warnings.append(
+            f"La TVA comptabilisée s'écarte de {vat['ecart_collectee']:.2f} € de la TVA calculée sur le chiffre d'affaires : voir le cadrage en Révision."
+        )
     return {
-        "form": form_name,
+        "form": "CA12 (Régime Simplifié Annuel)" if company.tva_regime == "CA12" else "CA3 (3310-CA3)",
         "tva_regime": company.tva_regime,
         "millesime": fy.millesime,
         "siren": company.siren,
-        "lines": [
-            {"code": "01", "label": "Ventes, prestations de services (Base HT)", "amount": base_ht_ventes},
-            {"code": "08", "label": "Opérations imposables — Taux normal 20 % (TVA brute)", "amount": tva_collectee},
-            {"code": "16", "label": "Total de la TVA brute due", "amount": tva_collectee},
-            {"code": "19", "label": "Biens constituant des immobilisations (TVA déductible)", "amount": tva_ded_immo},
-            {"code": "20", "label": "Autres biens et services (TVA déductible)", "amount": tva_ded_abs},
-            {"code": "22", "label": "Report du crédit de TVA de la période précédente", "amount": credit_report},
-            {"code": "23", "label": "Total de la TVA déductible", "amount": total_deductible},
-            {"code": "25", "label": "Crédit de TVA (si ligne 23 > ligne 16)", "amount": credit_tva},
-            {"code": "28", "label": "TVA nette due (si ligne 16 > ligne 23)", "amount": tva_a_payer},
-            {"code": "32", "label": "TOTAL À PAYER", "amount": tva_a_payer},
-        ],
-        "tva_collectee": tva_collectee,
-        "tva_deductible": total_deductible,
-        "tva_a_payer": tva_a_payer,
-        "credit_tva": credit_tva,
+        "period_code": vat["period_code"],
+        "period_label": vat["period_label"],
+        "exigibilite": vat["exigibilite"],
+        "warnings": warnings,
+        "lines": lines,
+        "tva_collectee": vat["tva_collectee"],
+        "tva_deductible": vat["tva_deductible_totale"],
+        "tva_a_payer": vat["tva_a_payer"],
+        "credit_tva": vat["credit_tva"],
     }
 
 
@@ -319,6 +333,8 @@ def _build_edifact_tva(company: Company, fy: FiscalYear, tva: dict, period_label
         f"NAD+DT+{company.siren}::107++{company.name.upper()[:35]}++{company.city}++{company.postal_code}+FR'",
     ]
     for l in tva["lines"]:
+        if "base" in l:
+            segments.append(f"MOA+BHT{l['code']}:{int(round(l['base']))}:EUR'")
         segments.append(f"MOA+TVA{l['code']}:{int(round(l['amount']))}:EUR'")
     segments.append(f"FII+OR+{company.iban}:{company.name.upper()[:25]}+{company.bic}'")
     seg_count = len(segments) - 1
@@ -358,6 +374,8 @@ def generate_edi_transmission(
     period_label: str = "Exercice complet",
     tax_type: Optional[str] = "IS",
     amount_override: Optional[float] = None,
+    period_code: Optional[str] = None,
+    exigibilite: str = "DEBITS",
 ) -> EdiTransmission:
     company = db.query(Company).filter(Company.id == company_id).first()
     fy = (
@@ -375,13 +393,14 @@ def generate_edi_transmission(
         form_code = "2050-2059" if company.tax_regime == "REEL_NORMAL" else "2033-A..G"
         amount_due = liasse["is_computation"]["total_is"]
     elif procedure == "EDI-TVA":
-        tva = compute_tva_declaration(db, company_id, fiscal_year_id)
+        tva = compute_tva_declaration(db, company_id, fiscal_year_id, period_code, exigibilite)
+        period_label = tva["period_label"]
         payload = _build_edifact_tva(company, fy, tva, period_label, ref)
         form_code = "CA12" if company.tva_regime == "CA12" else "CA3"
         amount_due = tva["tva_a_payer"]
     else:
         liasse = compute_liasse_fiscale(db, company_id, fiscal_year_id)
-        tva = compute_tva_declaration(db, company_id, fiscal_year_id)
+        tva = compute_tva_declaration(db, company_id, fiscal_year_id, period_code, exigibilite)
         default_amt = tva["tva_a_payer"] if tax_type == "TVA" else liasse["is_computation"]["total_is"]
         amount_due = amount_override if amount_override is not None else default_amt
         payload = _build_edifact_paiement(company, fy, tax_type or "IS", amount_due, period_label, ref)

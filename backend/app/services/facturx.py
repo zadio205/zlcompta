@@ -23,6 +23,8 @@ def build_facturx_cii_xml(
     seller_siren = company.siren if req.direction == "SORTANTE" else req.counterparty_siren
     buyer_name = req.counterparty_name if req.direction == "SORTANTE" else company.name
     buyer_siren = req.counterparty_siren if req.direction == "SORTANTE" else company.siren
+    # Un SIREN inconnu est omis, jamais remplacé par celui d'un autre
+    buyer_id_xml = f'\n          <ram:ID schemeID="0002">{buyer_siren}</ram:ID>' if buyer_siren else ""
 
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
@@ -82,8 +84,7 @@ def build_facturx_cii_xml(
       </ram:SellerTradeParty>
       <ram:BuyerTradeParty>
         <ram:Name>{buyer_name}</ram:Name>
-        <ram:SpecifiedLegalOrganization>
-          <ram:ID schemeID="0002">{buyer_siren}</ram:ID>
+        <ram:SpecifiedLegalOrganization>{buyer_id_xml}
         </ram:SpecifiedLegalOrganization>
         <ram:PostalTradeAddress>
           <ram:CountryID>FR</ram:CountryID>
@@ -210,7 +211,7 @@ def import_facturx_xml(db: Session, company_id: int, req: FacturXImportXMLReques
         issue_date=issue_dt,
         due_date=issue_dt + timedelta(days=30),
         counterparty_name=seller_name,
-        counterparty_siren="552100554",
+        counterparty_siren="",
         operation_category="SERVICES",
         amount_ht=ht,
         tva_rate=rate,

@@ -154,6 +154,9 @@ class JournalEntry(Base):
     status = Column(String(20), default="OUVERTE")
     valid_date = Column(Date, nullable=True)
     source = Column(String(30), default="MANUEL")
+    # Reprise d'un FEC : numéro et date de validation donnés par l'ancien logiciel
+    origin_num = Column(String(60), default="")
+    origin_valid_date = Column(Date, nullable=True)
     paf_hash = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -242,6 +245,7 @@ class BankTransaction(Base):
     label = Column(String(300), nullable=False)
     amount_cents = Column(Integer, nullable=False)  # Signed integer cents (+ credit, - debit)
     currency = Column(String(5), default="EUR")
+    bank_account = Column(String(20), default="512000")  # compte 512 de la banque du relevé
     is_pending = Column(Boolean, default=False)  # Powens coming=true
     reconciled = Column(Boolean, default=False)
     suggested_account = Column(String(20), default="")

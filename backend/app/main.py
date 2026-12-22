@@ -52,6 +52,15 @@ def _run_lightweight_migrations():
             conn.execute(text("UPDATE entry_lines SET comp_aux_lib = '' WHERE comp_aux_lib IS NULL"))
             conn.execute(text("UPDATE entry_lines SET idevise = '' WHERE idevise IS NULL"))
             conn.commit()
+        for table, col_name, col_def in (
+            ("journal_entries", "origin_num", "VARCHAR(60) DEFAULT ''"),
+            ("journal_entries", "origin_valid_date", "DATE"),
+            ("bank_transactions", "bank_account", "VARCHAR(20) DEFAULT '512000'"),
+        ):
+            existing = [row[1] for row in conn.execute(text(f"PRAGMA table_info({table})")).fetchall()]
+            if existing and col_name not in existing:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"))
+        conn.commit()
         loan_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(loans)")).fetchall()]
         if loan_cols:
             for col_name, col_def in (

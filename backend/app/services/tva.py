@@ -1,0 +1,428 @@
+"""
+Calcul unique de la TVA, partagé par la Révision, l'écran EDI et le fichier EDIFICAS : une même période donne
+partout les mêmes montants.
+- Périodes : mois, trimestre ou exercice, y compris pour un exercice décalé
+- Taux : métropole, Corse et départements d'outre-mer, chacun sur sa ligne de la CA3
+- Exigibilité sur les débits (date de facture) ou sur les encaissements (date de règlement)
+"""
+import calendar
+from collections import defaultdict
+from datetime import date
+from typing import Dict, List, Optional, Tuple
+from fastapi import HTTPException
+from sqlalchemy.orm import Session, selectinload
+from ..models import Account, Company, EntryLine, FiscalYear, JournalEntry
+
+VAT_RATES = (20.0, 13.0, 10.0, 8.5, 5.5, 2.1, 1.75, 1.05, 0.9, 0.0)
+RATE_LABELS = {
+    20.0: "Taux normal 20 %",
+    13.0: "Taux Corse pétrole 13 %",
+    10.0: "Taux intermédiaire 10 %",
+    8.5: "Taux normal DOM 8,5 %",
+    5.5: "Taux réduit 5,5 %",
+    2.1: "Taux particulier 2,1 %",
+    1.75: "Taux particulier DOM 1,75 %",
+    1.05: "Taux super-réduit DOM 1,05 %",
+    0.9: "Taux super-réduit Corse 0,9 %",
+    0.0: "Exonéré / Export / Intra 0 %",
+}
+# Ligne de la 3310-CA3 et codes EDIFICAS (base, taxe) par taux. Le 2,1 % change de ligne outre-mer et en Corse.
+_CA3_LINES = {
+    20.0: ("08", "FP", "GP", "Taux normal 20 %"),
+    5.5: ("09", "FB", "GB", "Taux réduit 5,5 %"),
+    10.0: ("9B", "FR", "GR", "Taux réduit 10 %"),
+    8.5: ("10", "FM", "GM", "DOM, taux normal 8,5 %"),
+    1.75: ("T1", "BQ", "CQ", "DOM, taux particulier 1,75 %"),
+    1.05: ("T2", "BP", "CP", "DOM, taux particulier 1,05 %"),
+    13.0: ("TC", "NN", "NP", "Corse, taux 13 %"),
+    0.9: ("T5", "BE", "MA", "Corse, taux particulier 0,9 %"),
+}
+_CA3_LINES_21 = {
+    "DOM": ("11", "FN", "GN", "DOM, taux réduit 2,1 %"),
+    "CORSE": ("T4", "BF", "MC", "Corse, taux particulier 2,1 %"),
+    "METROPOLE": ("T6", "MF", "ME", "Métropole, taux particulier 2,1 %"),
+}
+_CA3_LINE_OTHER = ("13", "FC", "GC", "Anciens taux")
+
+
+def vat_territory(company: Optional[Company]) -> str:
+    """DOM (Guadeloupe, Martinique, La Réunion), SANS_TVA (Guyane, Mayotte), CORSE ou METROPOLE, selon le code postal."""
+    cp = (getattr(company, "postal_code", "") or "").strip()
+    if cp.startswith(("971", "972", "974")):
+        return "DOM"
+    if cp.startswith(("973", "976")):
+        return "SANS_TVA"
+    if cp.startswith("20"):
+        return "CORSE"
+    return "METROPOLE"
+
+
+def normal_vat_rate(company: Optional[Company]) -> float:
+    if (getattr(company, "tva_regime", "") or "").upper().startswith("FRANCHISE"):
+        return 0.0
+    return {"DOM": 8.5, "SANS_TVA": 0.0}.get(vat_territory(company), 20.0)
+
+
+def ca3_line(rate: float, territory: str) -> Tuple[str, str, str, str]:
+    if rate == 2.1:
+        return _CA3_LINES_21.get(territory, _CA3_LINES_21["METROPOLE"])
+    return _CA3_LINES.get(rate, _CA3_LINE_OTHER)
+
+
+def resolve_tva_period_bounds(fy: FiscalYear, period_code: str) -> Tuple[date, date, str]:
+    """Bornes d'une période : ANNUEL, M01 à M12, T1 à T4 (trimestres civils) ou AAAA-MM."""
+    code = (period_code or "ANNUEL").strip().upper()
+    if code == "ANNUEL":
+        return fy.start_date, fy.end_date, f"Exercice {fy.millesime} (CA12 / Annuel)"
+    first_month, length, fixed_year = 0, 1, None
+    if code.startswith("M") and code[1:].isdigit() and 1 <= int(code[1:]) <= 12:
+        first_month = int(code[1:])
+    elif code in ("T1", "T2", "T3", "T4"):
+        first_month, length = int(code[1]) * 3 - 2, 3
+    elif len(code) == 7 and code[4] == "-" and code[:4].isdigit() and code[5:].isdigit() and 1 <= int(code[5:]) <= 12:
+        first_month, fixed_year = int(code[5:]), int(code[:4])
+    else:
+        raise HTTPException(status_code=400, detail=f"Code période TVA invalide : {period_code}")
+
+    # Un exercice décalé couvre deux années civiles : on retient celle où la période tombe dans l'exercice
+    years = [fixed_year] if fixed_year else range(fy.start_date.year, fy.end_date.year + 1)
+    last_month = first_month + length - 1
+    for year in years:
+        start = date(year, first_month, 1)
+        end = date(year, last_month, calendar.monthrange(year, last_month)[1])
+        if start <= fy.end_date and end >= fy.start_date:
+            label = f"Trimestre {code[1]} {year} (CA3)" if length == 3 else f"Mois {first_month:02d}/{year} (CA3)"
+            return max(start, fy.start_date), min(end, fy.end_date), label
+    raise HTTPException(status_code=400, detail=f"La période {period_code} n'est pas dans l'exercice {fy.label}.")
+
+
+def default_period_code(company: Company, fy: FiscalYear, today: Optional[date] = None) -> str:
+    """Dernière période terminée de l'exercice, selon le régime de TVA du dossier."""
+    regime = (company.tva_regime or "").upper()
+    if not regime.startswith("CA3"):
+        return "ANNUEL"
+    ref = min(today or date.today(), fy.end_date)
+    is_quarter = "TRIM" in regime
+    codes = [f"T{q}" for q in range(1, 5)] if is_quarter else [f"M{m:02d}" for m in range(1, 13)]
+    bounds = []
+    for code in codes:
+        try:
+            _start, end, _label = resolve_tva_period_bounds(fy, code)
+        except HTTPException:
+            continue
+        bounds.append((end, code))
+    done = [b for b in bounds if b[0] <= ref]
+    return max(done)[1] if done else min(bounds)[1]
+
+
+def is_vat_settlement(entry: JournalEntry) -> bool:
+    """OD de liquidation : elle solde les comptes de TVA et ne doit pas annuler ce qu'elle déclare."""
+    return entry.source == "TVA_CA3" or str(entry.piece_ref or "").upper().startswith("CA3-")
+
+
+def is_opening(entry: JournalEntry) -> bool:
+    return (entry.journal_code or "").upper() in ("AN", "RAN")
+
+
+def _is_cutoff(entry: JournalEntry) -> bool:
+    """FAE et produits constatés d'avance : le chiffre d'affaires bouge, la TVA n'est pas exigible."""
+    return any(l.account_num.startswith(("418", "487")) for l in entry.lines)
+
+
+def _is_taxable_revenue(line: EntryLine) -> bool:
+    if line.account_num.startswith("70"):
+        return True
+    # Autres produits (cession d'immobilisation, loyers...) : seulement si la ligne porte un taux
+    return line.account_num.startswith(("71", "72", "75", "77")) and float(line.tva_rate or 0.0) > 0
+
+
+def _rate_from_label(text: str) -> Optional[float]:
+    low = text.lower().replace(" ", "").replace("\u00a0", "").replace(".", ",")
+    if any(k in low for k in ("exonér", "exoner", "export", "intracom", "franchise", "horschamp")):
+        return 0.0
+    for rate in sorted(VAT_RATES, key=lambda r: -len(f"{r:g}")):
+        token = f"{rate:g}".replace(".", ",") + "%"
+        pos = low.find(token)
+        if pos >= 0 and (pos == 0 or low[pos - 1] not in "0123456789,"):
+            return rate
+    return None
+
+
+def entry_rates(entry: JournalEntry, accounts: Dict[str, Account], normal_rate: float) -> Dict[int, float]:
+    """
+    Taux de chaque ligne de vente et de TVA collectée d'une écriture : celui de la ligne, sinon celui que donne
+    le rapport TVA / HT de la facture, sinon le libellé, sinon le taux du compte.
+    """
+    rates: Dict[int, float] = {}
+    pending = []
+    for line in entry.lines:
+        if not (_is_taxable_revenue(line) or line.account_num.startswith(("4457", "4452"))):
+            continue
+        if line.tva_rate is not None:
+            rates[id(line)] = round(float(line.tva_rate), 2)
+        else:
+            pending.append(line)
+    if not pending:
+        return rates
+
+    ht = sum((l.credit or 0.0) - (l.debit or 0.0) for l in pending if l.account_num.startswith("7"))
+    tva = sum((l.credit or 0.0) - (l.debit or 0.0) for l in pending if l.account_num.startswith("4457"))
+    implied = None
+    if abs(ht) >= 0.01 and abs(tva) >= 0.01:
+        best = min(VAT_RATES, key=lambda r: abs(tva - ht * r / 100.0))
+        if best > 0 and abs(tva - ht * best / 100.0) <= max(0.05, abs(ht) * 0.0005):
+            implied = best
+    for line in pending:
+        acc = accounts.get(line.account_num)
+        rate = implied
+        if rate is None:
+            rate = _rate_from_label(f"{line.account_label or ''} {acc.label if acc else ''} {line.line_label or ''}")
+        if rate is None and acc is not None and acc.tva_default_rate is not None and float(acc.tva_default_rate) != 20.0:
+            rate = float(acc.tva_default_rate)  # 20 % est la valeur livrée avec le plan comptable, pas un choix
+        rates[id(line)] = round(normal_rate if rate is None else rate, 2)
+    return rates
+
+
+def _cash_shares(db: Session, company_id: int, start: date, end: date) -> Tuple[List[Tuple[JournalEntry, float]], dict]:
+    """
+    TVA sur les encaissements : part de chaque facture réglée pendant la période, d'après la date des règlements
+    lettrés avec elle. Une facture de l'exercice précédent réglée maintenant compte donc maintenant.
+    """
+    lettered = (
+        db.query(EntryLine, JournalEntry)
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .options(selectinload(JournalEntry.lines))
+        .filter(
+            JournalEntry.company_id == company_id,
+            JournalEntry.ecriture_date <= end,
+            EntryLine.account_num.like("411%"),
+        )
+        .order_by(JournalEntry.ecriture_date.asc(), JournalEntry.id.asc())
+        .all()
+    )
+    groups: Dict[tuple, dict] = defaultdict(lambda: {"invoices": [], "payments": [], "opening": False})
+    info = {"unpaid_ht": 0.0, "unlettered_receipts": 0.0, "receipts_on_opening": 0.0}
+    shares: List[Tuple[JournalEntry, float]] = []
+    unlettered_invoices: Dict[int, JournalEntry] = {}
+
+    def revenue(entry: JournalEntry) -> float:
+        return sum((l.credit or 0.0) - (l.debit or 0.0) for l in entry.lines if _is_taxable_revenue(l))
+
+    for line, entry in lettered:
+        has_cash = any(l.account_num.startswith("5") for l in entry.lines)
+        is_sale = any(_is_taxable_revenue(l) for l in entry.lines)
+        net = round((line.debit or 0.0) - (line.credit or 0.0), 2)
+        code = (line.ecriture_let or "").strip()
+        if is_sale and has_cash:
+            continue  # vente réglée dans la même écriture : traitée avec les ventes au comptant
+        if not code:
+            if is_sale and net > 0:
+                unlettered_invoices[entry.id] = entry
+            elif has_cash and net < 0 and entry.ecriture_date >= start:
+                info["unlettered_receipts"] += -net
+            continue
+        # Les codes « L<numéro> » sont uniques ; ceux d'un FEC importé recommencent chaque année
+        scope = 0 if code[:1] == "L" and code[1:].isdigit() else entry.fiscal_year_id
+        group = groups[(line.account_num, line.comp_aux_num or "", code, scope)]
+        if is_sale and net > 0:
+            group["invoices"].append((entry, net))
+        elif has_cash and net < 0:
+            group["payments"].append([entry.ecriture_date, -net])
+        elif is_opening(entry) and net > 0:
+            group["opening"] = True
+
+    for group in groups.values():
+        payments = group["payments"]
+        for entry, ttc in group["invoices"]:
+            due, in_period = ttc, 0.0
+            for pay in payments:
+                used = min(due, pay[1])
+                if used <= 0:
+                    continue
+                pay[1] -= used
+                due -= used
+                if start <= pay[0] <= end:
+                    in_period += used
+            if in_period > 0:
+                shares.append((entry, in_period / ttc))
+            if due > 0.01 and entry.ecriture_date >= start:
+                info["unpaid_ht"] += revenue(entry) * due / ttc
+        if group["opening"]:
+            info["receipts_on_opening"] += sum(p[1] for p in payments if start <= p[0] <= end)
+    info["unpaid_ht"] += sum(revenue(e) for e in unlettered_invoices.values() if e.ecriture_date >= start)
+    return shares, {k: round(v, 2) for k, v in info.items()}
+
+
+def compute_vat(
+    db: Session,
+    company_id: int,
+    fiscal_year_id: int,
+    period_code: str = "ANNUEL",
+    exigibilite: str = "DEBITS",
+) -> dict:
+    """Bases, TVA collectée par taux, TVA déductible et crédit reporté d'une période."""
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not fy:
+        raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
+    company = db.query(Company).filter(Company.id == company_id).first()
+    start, end, period_label = resolve_tva_period_bounds(fy, period_code)
+    exig = (exigibilite or "DEBITS").strip().upper()
+    if exig not in ("DEBITS", "ENCAISSEMENTS"):
+        raise HTTPException(status_code=400, detail="Exigibilité inconnue : DEBITS ou ENCAISSEMENTS.")
+    normal_rate = normal_vat_rate(company)
+    accounts = {a.number: a for a in db.query(Account).filter(Account.company_id == company_id).all()}
+
+    entries = (
+        db.query(JournalEntry)
+        .options(selectinload(JournalEntry.lines))
+        .filter(
+            JournalEntry.company_id == company_id,
+            JournalEntry.fiscal_year_id == fiscal_year_id,
+            JournalEntry.ecriture_date >= start,
+            JournalEntry.ecriture_date <= end,
+        )
+        .all()
+    )
+
+    buckets: Dict[float, dict] = defaultdict(lambda: {"base": 0.0, "tva": 0.0, "accounts": {}})
+    intra = {"base": 0.0, "tva": 0.0}
+    deductible = {"abs": 0.0, "immo": 0.0}
+    declared_4455 = 0.0
+    cash_info = {"unpaid_ht": 0.0, "unlettered_receipts": 0.0, "receipts_on_opening": 0.0}
+
+    def add_sale(entry: JournalEntry, share: float) -> None:
+        rates = entry_rates(entry, accounts, normal_rate)
+        for line in entry.lines:
+            if id(line) not in rates:
+                continue
+            rate = rates[id(line)]
+            amount = ((line.credit or 0.0) - (line.debit or 0.0)) * share
+            if line.account_num.startswith("4452"):
+                continue
+            if line.account_num.startswith("4457"):
+                buckets[rate]["tva"] += amount
+                continue
+            buckets[rate]["base"] += amount
+            acc = accounts.get(line.account_num)
+            slot = buckets[rate]["accounts"].setdefault(
+                line.account_num,
+                {"account_num": line.account_num, "account_label": line.account_label or (acc.label if acc else line.account_num), "base_ht": 0.0},
+            )
+            slot["base_ht"] += amount
+
+    for entry in entries:
+        if is_vat_settlement(entry):
+            continue
+        opening = is_opening(entry)
+        for line in entry.lines:
+            acc = line.account_num
+            net = (line.debit or 0.0) - (line.credit or 0.0)
+            if acc.startswith("4455"):
+                declared_4455 -= net
+            elif opening:
+                continue  # soldes de l'an dernier : déjà déclarés ou dus au titre d'une période passée
+            elif acc.startswith("44562"):
+                deductible["immo"] += net
+            elif acc.startswith(("44566", "44564")):
+                deductible["abs"] += net
+            elif acc.startswith("4452"):
+                rate = round(float(line.tva_rate), 2) if line.tva_rate else normal_rate
+                intra["tva"] -= net
+                buckets[rate]["tva"] -= net
+                if rate:
+                    intra["base"] -= net * 100.0 / rate
+                    buckets[rate]["base"] -= net * 100.0 / rate
+        if opening or _is_cutoff(entry):
+            continue
+        if exig == "DEBITS":
+            add_sale(entry, 1.0)
+        else:
+            on_credit = any(l.account_num.startswith("411") for l in entry.lines)
+            has_cash = any(l.account_num.startswith("5") for l in entry.lines)
+            is_sale = any(_is_taxable_revenue(l) for l in entry.lines)
+            if has_cash or (not on_credit and not is_sale):
+                add_sale(entry, 1.0)  # vente au comptant, ou régularisation de TVA sans vente
+    if exig == "ENCAISSEMENTS":
+        shares, cash_info = _cash_shares(db, company_id, start, end)
+        for entry, share in shares:
+            add_sale(entry, share)
+
+    # Crédit reporté : solde du 44567 à l'ouverture de la période, plus les mouvements hors déclaration
+    credit_rows = (
+        db.query(EntryLine, JournalEntry)
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .filter(
+            JournalEntry.company_id == company_id,
+            JournalEntry.fiscal_year_id == fiscal_year_id,
+            JournalEntry.ecriture_date <= end,
+            EntryLine.account_num.like("44567%"),
+        )
+        .all()
+    )
+    credit_brought = sum(
+        (l.debit or 0.0) - (l.credit or 0.0)
+        for l, e in credit_rows
+        if e.ecriture_date < start or is_opening(e) or not is_vat_settlement(e)
+    )
+
+    territory = vat_territory(company)
+    by_rate = []
+    for rate in sorted(set(buckets) | {normal_rate}, reverse=True):
+        b = buckets[rate]
+        base, tva = round(b["base"], 2), round(b["tva"], 2)
+        theo = round(base * rate / 100.0, 2)
+        line, code_base, code_tax, line_label = ca3_line(rate, territory) if rate else ("E2", "DB", "", "Opérations non imposables")
+        by_rate.append({
+            "rate": rate,
+            "label": RATE_LABELS.get(rate, f"Taux {rate:g} %"),
+            "base_ht": base,
+            "tva_theorique": theo,
+            "tva_comptabilisee": tva,
+            "ecart": round(tva - theo, 2),
+            "ca3_line": line,
+            "ca3_label": line_label,
+            "pedi_base": code_base,
+            "pedi_tax": code_tax,
+            "accounts": [{**a, "base_ht": round(a["base_ht"], 2)} for _n, a in sorted(b["accounts"].items())],
+        })
+    collectee = round(sum(r["tva_comptabilisee"] for r in by_rate), 2)
+    theorique = round(sum(r["tva_theorique"] for r in by_rate), 2)
+    ded_abs, ded_immo, credit = round(deductible["abs"], 2), round(deductible["immo"], 2), round(credit_brought, 2)
+    ded_total = round(ded_abs + ded_immo + credit, 2)
+    net = round(collectee - ded_total, 2)
+    warnings = []
+    if cash_info["unlettered_receipts"] >= 0.01:
+        warnings.append(
+            f"{cash_info['unlettered_receipts']:.2f} € d'encaissements clients ne sont pas lettrés : leur TVA n'est pas comptée. Lettrez-les avec leur facture."
+        )
+    if cash_info["receipts_on_opening"] >= 0.01:
+        warnings.append(
+            f"{cash_info['receipts_on_opening']:.2f} € d'encaissements soldent des à-nouveaux : ajoutez à la main la TVA de ces factures de l'exercice précédent."
+        )
+    return {
+        "company": company,
+        "fiscal_year": fy,
+        "period_code": (period_code or "ANNUEL").strip().upper(),
+        "period_label": period_label,
+        "start_date": start,
+        "end_date": end,
+        "exigibilite": exig,
+        "territory": territory,
+        "entries_count": len(entries),
+        "by_rate": by_rate,
+        "ca_ht": round(sum(r["base_ht"] for r in by_rate), 2),
+        "tva_collectee": collectee,
+        "tva_theorique": theorique,
+        "ecart_collectee": round(collectee - theorique, 2),
+        "intra_base": round(intra["base"], 2),
+        "intra_tva": round(intra["tva"], 2),
+        "tva_deductible_abs": ded_abs,
+        "tva_deductible_immo": ded_immo,
+        "credit_reporte": credit,
+        "tva_deductible_totale": ded_total,
+        "tva_a_payer": max(0.0, net),
+        "credit_tva": max(0.0, -net),
+        "tva_deja_declaree_4455": round(declared_4455, 2),
+        "excluded_unpaid_ca": cash_info["unpaid_ht"],
+        "warnings": warnings,
+    }

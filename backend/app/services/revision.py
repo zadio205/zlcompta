@@ -19,6 +19,7 @@ from ..schemas import CutoffCreateRequest, JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
 from .continuous import generate_cutoff_entry
 from .paf import append_audit_block
+from .tva import RATE_LABELS, compute_vat, is_opening, is_vat_settlement
 
 DEFAULT_CYCLES = [
     ("A", "Cycle A — Trésorerie & Banques", "51,53,58"),
@@ -364,34 +365,6 @@ def get_revision_dossier(db: Session, company_id: int, fiscal_year_id: int) -> d
     }
 
 
-def _infer_revenue_tva_rate(line: EntryLine, acc_obj: Optional[Account]) -> float:
-    """Détermine le taux de TVA applicable à une ligne de produit (classe 7)."""
-    if line.tva_rate is not None:
-        return round(float(line.tva_rate), 2)
-    if acc_obj is not None and acc_obj.tva_default_rate is not None:
-        return round(float(acc_obj.tva_default_rate), 2)
-    label_low = f"{line.account_label or ''} {acc_obj.label if acc_obj else ''} {line.line_label or ''}".lower()
-    if any(k in label_low for k in ["exonér", "exoner", "export", "intracom", "franchise", "0%", "0 %", "hors champ"]):
-        return 0.0
-    if any(k in label_low for k in ["0,9%", "0.9%", "0,9 %"]):
-        return 0.9
-    if any(k in label_low for k in ["1,05%", "1.05%", "1,05 %"]):
-        return 1.05
-    if any(k in label_low for k in ["1,75%", "1.75%", "1,75 %"]):
-        return 1.75
-    if any(k in label_low for k in ["2,1%", "2.1%", "2,1 %"]):
-        return 2.1
-    if any(k in label_low for k in ["5,5%", "5.5%", "5,5 %"]):
-        return 5.5
-    if any(k in label_low for k in ["8,5%", "8.5%", "8,5 %"]):
-        return 8.5
-    if any(k in label_low for k in ["13%", "13 %"]):
-        return 13.0
-    if "10%" in label_low or "10 %" in label_low:
-        return 10.0
-    return 20.0
-
-
 def _ensure_account(db: Session, company_id: int, number: str, label: str, acc_class: int = 4, category: str = "TIERS") -> Account:
     acc = db.query(Account).filter(Account.company_id == company_id, Account.number == number).first()
     if not acc:
@@ -406,6 +379,7 @@ def compute_detailed_tva_cadrage(
     company_id: int,
     fiscal_year_id: int,
     bal_n: Optional[List[dict]] = None,
+    as_of: Optional[date] = None,
 ) -> dict:
     """
     Cadrage de TVA automatisé multi-taux (20 %, 10 %, 5,5 %, 2,1 %, 0 %) :
@@ -421,77 +395,26 @@ def compute_detailed_tva_cadrage(
         for a in db.query(Account).filter(Account.company_id == company_id).all()
     }
 
-    # 1. Produits (classe 70* + lignes classe 71..75 explicitement soumises à TVA) ventilés par taux
-    rev_rows = (
-        db.query(EntryLine, JournalEntry)
-        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
-        .filter(
-            JournalEntry.company_id == company_id,
-            JournalEntry.fiscal_year_id == fiscal_year_id,
-            EntryLine.account_num.like("7%"),
-        )
-        .all()
-    )
-
-    canonical_rates = [20.0, 10.0, 5.5, 2.1, 0.0]
-    buckets: dict[float, dict] = {
-        r: {"rate": r, "base_ht": 0.0, "accounts": {}}
-        for r in canonical_rates
-    }
-
-    for line, _entry in rev_rows:
-        acc_num = str(line.account_num or "")
-        # Exclure comptes non soumis à TVA (reprises 78*, transferts 79*, financiers 76*, exceptionnels 77*, subventions 74*)
-        if not acc_num.startswith("70"):
-            if not (acc_num.startswith(("71", "72", "75")) and line.tva_rate is not None and float(line.tva_rate) > 0):
-                continue
-        acc_obj = accounts_by_num.get(acc_num)
-        rate = _infer_revenue_tva_rate(line, acc_obj)
-        if rate not in buckets:
-            buckets[rate] = {"rate": rate, "base_ht": 0.0, "accounts": {}}
-        delta_ht = round(float(line.credit or 0.0) - float(line.debit or 0.0), 2)
-        buckets[rate]["base_ht"] = round(buckets[rate]["base_ht"] + delta_ht, 2)
-        acc_entry = buckets[rate]["accounts"].setdefault(
-            acc_num,
-            {
-                "account_num": acc_num,
-                "account_label": line.account_label or (acc_obj.label if acc_obj else acc_num),
-                "base_ht": 0.0,
-            },
-        )
-        acc_entry["base_ht"] = round(acc_entry["base_ht"] + delta_ht, 2)
-
-    rate_labels = {
-        20.0: "Taux normal (20,0 %)",
-        13.0: "Taux Corse pétrole (13,0 %)",
-        10.0: "Taux intermédiaire (10,0 %)",
-        8.5: "Taux normal DOM (8,5 %)",
-        5.5: "Taux réduit (5,5 %)",
-        2.1: "Taux super-réduit / DOM (2,1 %)",
-        1.75: "Taux particulier DOM (1,75 %)",
-        1.05: "Taux super-réduit DOM (1,05 %)",
-        0.9: "Taux super-réduit Corse (0,9 %)",
-        0.0: "Exonéré / Export / Intracom (0 %)",
-    }
-
-    by_rate_out = []
-    ca_ht_total = 0.0
-    tva_theorique_total = 0.0
-    for rate in sorted(buckets.keys(), reverse=True):
-        b = buckets[rate]
-        base_ht = round(b["base_ht"], 2)
-        tva_theo = round(base_ht * (rate / 100.0), 2)
-        ca_ht_total = round(ca_ht_total + base_ht, 2)
-        tva_theorique_total = round(tva_theorique_total + tva_theo, 2)
-        acc_list = sorted(b["accounts"].values(), key=lambda x: x["account_num"])
-        by_rate_out.append({
-            "rate": rate,
-            "label": rate_labels.get(rate, f"Taux {rate:g} %"),
-            "base_ht": base_ht,
-            "tva_theorique": tva_theo,
-            "accounts_count": len(acc_list),
-            "accounts": acc_list,
-        })
+    # 1. Chiffre d'affaires et TVA théorique par taux : même calcul que la déclaration
+    vat = compute_vat(db, company_id, fiscal_year_id)
+    ca_ht_total = vat["ca_ht"]
+    tva_theorique_total = vat["tva_theorique"]
+    shown_rates = {r["rate"] for r in vat["by_rate"]}
+    by_rate_out = [
+        {
+            "rate": r["rate"],
+            "label": r["label"],
+            "base_ht": r["base_ht"],
+            "tva_theorique": r["tva_theorique"],
+            "accounts_count": len(r["accounts"]),
+            "accounts": r["accounts"],
+        }
+        for r in vat["by_rate"]
+    ]
+    for rate in (20.0, 10.0, 5.5, 2.1, 0.0):
+        if rate not in shown_rates:
+            by_rate_out.append({"rate": rate, "label": RATE_LABELS[rate], "base_ht": 0.0, "tva_theorique": 0.0, "accounts_count": 0, "accounts": []})
+    by_rate_out.sort(key=lambda r: -r["rate"])
 
     # 2. Comptes de TVA (445*) — cumul exercice hors OD CA3 vs solde restant à liquider
     tva_lines = (
@@ -504,11 +427,14 @@ def compute_detailed_tva_cadrage(
         )
         .all()
     )
+    if as_of:
+        # Liquidation d'une période : les factures postérieures restent dans les comptes de TVA
+        tva_lines = [(line, entry) for line, entry in tva_lines if entry.ecriture_date <= as_of]
     ca3_entry_ids = set()
     cumul_excl_ca3: dict[str, float] = {}  # credit - debit hors OD CA3
     solde_reel: dict[str, dict] = {}
     for line, entry in tva_lines:
-        is_ca3 = (entry.source == "TVA_CA3") or str(entry.piece_ref or "").upper().startswith("CA3-")
+        is_ca3 = is_vat_settlement(entry)
         if is_ca3:
             ca3_entry_ids.add(entry.id)
         acc_num = str(line.account_num)
@@ -523,7 +449,7 @@ def compute_detailed_tva_cadrage(
         )
         slot["debit"] = round(slot["debit"] + float(line.debit or 0.0), 2)
         slot["credit"] = round(slot["credit"] + float(line.credit or 0.0), 2)
-        if not is_ca3:
+        if not is_ca3 and not (is_opening(entry) and not acc_num.startswith("44567")):
             cumul_excl_ca3[acc_num] = round(
                 cumul_excl_ca3.get(acc_num, 0.0) + float(line.credit or 0.0) - float(line.debit or 0.0),
                 2,
@@ -677,9 +603,9 @@ def generate_tva_od(
     if not fy:
         raise HTTPException(status_code=404, detail="Exercice introuvable.")
 
-    cadrage = compute_detailed_tva_cadrage(db, company_id, fiscal_year_id)
     target_date = od_date or fy.end_date
     mode_u = (mode or "CA3").strip().upper()
+    cadrage = compute_detailed_tva_cadrage(db, company_id, fiscal_year_id, as_of=target_date if mode_u == "CA3" else None)
     p_label = (period_label or f"Clôture {fy.millesime}").strip()
 
     if mode_u == "REGULARISATION":

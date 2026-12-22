@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Download, Plus, CheckCircle2, AlertTriangle, ArrowRightLeft, Upload, Sparkles, X } from 'lucide-react'
+import { vatRateFor } from '../utils/tvaRates'
 import { api, fmtEur } from '../api/client'
 import { Company, FiscalYear } from '../types'
 
@@ -22,6 +23,8 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
   const [disposeType, setDisposeType] = useState<'CESSION' | 'REBUT'>('CESSION')
   const [disposeDate, setDisposeDate] = useState(fy.end_date)
   const [disposePrice, setDisposePrice] = useState('5000')
+  const localVatRate = vatRateFor(company)
+  const [disposeTva, setDisposeTva] = useState(String(localVatRate))
   const [disposing, setDisposing] = useState(false)
   const [suggestions, setSuggestions] = useState<any[]>([])
   const [selectedKeys, setSelectedKeys] = useState<Record<string, boolean>>({})
@@ -105,6 +108,7 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
     setDisposeType('CESSION')
     setDisposeDate(fy.end_date)
     setDisposePrice(String(Math.max(0, Math.round(asset.vnc || 0))))
+    setDisposeTva(String(localVatRate))
   }
 
   const handleConfirmDispose = async (e: React.FormEvent) => {
@@ -119,6 +123,7 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
         disposal_date: disposeDate,
         disposal_price: price,
         disposal_type: disposeType,
+        tva_rate: parseFloat(disposeTva) || 0,
       })
       setMsg(
         `Sortie PCG 2025 (657/757) comptabilisée pour « ${disposeTarget.name} » : ${res.ecriture_num} — PV/MV : ${fmtEur(res.plus_moins_value)} ✓`
@@ -510,7 +515,7 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-semibold text-[#445949] dark:text-slate-300 mb-1">
                     Date de sortie
@@ -518,6 +523,8 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
                   <input
                     required
                     type="date"
+                    min={fy.start_date}
+                    max={fy.end_date}
                     value={disposeDate}
                     onChange={(e) => setDisposeDate(e.target.value)}
                     className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
@@ -537,6 +544,19 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
                     onChange={(e) => setDisposePrice(e.target.value)}
                     className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 disabled:opacity-50"
                   />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#445949] dark:text-slate-300 mb-1">TVA</label>
+                  <select
+                    disabled={disposeType === 'REBUT'}
+                    value={disposeTva}
+                    onChange={(e) => setDisposeTva(e.target.value)}
+                    className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 disabled:opacity-50"
+                  >
+                    <option value="20">20 %</option>
+                    <option value="8.5">8,5 % (DOM)</option>
+                    <option value="0">Sans TVA</option>
+                  </select>
                 </div>
               </div>
 

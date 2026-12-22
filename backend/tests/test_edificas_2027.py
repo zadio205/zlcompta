@@ -53,7 +53,7 @@ def test_edificas_2027_strict_syntax_pedi_and_autack():
         # 3. Construire EDI-TVA (3310-CA3 2027) et vérifier syntaxe stricte ISO-9735 / UNOL:3
         tva_build = client.post(
             "/api/edi-edificas/build",
-            json={"company_id": c_rn["id"], "fiscal_year_id": fy_rn["id"], "flow_type": "TVA"},
+            json={"company_id": c_rn["id"], "fiscal_year_id": fy_rn["id"], "flow_type": "TVA", "period_code": "ANNUEL"},
         )
         assert tva_build.status_code == 200
         tva_tx = tva_build.json()["transmission"]

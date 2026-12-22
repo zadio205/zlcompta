@@ -5,8 +5,8 @@ Module Emprunts (Tableaux d'amortissement financiers + ICNE 168840 + Rapprocheme
 import json
 import re
 from collections import defaultdict
-from datetime import date
-from typing import List
+from datetime import date, timedelta
+from typing import List, Optional
 from sqlalchemy.orm import Session
 from ..models import AnalyticAllocation, BudgetLine, FiscalYear, JournalEntry, LeasingContract, Loan
 from ..schemas import JournalEntryCreate
@@ -21,7 +21,33 @@ def _parse_ym(month_str: str) -> int:
         return 0
 
 
-def compute_loan_schedule(loan: Loan) -> dict:
+def _installment_date(row: dict, day: int) -> date:
+    raw = str(row.get("due_date") or "")[:10]
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        year, month = [int(x) for x in row["month"].split("-")]
+        return date(year, month, min(28, day))
+
+
+def loan_accrued_interest(loan: Loan, rows: List[dict], closing: date) -> float:
+    """
+    Intérêts courus non échus à la clôture : part, au jour près, des intérêts de la première échéance qui la suit.
+    """
+    previous = None
+    for row in rows:
+        due = _installment_date(row, loan.start_date.day)
+        if due > closing:
+            if previous is None:
+                previous = (due.replace(day=1) - timedelta(days=1)).replace(day=min(28, due.day))
+            days = max(1, (due - previous).days)
+            elapsed = min(days, max(0, (closing - previous).days))
+            return round(float(row["interest_part"]) * elapsed / days, 2)
+        previous = due
+    return 0.0
+
+
+def compute_loan_schedule(loan: Loan, closing: Optional[date] = None) -> dict:
     raw_custom = getattr(loan, "custom_schedule_json", None) or ""
     rows = []
     schedule_source = "CALCULATED"
@@ -95,9 +121,7 @@ def compute_loan_schedule(loan: Loan) -> dict:
                 mo = 1
                 yr += 1
 
-    # ICNE estimé (15 jours d'intérêts courus non échus sur dernière échéance)
-    first_non_zero_int = next((x["interest_part"] for x in rows if x["interest_part"] > 0), 0.0)
-    icne_31_12 = round(first_non_zero_int * 0.5, 2)
+    icne = loan_accrued_interest(loan, rows, closing or date.today())
     return {
         "id": loan.id,
         "name": loan.name,
@@ -115,7 +139,7 @@ def compute_loan_schedule(loan: Loan) -> dict:
         "start_date": str(loan.start_date),
         "monthly_payment_excl_ins": monthly_pmt,
         "monthly_insurance": loan.monthly_insurance,
-        "icne_estimated": icne_31_12,
+        "icne_estimated": icne,
         "total_interest": round(sum(x["interest_part"] for x in rows), 2),
         "schedule_source": schedule_source,
         "schedule": rows,
@@ -166,7 +190,7 @@ def get_loans_overview(db: Session, company_id: int, fiscal_year_id: int) -> dic
         if m:
             booked_map[(int(m.group(1)), int(m.group(2)))] = je.ecriture_num
 
-    schedules = [compute_loan_schedule(l) for l in loans]
+    schedules = [compute_loan_schedule(l, fy.end_date if fy else None) for l in loans]
 
     crd_theorique = 0.0
     for s in schedules:
@@ -223,8 +247,21 @@ def book_loan_icne(db: Session, company_id: int, loan_id: int, fiscal_year_id: i
     fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
     if not fy:
         raise ValueError("Exercice introuvable.")
-    sched = compute_loan_schedule(loan)
-    icne = sched["icne_estimated"]
+    icne = compute_loan_schedule(loan, fy.end_date)["icne_estimated"]
+    if icne < 0.01:
+        raise ValueError(f"Aucun intérêt couru au {fy.end_date:%d/%m/%Y} sur cet emprunt.")
+    existing = (
+        db.query(JournalEntry)
+        .filter(
+            JournalEntry.company_id == company_id,
+            JournalEntry.fiscal_year_id == fy.id,
+            JournalEntry.source == "EMPRUNT",
+            JournalEntry.piece_ref == f"ICNE-EMP-{loan.id}",
+        )
+        .first()
+    )
+    if existing:
+        raise ValueError(f"Les intérêts courus de {fy.label} sont déjà passés (écriture {existing.ecriture_num}).")
     acc_interest = loan.account_interest or "661100"
     acc_icne = getattr(loan, "account_icne", None) or "168840"
     j_code = getattr(loan, "icne_journal_code", None) or "OD"

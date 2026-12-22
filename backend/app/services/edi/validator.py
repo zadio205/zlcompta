@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ...models import Company, EdiConfiguration, FiscalYear
 from ..liasse import LiasseBuilderService
-from ..revision import compute_detailed_tva_cadrage
+from ..tva import compute_vat, default_period_code
 
 
 def _digits_only(raw: Optional[str]) -> str:
@@ -305,6 +305,8 @@ class EdiValidatorService:
         fiscal_year_id: int,
         config: Optional[EdiConfiguration] = None,
         period_label: Optional[str] = None,
+        period_code: Optional[str] = None,
+        exigibilite: str = "DEBITS",
     ) -> dict:
         company = db.query(Company).filter(Company.id == company_id).first()
         fy = (
@@ -316,18 +318,18 @@ class EdiValidatorService:
             raise HTTPException(status_code=404, detail="Dossier ou exercice introuvable.")
 
         checks = self._check_identity_and_config(company, fy, "TVA", config)
-        cadrage = compute_detailed_tva_cadrage(db, company_id, fiscal_year_id)
+        vat = compute_vat(db, company_id, fiscal_year_id, period_code or default_period_code(company, fy), exigibilite)
 
-        tva_coll = float(cadrage.get("tva_collectee_total", 0.0))
-        tva_theo = float(cadrage.get("tva_theorique_total", 0.0))
-        tva_ded = float(cadrage.get("tva_deductible_total", 0.0))
+        tva_coll = vat["tva_collectee"]
+        tva_theo = vat["tva_theorique"]
+        tva_ded = round(vat["tva_deductible_immo"] + vat["tva_deductible_abs"], 2)
         ecart = round(tva_coll - tva_theo, 2)
 
         checks.append({
             "code": "TVA-COLLECTEE-POSITIVE",
             "form": "3310-CA3",
-            "zone": "11",
-            "label": "Cohérence TVA brute collectée (ligne 11 ≥ 0)",
+            "zone": "16",
+            "label": "Cohérence TVA brute collectée (ligne 16 ≥ 0)",
             "blocking": True,
             "severity": "ERROR",
             "ok": tva_coll >= -0.01,
@@ -341,7 +343,7 @@ class EdiValidatorService:
             "blocking": True,
             "severity": "ERROR",
             "ok": tva_ded >= -0.01,
-            "detail": f"TVA déductible : {tva_ded:,.2f} € (Immos {cadrage.get('tva_deductible_immo_44562', 0.0):,.2f} € + ABS {cadrage.get('tva_deductible_abs_44566', 0.0):,.2f} €)",
+            "detail": f"TVA déductible : {tva_ded:,.2f} € (Immos {vat['tva_deductible_immo']:,.2f} € + ABS {vat['tva_deductible_abs']:,.2f} €)",
         })
         checks.append({
             "code": "TVA-CADRAGE-CA",
@@ -364,10 +366,10 @@ class EdiValidatorService:
             extra_summary={
                 "millesime": fy.millesime,
                 "tva_regime": company.tva_regime,
-                "period_label": period_label or f"CA3 {fy.millesime}",
+                "period_label": period_label or vat["period_label"],
                 "tva_collectee": tva_coll,
                 "tva_deductible": tva_ded,
-                "tva_nette": round(tva_coll - tva_ded, 2),
+                "tva_nette": round(tva_coll - vat["tva_deductible_totale"], 2),
             },
         )
 

@@ -33,7 +33,7 @@ class CompanyCreate(BaseModel):
     mission_fee_annual: float = 0.0
     kyc_status: str = "A_COMPLETER"
     internal_notes: str = ""
-    initial_millesime: int = 2025
+    initial_millesime: int = Field(default_factory=lambda: date.today().year)
     template_company_id: Optional[int] = None
     copy_accounts: bool = True
     copy_journals: bool = True
@@ -248,6 +248,8 @@ class JournalEntryOut(BaseModel):
     label: str
     status: str
     valid_date: Optional[date]
+    origin_num: Optional[str] = ""
+    origin_valid_date: Optional[date] = None
     source: str
     paf_hash: Optional[str]
     lines: List[EntryLineOut] = []
@@ -290,7 +292,7 @@ class FacturXCreateRequest(BaseModel):
     issue_date: date
     due_date: date
     counterparty_name: str
-    counterparty_siren: str = "552100554"
+    counterparty_siren: str = ""
     operation_category: str = "SERVICES"
     tva_on_debits: bool = False
     amount_ht: float
@@ -313,6 +315,8 @@ class EdiGenerateRequest(BaseModel):
     period_label: str = "Exercice complet"
     tax_type: Optional[str] = "IS"  # For EDI-PAIEMENT: IS, TVA, CVAE, TS
     amount_override: Optional[float] = None
+    period_code: Optional[str] = None  # ANNUEL, M01..M12, T1..T4 ; vide : dernière période terminée
+    exigibilite: str = "DEBITS"
 
 
 class CareItemCreate(BaseModel):
