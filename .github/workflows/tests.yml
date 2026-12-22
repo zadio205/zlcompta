@@ -26,6 +26,8 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: backend/requirements.txt
+      # pdftoppm : aperçu des PDF de la GED
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
       - run: pip install -r backend/requirements.txt
       - run: python -m pytest -q
         working-directory: backend
