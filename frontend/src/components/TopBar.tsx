@@ -72,7 +72,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 const found = companies.find((c) => c.id === Number(e.target.value))
                 if (found) onSelectCompany(found)
               }}
-              className="bg-transparent text-xs font-semibold text-[#14291a] dark:text-white focus:outline-none cursor-pointer max-w-[190px] truncate"
+              className="bg-transparent text-xs font-semibold text-[#14291a] dark:text-white focus:outline-none cursor-pointer max-w-[118px] md:max-w-[190px] truncate"
             >
               {companies.map((c) => (
                 <option key={c.id} value={c.id} className="text-black">
@@ -92,7 +92,9 @@ export const TopBar: React.FC<TopBarProps> = ({
         {selectedCompany && (
           <div className="flex items-center gap-1.5 bg-[#f5f8f1] dark:bg-forest-800 border border-[#dfe8d5] dark:border-forest-700 rounded-lg px-2.5 py-1">
             <Calendar className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
+            <span className="hidden md:inline text-xs font-medium">Exercice</span>
             <select
+              aria-label="Exercice"
               value={selectedFy?.id ?? ''}
               onChange={(e) => {
                 const fy = selectedCompany.fiscal_years.find((f) => f.id === Number(e.target.value))
@@ -102,7 +104,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             >
               {selectedCompany.fiscal_years.map((fy) => (
                 <option key={fy.id} value={fy.id} className="text-black">
-                  Exercice {fy.millesime} {fy.is_closed ? '🔒 Clôturé' : ''}
+                  {fy.millesime} {fy.is_closed ? '🔒' : ''}
                 </option>
               ))}
             </select>

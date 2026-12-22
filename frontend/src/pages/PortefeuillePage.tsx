@@ -155,12 +155,12 @@ export const PortefeuillePage: React.FC<Props> = ({
             <thead>
               <tr className="bg-[#f6f9f2] dark:bg-forest-800/70 border-b border-[#e6ece0] dark:border-forest-800 text-[#5c7361]">
                 <th className="text-left px-4 py-3">Dossier / SIREN</th>
-                <th className="text-left px-3 py-3">Régime &amp; TVA</th>
+                <th className="hidden md:table-cell text-left px-3 py-3">Régime &amp; TVA</th>
                 <th className="text-right px-3 py-3">CA HT / Résultat</th>
-                <th className="text-left px-3 py-3 w-44">Révision (A→J)</th>
+                <th className="hidden md:table-cell text-left px-3 py-3 w-44">Révision (A→J)</th>
                 <th className="text-center px-3 py-3">Production en attente</th>
-                <th className="text-left px-3 py-3">Dernier EDI</th>
-                <th className="text-right px-4 py-3">Accès rapide</th>
+                <th className="hidden md:table-cell text-left px-3 py-3">Dernier EDI</th>
+                <th className="hidden md:table-cell text-right px-4 py-3">Accès rapide</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
@@ -190,7 +190,7 @@ export const PortefeuillePage: React.FC<Props> = ({
                         </div>
                       </div>
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="hidden md:table-cell px-3 py-3">
                       <div className="font-semibold">{d.tax_regime} ({d.tax_system})</div>
                       <div className="text-[11px] text-[#5c7361]">{d.tva_regime}</div>
                     </td>
@@ -200,7 +200,7 @@ export const PortefeuillePage: React.FC<Props> = ({
                         RN : {fmtEur(d.resultat_net)}
                       </div>
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="hidden md:table-cell px-3 py-3">
                       <div className="flex items-center justify-between text-[11px] mb-1">
                         <span className="font-semibold">{d.revision_pct}%</span>
                         <span className="text-[#5c7361]">{d.revision_validated}/{d.revision_total} cycles</span>
@@ -243,7 +243,7 @@ export const PortefeuillePage: React.FC<Props> = ({
                         </button>
                       </div>
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="hidden md:table-cell px-3 py-3">
                       {d.last_edi_status ? (
                         <span
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
@@ -256,7 +256,7 @@ export const PortefeuillePage: React.FC<Props> = ({
                         <span className="text-[11px] text-[#7a8f7e]">Non télétransmis</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="hidden md:table-cell px-4 py-3 text-right">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"

@@ -315,14 +315,14 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                     />
                   )}
                 </th>
-                <th className="px-3 py-2.5 text-left">N°</th>
-                <th className="px-3 py-2.5 text-left">Date</th>
-                <th className="px-3 py-2.5 text-left">Journal</th>
-                <th className="px-3 py-2.5 text-left">Pièce</th>
+                <th className="hidden md:table-cell px-3 py-2.5 text-left">N°</th>
+                <th className="hidden md:table-cell px-3 py-2.5 text-left">Date</th>
+                <th className="hidden md:table-cell px-3 py-2.5 text-left">Journal</th>
+                <th className="hidden md:table-cell px-3 py-2.5 text-left">Pièce</th>
                 <th className="px-3 py-2.5 text-left">Libellé</th>
                 <th className="px-3 py-2.5 text-right">Montant</th>
-                <th className="px-3 py-2.5 text-left">Statut</th>
-                <th className="px-3 py-2.5 text-right">Actions</th>
+                <th className="hidden md:table-cell px-3 py-2.5 text-left">Statut</th>
+                <th className="hidden md:table-cell px-3 py-2.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
@@ -365,15 +365,15 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                           />
                         )}
                       </td>
-                      <td className="px-3 py-2 num text-[#7a8f7e] whitespace-nowrap">{e.ecriture_num}</td>
-                      <td className="px-3 py-2 num whitespace-nowrap">{e.ecriture_date}</td>
-                      <td className="px-3 py-2">
+                      <td className="hidden md:table-cell px-3 py-2 num text-[#7a8f7e] whitespace-nowrap">{e.ecriture_num}</td>
+                      <td className="hidden md:table-cell px-3 py-2 num whitespace-nowrap">{e.ecriture_date}</td>
+                      <td className="hidden md:table-cell px-3 py-2">
                         <span className="num px-1.5 py-0.5 rounded bg-[#eef3e8] dark:bg-forest-800 font-bold text-[10px]">
                           {e.journal_code}
                         </span>
                       </td>
-                      <td className="px-3 py-2 num text-[#5c7361] whitespace-nowrap">{e.piece_ref}</td>
-                      <td className="px-3 py-2 font-medium text-[#14291a] dark:text-slate-100 max-w-md truncate">
+                      <td className="hidden md:table-cell px-3 py-2 num text-[#5c7361] whitespace-nowrap">{e.piece_ref}</td>
+                      <td className="px-3 py-2 font-medium text-[#14291a] dark:text-slate-100 max-w-0 w-full md:w-auto md:max-w-md truncate">
                         <span>{e.label}</span>
                         {hasPj && (
                           <span
@@ -383,11 +383,14 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                             <Paperclip className="w-3 h-3" />
                           </span>
                         )}
+                        <div className="md:hidden num text-[11px] font-normal text-[#5c7361] dark:text-slate-400 truncate">
+                          {e.ecriture_date.slice(8)}/{e.ecriture_date.slice(5, 7)} • {e.journal_code} • {isValide ? 'validée' : 'à valider'} • {e.piece_ref}
+                        </div>
                       </td>
                       <td className="px-3 py-2 text-right num font-bold whitespace-nowrap">
                         {fmtEur(totalAmt)}
                       </td>
-                      <td className="px-3 py-2 whitespace-nowrap">
+                      <td className="hidden md:table-cell px-3 py-2 whitespace-nowrap">
                         {isValide ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-pistache-100 text-pistache-900 text-[10px] font-bold">
                             <Lock className="w-2.5 h-2.5" /> Validée
@@ -399,7 +402,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                         )}
                       </td>
                       <td
-                        className="px-3 py-2 text-right whitespace-nowrap"
+                        className="hidden md:table-cell px-3 py-2 text-right whitespace-nowrap"
                         onClick={(ev) => ev.stopPropagation()}
                       >
                         <div className="inline-flex items-center gap-1">

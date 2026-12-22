@@ -73,7 +73,7 @@ jobs:
         with:
           python-version: '3.14'
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/constraints.txt
 
       # Backend : nécessaire pour la page API (schéma OpenAPI) et les captures.
       - name: Dépendances du backend

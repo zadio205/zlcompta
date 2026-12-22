@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { Building2, Database, Plus, ShieldCheck, Sparkles, Upload } from 'lucide-react'
 import { defaultFiscalYear } from './utils/fiscalYear'
 import { api, setApiActor, writesCount } from './api/client'
@@ -14,28 +14,30 @@ import { AiAgentDrawer } from './components/AiAgentDrawer'
 import { AccountsModal } from './components/AccountsModal'
 import type { ServerSession } from './components/AuthGate'
 import { ZlLogo } from './components/ZlLogo'
-import { DashboardPage } from './pages/DashboardPage'
-import { PortefeuillePage } from './pages/PortefeuillePage'
-import { FicheClientPage } from './pages/FicheClientPage'
-import { TiersFacturationPage } from './pages/TiersFacturationPage'
-import { SaisiePage } from './pages/SaisiePage'
-import { GedOcrPage } from './pages/GedOcrPage'
-import { BanquePage } from './pages/BanquePage'
-import { ImmobilisationsPage } from './pages/ImmobilisationsPage'
-import { EmpruntsAnalytiquePage } from './pages/EmpruntsAnalytiquePage'
-import { ComptesPage } from './pages/ComptesPage'
-import { RevisionImportsPage } from './pages/RevisionImportsPage'
-import { CrmFacturationPage } from './pages/CrmFacturationPage'
-import { GouvernanceV3Page } from './pages/GouvernanceV3Page'
-import { EtatsFinanciersPage } from './pages/EtatsFinanciersPage'
-import { FiscalHubPage } from './pages/FiscalHubPage'
-import { PlaquettePage } from './pages/PlaquettePage'
-import { EdiTeletransmissionPage } from './pages/EdiTeletransmissionPage'
-import { AuditPafPage } from './pages/AuditPafPage'
 import { DataCheckupBanner } from './components/DataCheckupBanner'
-import { ContinuousClosePage } from './pages/ContinuousClosePage'
-import { CarbonCarePage } from './pages/CarbonCarePage'
-import { FacturXPage } from './pages/FacturXPage'
+
+// Chaque écran est chargé à sa première ouverture : la connexion depuis un téléphone reste rapide.
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })))
+const PortefeuillePage = lazy(() => import('./pages/PortefeuillePage').then((m) => ({ default: m.PortefeuillePage })))
+const FicheClientPage = lazy(() => import('./pages/FicheClientPage').then((m) => ({ default: m.FicheClientPage })))
+const TiersFacturationPage = lazy(() => import('./pages/TiersFacturationPage').then((m) => ({ default: m.TiersFacturationPage })))
+const SaisiePage = lazy(() => import('./pages/SaisiePage').then((m) => ({ default: m.SaisiePage })))
+const GedOcrPage = lazy(() => import('./pages/GedOcrPage').then((m) => ({ default: m.GedOcrPage })))
+const BanquePage = lazy(() => import('./pages/BanquePage').then((m) => ({ default: m.BanquePage })))
+const ImmobilisationsPage = lazy(() => import('./pages/ImmobilisationsPage').then((m) => ({ default: m.ImmobilisationsPage })))
+const EmpruntsAnalytiquePage = lazy(() => import('./pages/EmpruntsAnalytiquePage').then((m) => ({ default: m.EmpruntsAnalytiquePage })))
+const ComptesPage = lazy(() => import('./pages/ComptesPage').then((m) => ({ default: m.ComptesPage })))
+const RevisionImportsPage = lazy(() => import('./pages/RevisionImportsPage').then((m) => ({ default: m.RevisionImportsPage })))
+const CrmFacturationPage = lazy(() => import('./pages/CrmFacturationPage').then((m) => ({ default: m.CrmFacturationPage })))
+const GouvernanceV3Page = lazy(() => import('./pages/GouvernanceV3Page').then((m) => ({ default: m.GouvernanceV3Page })))
+const EtatsFinanciersPage = lazy(() => import('./pages/EtatsFinanciersPage').then((m) => ({ default: m.EtatsFinanciersPage })))
+const FiscalHubPage = lazy(() => import('./pages/FiscalHubPage').then((m) => ({ default: m.FiscalHubPage })))
+const PlaquettePage = lazy(() => import('./pages/PlaquettePage').then((m) => ({ default: m.PlaquettePage })))
+const EdiTeletransmissionPage = lazy(() => import('./pages/EdiTeletransmissionPage').then((m) => ({ default: m.EdiTeletransmissionPage })))
+const AuditPafPage = lazy(() => import('./pages/AuditPafPage').then((m) => ({ default: m.AuditPafPage })))
+const ContinuousClosePage = lazy(() => import('./pages/ContinuousClosePage').then((m) => ({ default: m.ContinuousClosePage })))
+const CarbonCarePage = lazy(() => import('./pages/CarbonCarePage').then((m) => ({ default: m.CarbonCarePage })))
+const FacturXPage = lazy(() => import('./pages/FacturXPage').then((m) => ({ default: m.FacturXPage })))
 
 export function App({ session }: { session: ServerSession | null }) {
   // Sur le serveur du cabinet, sauvegardes, connecteur IA et comptes sont réservés à l'expert-comptable.
@@ -216,183 +218,185 @@ export function App({ session }: { session: ServerSession | null }) {
             onNameUser={() => setShowProfileSettings(true)}
             onCleaned={() => loadCompanies(selectedCompany?.id)}
           />
-          {error ? (
-            <div className="p-5 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-sm text-red-700 dark:text-red-300">
-              {error}
-            </div>
-          ) : selectedCompany && selectedFy ? (
-            <>
-              {activePage === 'portefeuille' && (
-                <PortefeuillePage
-                  companies={companies}
-                  activeCompanyId={selectedCompany.id}
-                  onOpenDossier={(c, page) => {
-                    handleSelectCompany(c)
-                    setActivePage(page || 'dashboard')
-                  }}
-                  onOpenNewCompany={() => {
-                    setNewCompanyMode('MANUAL')
-                    setShowNewCompany(true)
-                  }}
-                  onOpenRepriseFec={() => {
-                    setNewCompanyMode('FEC')
-                    setShowNewCompany(true)
-                  }}
-                />
-              )}
-              {activePage === 'dashboard' && (
-                <DashboardPage company={selectedCompany} fy={selectedFy} onNavigate={setActivePage} />
-              )}
-              {activePage === 'fiche_client' && (
-                <FicheClientPage
-                  company={selectedCompany}
-                  fy={selectedFy}
-                  onReloadCompanies={() => loadCompanies(selectedCompany.id)}
-                />
-              )}
-              {activePage === 'tiers_facturation' && <TiersFacturationPage company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'saisie' && <SaisiePage company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'ged_ocr' && <GedOcrPage company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'banque' && <BanquePage company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'immobilisations' && <ImmobilisationsPage company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'emprunts_ana' && <EmpruntsAnalytiquePage company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'comptes' && <ComptesPage company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'revision' && (
-                <RevisionImportsPage
-                  company={selectedCompany}
-                  fy={selectedFy}
-                  deepLink={revisionDeepLink}
-                />
-              )}
-              {activePage === 'crm' && <CrmFacturationPage company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'gouvernance' && <GouvernanceV3Page company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'etats' && (
-                <EtatsFinanciersPage
-                  company={selectedCompany}
-                  fy={selectedFy}
-                  onReloadCompanies={() => loadCompanies(selectedCompany.id)}
-                />
-              )}
-              {activePage === 'fiscal_hub' && <FiscalHubPage company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'plaquette' && (
-                <PlaquettePage
-                  company={selectedCompany}
-                  fy={selectedFy}
-                  onGoToEdi={() => setActivePage('edi')}
-                />
-              )}
-              {activePage === 'edi' && (
-                <EdiTeletransmissionPage
-                  company={selectedCompany}
-                  fy={selectedFy}
-                  onGoToPlaquette={() => setActivePage('plaquette')}
-                />
-              )}
-              {activePage === 'audit' && <AuditPafPage company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'continuous' && <ContinuousClosePage company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'carbon' && <CarbonCarePage company={selectedCompany} fy={selectedFy} />}
-              {activePage === 'facturx' && <FacturXPage company={selectedCompany} fy={selectedFy} />}
-            </>
-          ) : loading ? (
-            <div className="p-8 text-sm text-[#5c7361]">Initialisation de ZLCompta...</div>
-          ) : (
-            <div className="max-w-3xl mx-auto py-10 space-y-6">
-              <div className="rounded-3xl bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-800 p-8 shadow-sm space-y-6">
-                <div className="flex items-start gap-4">
-                  <ZlLogo
-                    variant="badge"
-                    className="w-16 h-16 rounded-2xl p-1.5 shadow-md shadow-pistache-500/20"
+          <Suspense fallback={<div className="p-6 text-sm text-[#5c7361]">Ouverture de l'écran...</div>}>
+            {error ? (
+              <div className="p-5 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-sm text-red-700 dark:text-red-300">
+                {error}
+              </div>
+            ) : selectedCompany && selectedFy ? (
+              <>
+                {activePage === 'portefeuille' && (
+                  <PortefeuillePage
+                    companies={companies}
+                    activeCompanyId={selectedCompany.id}
+                    onOpenDossier={(c, page) => {
+                      handleSelectCompany(c)
+                      setActivePage(page || 'dashboard')
+                    }}
+                    onOpenNewCompany={() => {
+                      setNewCompanyMode('MANUAL')
+                      setShowNewCompany(true)
+                    }}
+                    onOpenRepriseFec={() => {
+                      setNewCompanyMode('FEC')
+                      setShowNewCompany(true)
+                    }}
                   />
-                  <div className="space-y-1">
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-pistache-100 dark:bg-pistache-500/15 text-[11px] font-semibold text-pistache-800 dark:text-pistache-300">
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                      Édition Production • PCG 2025 (ANC 2022-06)
+                )}
+                {activePage === 'dashboard' && (
+                  <DashboardPage company={selectedCompany} fy={selectedFy} onNavigate={setActivePage} />
+                )}
+                {activePage === 'fiche_client' && (
+                  <FicheClientPage
+                    company={selectedCompany}
+                    fy={selectedFy}
+                    onReloadCompanies={() => loadCompanies(selectedCompany.id)}
+                  />
+                )}
+                {activePage === 'tiers_facturation' && <TiersFacturationPage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'saisie' && <SaisiePage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'ged_ocr' && <GedOcrPage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'banque' && <BanquePage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'immobilisations' && <ImmobilisationsPage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'emprunts_ana' && <EmpruntsAnalytiquePage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'comptes' && <ComptesPage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'revision' && (
+                  <RevisionImportsPage
+                    company={selectedCompany}
+                    fy={selectedFy}
+                    deepLink={revisionDeepLink}
+                  />
+                )}
+                {activePage === 'crm' && <CrmFacturationPage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'gouvernance' && <GouvernanceV3Page company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'etats' && (
+                  <EtatsFinanciersPage
+                    company={selectedCompany}
+                    fy={selectedFy}
+                    onReloadCompanies={() => loadCompanies(selectedCompany.id)}
+                  />
+                )}
+                {activePage === 'fiscal_hub' && <FiscalHubPage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'plaquette' && (
+                  <PlaquettePage
+                    company={selectedCompany}
+                    fy={selectedFy}
+                    onGoToEdi={() => setActivePage('edi')}
+                  />
+                )}
+                {activePage === 'edi' && (
+                  <EdiTeletransmissionPage
+                    company={selectedCompany}
+                    fy={selectedFy}
+                    onGoToPlaquette={() => setActivePage('plaquette')}
+                  />
+                )}
+                {activePage === 'audit' && <AuditPafPage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'continuous' && <ContinuousClosePage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'carbon' && <CarbonCarePage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'facturx' && <FacturXPage company={selectedCompany} fy={selectedFy} />}
+              </>
+            ) : loading ? (
+              <div className="p-8 text-sm text-[#5c7361]">Initialisation de ZLCompta...</div>
+            ) : (
+              <div className="max-w-3xl mx-auto py-10 space-y-6">
+                <div className="rounded-3xl bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-800 p-8 shadow-sm space-y-6">
+                  <div className="flex items-start gap-4">
+                    <ZlLogo
+                      variant="badge"
+                      className="w-16 h-16 rounded-2xl p-1.5 shadow-md shadow-pistache-500/20"
+                    />
+                    <div className="space-y-1">
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-pistache-100 dark:bg-pistache-500/15 text-[11px] font-semibold text-pistache-800 dark:text-pistache-300">
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        Édition Production • PCG 2025 (ANC 2022-06)
+                      </div>
+                      <h1 className="text-2xl font-bold tracking-tight text-[#14291a] dark:text-white">
+                        Bienvenue dans ZLCompta
+                      </h1>
+                      <p className="text-sm text-[#5c7361] dark:text-slate-300">
+                        {canAdminister
+                          ? 'Votre base locale est vierge et prête pour la production. Créez votre premier dossier client, restaurez une sauvegarde existante ou chargez des dossiers de démonstration pour explorer la suite.'
+                          : "Aucun dossier ne vous est attribué pour l'instant. Demandez à l'expert-comptable de vous donner accès à vos dossiers, ou créez-en un nouveau."}
+                      </p>
                     </div>
-                    <h1 className="text-2xl font-bold tracking-tight text-[#14291a] dark:text-white">
-                      Bienvenue dans ZLCompta
-                    </h1>
-                    <p className="text-sm text-[#5c7361] dark:text-slate-300">
-                      {canAdminister
-                        ? 'Votre base locale est vierge et prête pour la production. Créez votre premier dossier client, restaurez une sauvegarde existante ou chargez des dossiers de démonstration pour explorer la suite.'
-                        : "Aucun dossier ne vous est attribué pour l'instant. Demandez à l'expert-comptable de vous donner accès à vos dossiers, ou créez-en un nouveau."}
-                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <button
+                      type="button"
+                      onClick={() => setShowNewCompany(true)}
+                      className="text-left rounded-2xl p-5 bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-95 transition cursor-pointer flex flex-col justify-between gap-4 shadow-sm"
+                    >
+                      <div className="w-10 h-10 rounded-xl bg-white/15 dark:bg-forest-950/15 flex items-center justify-center">
+                        <Plus className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <div className="font-bold text-sm">{canAdminister ? 'Créer mon premier dossier' : 'Créer un dossier'}</div>
+                        <div className="text-xs opacity-80 mt-1">
+                          SAS, SARL, EURL, BNC ou SCI avec plan comptable PCG 2025 et exercice initial.
+                        </div>
+                      </div>
+                    </button>
+
+                    {canAdminister && (<>
+                    <button
+                      type="button"
+                      onClick={() => setShowBackups(true)}
+                      className="text-left rounded-2xl p-5 bg-[#f6f9f2] dark:bg-forest-800 border border-[#dfe8d5] dark:border-forest-700 hover:border-pistache-400 transition cursor-pointer flex flex-col justify-between gap-4"
+                    >
+                      <div className="w-10 h-10 rounded-xl bg-pistache-100 dark:bg-pistache-500/15 text-pistache-700 dark:text-pistache-400 flex items-center justify-center">
+                        <Upload className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <div className="font-bold text-sm text-[#14291a] dark:text-white">Restaurer une sauvegarde</div>
+                        <div className="text-xs text-[#5c7361] dark:text-slate-400 mt-1">
+                          Importez une archive complète (.zip) ou une base SQLite (.db) ZLCompta.
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={seedingDemo}
+                      onClick={handleQuickSeedDemo}
+                      className="text-left rounded-2xl p-5 bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-700 hover:border-pistache-400 transition cursor-pointer flex flex-col justify-between gap-4 disabled:opacity-60"
+                    >
+                      <div className="w-10 h-10 rounded-xl bg-pistache-100 dark:bg-pistache-500/15 text-pistache-700 dark:text-pistache-400 flex items-center justify-center">
+                        <Sparkles className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <div className="font-bold text-sm text-[#14291a] dark:text-white">
+                          {seedingDemo ? 'Création en cours...' : 'Charger les dossiers démo'}
+                        </div>
+                        <div className="text-xs text-[#5c7361] dark:text-slate-400 mt-1">
+                          Ajoute SAS Atelier Pistache (RN) &amp; EURL Studio Verveine (RS) avec écritures.
+                        </div>
+                      </div>
+                    </button>
+                    </>)}
+                  </div>
+
+                  <div className="pt-2 border-t border-[#eef3e8] dark:border-forest-800 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5c7361] dark:text-slate-400">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Building2 className="w-3.5 h-3.5 text-pistache-600" />
+                      Multi-dossiers illimités • Liasses 2033 / 2050-2059 / 2065 / 2035 / 2072 • EDI &amp; FEC
+                    </span>
+                    {canAdminister && (
+                    <button
+                      type="button"
+                      onClick={() => setShowBackups(true)}
+                      className="inline-flex items-center gap-1 font-semibold text-pistache-700 dark:text-pistache-400 hover:underline cursor-pointer"
+                    >
+                      <Database className="w-3.5 h-3.5" />
+                      Gérer le stockage &amp; sauvegardes
+                    </button>
+                    )}
                   </div>
                 </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <button
-                    type="button"
-                    onClick={() => setShowNewCompany(true)}
-                    className="text-left rounded-2xl p-5 bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-95 transition cursor-pointer flex flex-col justify-between gap-4 shadow-sm"
-                  >
-                    <div className="w-10 h-10 rounded-xl bg-white/15 dark:bg-forest-950/15 flex items-center justify-center">
-                      <Plus className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <div className="font-bold text-sm">{canAdminister ? 'Créer mon premier dossier' : 'Créer un dossier'}</div>
-                      <div className="text-xs opacity-80 mt-1">
-                        SAS, SARL, EURL, BNC ou SCI avec plan comptable PCG 2025 et exercice initial.
-                      </div>
-                    </div>
-                  </button>
-
-                  {canAdminister && (<>
-                  <button
-                    type="button"
-                    onClick={() => setShowBackups(true)}
-                    className="text-left rounded-2xl p-5 bg-[#f6f9f2] dark:bg-forest-800 border border-[#dfe8d5] dark:border-forest-700 hover:border-pistache-400 transition cursor-pointer flex flex-col justify-between gap-4"
-                  >
-                    <div className="w-10 h-10 rounded-xl bg-pistache-100 dark:bg-pistache-500/15 text-pistache-700 dark:text-pistache-400 flex items-center justify-center">
-                      <Upload className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <div className="font-bold text-sm text-[#14291a] dark:text-white">Restaurer une sauvegarde</div>
-                      <div className="text-xs text-[#5c7361] dark:text-slate-400 mt-1">
-                        Importez une archive complète (.zip) ou une base SQLite (.db) ZLCompta.
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={seedingDemo}
-                    onClick={handleQuickSeedDemo}
-                    className="text-left rounded-2xl p-5 bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-700 hover:border-pistache-400 transition cursor-pointer flex flex-col justify-between gap-4 disabled:opacity-60"
-                  >
-                    <div className="w-10 h-10 rounded-xl bg-pistache-100 dark:bg-pistache-500/15 text-pistache-700 dark:text-pistache-400 flex items-center justify-center">
-                      <Sparkles className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <div className="font-bold text-sm text-[#14291a] dark:text-white">
-                        {seedingDemo ? 'Création en cours...' : 'Charger les dossiers démo'}
-                      </div>
-                      <div className="text-xs text-[#5c7361] dark:text-slate-400 mt-1">
-                        Ajoute SAS Atelier Pistache (RN) &amp; EURL Studio Verveine (RS) avec écritures.
-                      </div>
-                    </div>
-                  </button>
-                  </>)}
-                </div>
-
-                <div className="pt-2 border-t border-[#eef3e8] dark:border-forest-800 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5c7361] dark:text-slate-400">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Building2 className="w-3.5 h-3.5 text-pistache-600" />
-                    Multi-dossiers illimités • Liasses 2033 / 2050-2059 / 2065 / 2035 / 2072 • EDI &amp; FEC
-                  </span>
-                  {canAdminister && (
-                  <button
-                    type="button"
-                    onClick={() => setShowBackups(true)}
-                    className="inline-flex items-center gap-1 font-semibold text-pistache-700 dark:text-pistache-400 hover:underline cursor-pointer"
-                  >
-                    <Database className="w-3.5 h-3.5" />
-                    Gérer le stockage &amp; sauvegardes
-                  </button>
-                  )}
-                </div>
               </div>
-            </div>
-          )}
+            )}
+          </Suspense>
         </main>
       </div>
 

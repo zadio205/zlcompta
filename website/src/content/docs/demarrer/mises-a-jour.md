@@ -16,7 +16,7 @@ Une fois installée (**Applications** sur macOS ou `%LOCALAPPDATA%\Programs\ZLCo
 ## Ce qui se passe pendant la mise à jour
 
 1. L'application télécharge la nouvelle version correspondant à votre système (`.dmg` sur macOS, `*-Windows-x64-Setup.exe` sur Windows).
-2. Elle vérifie l'empreinte **SHA-256** du fichier publié avec la version.
+2. Elle vérifie l'empreinte **SHA-256** du fichier publié avec la version. Si cette empreinte est absente ou différente, rien n'est installé.
 3. Elle remplace l'application (en mode silencieux via Inno Setup sur Windows) **sans toucher à vos données**, puis redémarre automatiquement.
 
 :::note

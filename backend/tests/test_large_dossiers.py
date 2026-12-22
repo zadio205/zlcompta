@@ -45,7 +45,7 @@ def _count_reads(client, cid, fy_id, screen):
 
 def test_reads_do_not_grow_with_entries(client):
     counts = []
-    for sales in (6, 20):
+    for sales in (12, 24):
         company = new_company(client)
         cid, fy_id = company["id"], company["fiscal_years"][0]["id"]
         _post_sales(client, cid, fy_id, sales)
