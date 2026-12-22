@@ -12,6 +12,7 @@ from typing import Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+from ..database import take_write_lock
 from ..millesimes import get_millesime
 from ..models import Company, EntryLine, FiscalYear, JournalEntry
 from ..schemas import JournalEntryCreate
@@ -275,6 +276,9 @@ def allocate_result(
     """
     if actor_role != "EXPERT_COMPTABLE":
         raise HTTPException(status_code=403, detail="Seul le rôle Expert-Comptable est autorisé à affecter le résultat.")
+    # Deux demandes simultanées (double clic) : la seconde attend, puis voit l'écriture de la première
+    take_write_lock(db, company_id)
+    db.expire_all()
     fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
     if not fy:
         raise HTTPException(status_code=404, detail="Exercice introuvable.")
