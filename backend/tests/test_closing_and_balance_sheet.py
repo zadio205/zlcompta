@@ -1,4 +1,6 @@
 """Bilan complet, clôture d'un exercice décalé, à-nouveaux par tiers et affectation du résultat."""
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 from fastapi.testclient import TestClient
 from app.main import app
@@ -169,3 +171,14 @@ def test_opening_balances_already_entered_in_ran_are_not_doubled(client):
     post_entry(client, cid, fy2, "2026-01-01", [("512000", 1000.0), ("101000", -1000.0)], journal_code="RAN")
     assert client.post(f"/api/companies/{cid}/fiscal-years/{fy1}/close").status_code == 200
     assert balances(client, cid, fy2) == {"512000": 1000.0, "101000": -1000.0}
+
+
+def test_double_click_allocates_the_result_once(client):
+    company = new_company(client)
+    cid, fy_id = company["id"], company["fiscal_years"][0]["id"]
+    post_entry(client, cid, fy_id, "2025-09-10", [("512000", 1000.0), ("706000", -1000.0)])
+    assert client.post(f"/api/companies/{cid}/fiscal-years/{fy_id}/close").status_code == 200
+    url = f"/api/companies/{cid}/fiscal-years/{fy_id}/allocate-result"
+    with ThreadPoolExecutor(6) as pool:
+        codes = list(pool.map(lambda _: client.post(url, json={"assembly_date": "2026-06-20"}).status_code, range(6)))
+    assert sorted(codes) == [200] + [400] * 5
