@@ -34,6 +34,8 @@ def loan_accrued_interest(loan: Loan, rows: List[dict], closing: date) -> float:
     """
     Intérêts courus non échus à la clôture : part, au jour près, des intérêts de la première échéance qui la suit.
     """
+    if closing < loan.start_date:
+        return 0.0  # emprunt pas encore débloqué
     previous = None
     for row in rows:
         due = _installment_date(row, loan.start_date.day)

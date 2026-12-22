@@ -839,9 +839,16 @@ def _attach_documents_by_piece_ref(
     }
 
 
-def _entry_signature(journal_code: str, day: date, piece_ref: str, lines: List[Tuple[float, float]]) -> tuple:
-    amounts = sorted((round(d or 0.0, 2), round(c or 0.0, 2)) for d, c in lines)
-    return ((journal_code or "OD").upper(), day, _normalize_piece_key(piece_ref), tuple(amounts))
+def _entry_signature(journal_code: str, day: date, piece_ref: str, lines: List[Tuple[str, float, float]]) -> tuple:
+    """
+    Contenu d'une écriture : (compte, débit, crédit) par ligne. Le compte est réduit à sa racine, car la reprise peut
+    normaliser les comptes de tiers, et les 79 étaient toujours reclassés en 75 par les versions précédentes.
+    """
+    def root(account: str) -> str:
+        return "75" if account[:2] in ("75", "79") else account[:3]
+
+    detail = sorted((root(a), round(d or 0.0, 2), round(c or 0.0, 2)) for a, d, c in lines)
+    return ((journal_code or "OD").upper(), day, _normalize_piece_key(piece_ref), tuple(detail))
 
 
 def _already_imported(db: Session, company_id: int, fiscal_year_id: int) -> Tuple[set, Counter]:
@@ -859,7 +866,7 @@ def _already_imported(db: Session, company_id: int, fiscal_year_id: int) -> Tupl
         .all()
     )
     for e in rows:
-        signature = _entry_signature(e.journal_code, e.ecriture_date, e.piece_ref, [(l.debit, l.credit) for l in e.lines])
+        signature = _entry_signature(e.journal_code, e.ecriture_date, e.piece_ref, [(l.account_num, l.debit, l.credit) for l in e.lines])
         if e.origin_num:
             by_num.add((e.origin_num, signature))
         else:
@@ -923,7 +930,7 @@ def import_fec_file(
         piece_ref = first["piece_ref"]
         e_label = first["line_label"] or f"Import FEC {enum}"
 
-        signature = _entry_signature(jcode, e_date, piece_ref, [(r["debit"], r["credit"]) for r in rows])
+        signature = _entry_signature(jcode, e_date, piece_ref, [(r["account_num"], r["debit"], r["credit"]) for r in rows])
         if (enum[:60], signature) in known_nums or known_contents[signature] > 0:
             if (enum[:60], signature) not in known_nums:
                 known_contents[signature] -= 1

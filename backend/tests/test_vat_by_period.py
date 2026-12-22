@@ -154,3 +154,62 @@ def test_intra_community_purchase_is_neutral(client):
     body, lines = _declaration(client, cid, fy_id, "M05")
     assert body["tva_a_payer"] == 0 and body["credit_tva"] == 0
     assert (lines["B2"]["amount"], lines["17"]["amount"], lines["A1"]["amount"]) == (1000.0, 200.0, 0.0)
+
+
+def _letter(client, cid, *entries):
+    ids = [l["id"] for e in entries for l in e["lines"] if l["account_num"] == "411000"]
+    res = client.post(f"/api/companies/{cid}/lettrage", json={"line_ids": ids})
+    assert res.status_code == 200, res.text
+
+
+def test_cash_basis_splits_a_sale_with_a_deposit(client):
+    """Acompte et solde dans la même écriture : chaque part est déclarée à sa date de règlement."""
+    company = new_company(client)
+    cid, fy_id = company["id"], company["fiscal_years"][0]["id"]
+    sale = post_entry(
+        client, cid, fy_id, "2025-01-10",
+        [("512000", 300.0), ("411000", 900.0, "C1"), ("706000", -1000.0), ("445710", -200.0)], journal_code="VE",
+    )
+    assert _declaration(client, cid, fy_id, "M01", "ENCAISSEMENTS")[0]["tva_collectee"] == 50.0
+    pay = post_entry(client, cid, fy_id, "2025-03-15", [("512000", 900.0), ("411000", -900.0, "C1")], journal_code="BQ")
+    _letter(client, cid, sale, pay)
+    by_month = {m: _declaration(client, cid, fy_id, m, "ENCAISSEMENTS")[0]["tva_collectee"] for m in ("M01", "M02", "M03")}
+    assert by_month == {"M01": 50.0, "M02": 0, "M03": 150.0}
+
+
+def test_cash_basis_with_two_receivable_lines_on_one_invoice(client):
+    company = new_company(client)
+    cid, fy_id = company["id"], company["fiscal_years"][0]["id"]
+    sale = post_entry(
+        client, cid, fy_id, "2025-01-10",
+        [("411000", 600.0, "C1"), ("411000", 600.0, "C1"), ("706000", -1000.0), ("445710", -200.0)], journal_code="VE",
+    )
+    pay = post_entry(client, cid, fy_id, "2025-02-15", [("512000", 1200.0), ("411000", -1200.0, "C1")], journal_code="BQ")
+    _letter(client, cid, sale, pay)
+    assert _declaration(client, cid, fy_id, "M02", "ENCAISSEMENTS")[0]["tva_collectee"] == 200.0
+
+
+def test_cash_basis_finds_a_receipt_booked_without_customer(client):
+    company = new_company(client)
+    cid, fy_id = company["id"], company["fiscal_years"][0]["id"]
+    sale = _sale(client, cid, fy_id, "2025-01-10", 1000.0, 20, party="DUPONT")
+    pay = post_entry(client, cid, fy_id, "2025-02-15", [("512000", 1200.0), ("411000", -1200.0)], journal_code="BQ")
+    _letter(client, cid, sale, pay)
+    assert _declaration(client, cid, fy_id, "M02", "ENCAISSEMENTS")[0]["tva_collectee"] == 200.0
+
+
+def test_asset_disposal_is_due_at_delivery_on_cash_basis(client):
+    company = new_company(client)
+    cid, fy_id = company["id"], company["fiscal_years"][0]["id"]
+    payload = {
+        "fiscal_year_id": fy_id, "journal_code": "OD", "ecriture_date": "2025-04-10", "piece_ref": "CES", "label": "Cession",
+        "lines": [
+            {"account_num": "462000", "line_label": "Créance", "debit": 1200.0, "credit": 0.0},
+            {"account_num": "757000", "line_label": "Prix", "debit": 0.0, "credit": 1000.0, "tva_rate": 20.0},
+            {"account_num": "445710", "line_label": "TVA", "debit": 0.0, "credit": 200.0, "tva_rate": 20.0},
+        ],
+    }
+    assert client.post(f"/api/companies/{cid}/entries", json=payload).status_code == 200
+    post_entry(client, cid, fy_id, "2025-06-10", [("512000", 1200.0), ("462000", -1200.0)], journal_code="BQ")
+    by_month = {m: _declaration(client, cid, fy_id, m, "ENCAISSEMENTS")[0]["tva_collectee"] for m in ("M04", "M06")}
+    assert by_month == {"M04": 200.0, "M06": 0}

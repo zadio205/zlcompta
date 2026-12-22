@@ -2,7 +2,9 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from app.database import SessionLocal
 from app.main import app
+from app.models import JournalEntry
 
 from helpers import balances, new_company, post_entry
 
@@ -123,6 +125,23 @@ def test_same_fec_twice_does_not_double_the_accounts(client, dossier):
     res = _import_fec(client, cid, fy_id, longer).json()
     assert (res["imported_entries"], res["already_present"]) == (1, 1)
     assert balances(client, cid, fy_id)["606000"] == 200.0
+
+
+def test_old_import_is_recognised_by_its_accounts(client, dossier):
+    """Une reprise faite avant la conservation du numéro d'origine est reconnue par son contenu, comptes compris."""
+    cid, fy_id = dossier
+    assert _import_fec(client, cid, fy_id, _fec(
+        ("AC", "1", "20250310", "606000", 100.0, "F1"), ("AC", "1", "20250310", "512000", -100.0, "F1"),
+    )).status_code == 200
+    with SessionLocal() as db:
+        db.query(JournalEntry).filter(JournalEntry.fiscal_year_id == fy_id).update({"origin_num": ""})
+        db.commit()
+    res = _import_fec(client, cid, fy_id, _fec(
+        ("AC", "1", "20250310", "606000", 100.0, "F1"), ("AC", "1", "20250310", "512000", -100.0, "F1"),
+        ("AC", "2", "20250310", "613000", 100.0, "F1"), ("AC", "2", "20250310", "512000", -100.0, "F1"),
+    )).json()
+    assert (res["imported_entries"], res["already_present"]) == (1, 1)
+    assert balances(client, cid, fy_id)["613000"] == 100.0
 
 
 def test_fec_keeps_original_number_and_validation(client, dossier):
