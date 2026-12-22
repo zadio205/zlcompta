@@ -188,9 +188,9 @@ def test_assets_book_depreciations_disposal_crud_and_5_pdfs():
         assert bk.json()["total_depreciation"] == 2400.0
         assert bk.json()["total_derogatoire"] == 1800.0
 
-        # Anti-doublon : 2e appel -> 400
+        # Anti-doublon : 2e appel idempotent -> created: False (rien de recréé)
         bk2 = client.post(f"/api/companies/{cid}/assets/book-depreciations?fiscal_year_id={fyid}")
-        assert bk2.status_code == 400
+        assert bk2.status_code == 200 and bk2.json()["created"] is False
 
         # Rapprochement Immo <-> Compta : 0 écart sur 218300, 211000, 281830, 681120 et 145000 !
         ov_after = client.get(f"/api/companies/{cid}/assets/full?fiscal_year_id={fyid}").json()

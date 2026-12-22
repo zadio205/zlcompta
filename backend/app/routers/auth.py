@@ -1,0 +1,266 @@
+"""Connexion, premier démarrage et gestion des comptes du mode serveur."""
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from ..auth.context import ROLE_COLLAB, ROLE_EC, current_user, is_server_mode
+from ..auth.service import (
+    COOKIE_NAME,
+    MIN_PASSWORD_LENGTH,
+    SESSION_MAX,
+    WEB_ROLES,
+    active_admin_ids,
+    assigned_dossiers,
+    close_sessions,
+    create_account,
+    create_first_admin,
+    generate_temporary_password,
+    ip_limiter,
+    login_limiter,
+    open_session,
+    set_dossiers,
+    set_password,
+    setup_required,
+    verify_password,
+)
+from ..database import get_db
+from ..models import LocalUser, UserCredential, WebSession
+
+
+def _server_only() -> None:
+    if not is_server_mode():
+        raise HTTPException(status_code=404, detail="Disponible uniquement en mode serveur.")
+
+
+router = APIRouter(prefix="/api/auth", tags=["Mode serveur : connexion & comptes"])
+
+
+class LoginReq(BaseModel):
+    username: str = Field(max_length=100)
+    password: str = Field(max_length=256)
+
+
+class SetupReq(BaseModel):
+    code: str = Field(max_length=100)
+    username: str
+    full_name: str
+    email: str = ""
+    password: str = Field(max_length=256)
+
+
+class PasswordReq(BaseModel):
+    current_password: str = Field(max_length=256)
+    new_password: str = Field(max_length=256)
+
+
+class AccountCreateReq(BaseModel):
+    username: str
+    full_name: str
+    email: str = ""
+    role: str = ROLE_COLLAB
+    all_dossiers: bool = False
+    company_ids: list[int] = []
+
+
+class AccountUpdateReq(BaseModel):
+    role: Optional[str] = None
+    is_active: Optional[bool] = None
+    all_dossiers: Optional[bool] = None
+    company_ids: Optional[list[int]] = None
+
+
+def _user_out(u: LocalUser) -> dict:
+    return {
+        "id": u.id,
+        "username": u.username,
+        "full_name": u.full_name,
+        "role": u.role,
+        "email": u.email,
+        "avatar_url": u.avatar_url or "",
+    }
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
+def _start_session(db: Session, user: LocalUser, request: Request, response: Response) -> None:
+    token = open_session(db, user, _client_ip(request), request.headers.get("user-agent", ""))
+    response.set_cookie(
+        COOKIE_NAME,
+        token,
+        max_age=int(SESSION_MAX.total_seconds()),
+        httponly=True,
+        samesite="strict",
+        secure=request.url.scheme == "https",
+        path="/",
+    )
+
+
+@router.get("/status")
+def auth_status(db: Session = Depends(get_db)):
+    if not is_server_mode():
+        return {"server_mode": False, "setup_required": False, "user": None}
+    me = current_user()
+    user = db.get(LocalUser, me.id) if me else None
+    return {
+        "server_mode": True,
+        "setup_required": setup_required(db),
+        "min_password_length": MIN_PASSWORD_LENGTH,
+        "must_change_password": bool(me and me.must_change_password),
+        "user": _user_out(user) if user else None,
+    }
+
+
+@router.post("/setup", dependencies=[Depends(_server_only)])
+def first_setup(payload: SetupReq, request: Request, response: Response, db: Session = Depends(get_db)):
+    ip = _client_ip(request)
+    ip_limiter.check(ip)
+    try:
+        user = create_first_admin(
+            db,
+            code=payload.code,
+            username=payload.username,
+            full_name=payload.full_name,
+            email=payload.email,
+            password=payload.password,
+        )
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            ip_limiter.fail(ip)
+        raise
+    _start_session(db, user, request, response)
+    return {"user": _user_out(user), "must_change_password": False}
+
+
+@router.post("/login", dependencies=[Depends(_server_only)])
+def login(payload: LoginReq, request: Request, response: Response, db: Session = Depends(get_db)):
+    ip = _client_ip(request)
+    username = payload.username.strip().lower()
+    key = f"{ip}|{username}"
+    ip_limiter.check(ip)
+    login_limiter.check(key)
+
+    user = db.query(LocalUser).filter(LocalUser.username == username).first()
+    cred = db.get(UserCredential, user.id) if user else None
+    valid = verify_password(payload.password, cred.password_hash if cred else None)
+    if not valid or not user.is_active or user.role not in WEB_ROLES:
+        login_limiter.fail(key)
+        ip_limiter.fail(ip)
+        raise HTTPException(status_code=401, detail="Identifiant ou mot de passe incorrect.")
+    login_limiter.clear(key)
+    _start_session(db, user, request, response)
+    return {"user": _user_out(user), "must_change_password": bool(cred.must_change_password)}
+
+
+@router.post("/logout")
+def logout(response: Response, db: Session = Depends(get_db)):
+    me = current_user()
+    if me:
+        db.query(WebSession).filter(WebSession.id == me.session_id).delete()
+        db.commit()
+    response.delete_cookie(COOKIE_NAME, path="/")
+    return {"status": "ok"}
+
+
+@router.post("/password", dependencies=[Depends(_server_only)])
+def change_password(payload: PasswordReq, request: Request, db: Session = Depends(get_db)):
+    me = current_user()
+    key = f"password|{me.id}"
+    login_limiter.check(key)
+    cred = db.get(UserCredential, me.id)
+    if not verify_password(payload.current_password, cred.password_hash):
+        login_limiter.fail(key)
+        raise HTTPException(status_code=400, detail="Mot de passe actuel incorrect.")
+    if payload.new_password == payload.current_password:
+        raise HTTPException(status_code=400, detail="Choisissez un mot de passe différent de l'actuel.")
+    set_password(db, me.id, payload.new_password, must_change=False)
+    close_sessions(db, me.id, keep_session_id=me.session_id)
+    db.commit()
+    login_limiter.clear(key)
+    return {"status": "ok"}
+
+
+# --- Comptes du cabinet (expert-comptable uniquement, contrôlé par ServerAuthMiddleware) ---
+def _account_out(db: Session, u: LocalUser, cred: Optional[UserCredential]) -> dict:
+    return {
+        **_user_out(u),
+        "is_active": bool(u.is_active),
+        "has_password": cred is not None,
+        "must_change_password": bool(cred and cred.must_change_password),
+        "all_dossiers": u.role == ROLE_EC or bool(cred and cred.all_dossiers),
+        "company_ids": assigned_dossiers(db, u.id),
+        "last_login_at": f"{cred.last_login_at.isoformat()}Z" if cred and cred.last_login_at else None,
+    }
+
+
+def _get_user(db: Session, user_id: int) -> LocalUser:
+    user = db.get(LocalUser, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Compte introuvable.")
+    return user
+
+
+@router.get("/users", dependencies=[Depends(_server_only)])
+def list_accounts(db: Session = Depends(get_db)):
+    rows = (
+        db.query(LocalUser, UserCredential)
+        .outerjoin(UserCredential, UserCredential.user_id == LocalUser.id)
+        .order_by(LocalUser.id.asc())
+        .all()
+    )
+    return [_account_out(db, u, c) for u, c in rows]
+
+
+@router.post("/users", dependencies=[Depends(_server_only)])
+def add_account(payload: AccountCreateReq, db: Session = Depends(get_db)):
+    password = generate_temporary_password()
+    user = create_account(
+        db,
+        username=payload.username,
+        full_name=payload.full_name,
+        email=payload.email,
+        role=payload.role,
+        password=password,
+        must_change=True,
+    )
+    set_dossiers(db, user.id, all_dossiers=payload.all_dossiers, company_ids=payload.company_ids)
+    db.commit()
+    return {**_account_out(db, user, db.get(UserCredential, user.id)), "temporary_password": password}
+
+
+@router.patch("/users/{user_id}", dependencies=[Depends(_server_only)])
+def update_account(user_id: int, payload: AccountUpdateReq, db: Session = Depends(get_db)):
+    user = _get_user(db, user_id)
+    if payload.role is not None:
+        if payload.role not in WEB_ROLES:
+            raise HTTPException(status_code=400, detail="Rôle invalide : expert-comptable ou collaborateur.")
+        user.role = payload.role
+    if payload.is_active is not None:
+        user.is_active = payload.is_active
+    db.flush()
+    if not active_admin_ids(db):
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Le cabinet doit garder au moins un expert-comptable actif.")
+    if not user.is_active:
+        close_sessions(db, user.id)
+    if payload.all_dossiers is not None or payload.company_ids is not None:
+        set_dossiers(db, user.id, all_dossiers=payload.all_dossiers, company_ids=payload.company_ids)
+    db.commit()
+    return _account_out(db, user, db.get(UserCredential, user.id))
+
+
+@router.post("/users/{user_id}/reset-password", dependencies=[Depends(_server_only)])
+def reset_account_password(user_id: int, db: Session = Depends(get_db)):
+    user = _get_user(db, user_id)
+    if user.role not in WEB_ROLES:
+        raise HTTPException(status_code=400, detail="Les comptes dirigeant n'ont pas encore d'accès web.")
+    password = generate_temporary_password()
+    set_password(db, user.id, password, must_change=True)
+    close_sessions(db, user.id)
+    db.commit()
+    return {**_account_out(db, user, db.get(UserCredential, user.id)), "temporary_password": password}

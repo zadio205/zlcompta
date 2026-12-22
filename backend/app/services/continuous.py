@@ -6,18 +6,23 @@ Continuous Accounting (Comptabilité Continue) :
 - Trésorerie prédictive 3-états (Scénarios Central / Optimiste / Stress Test sur 6 mois)
 """
 from fastapi import HTTPException
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
-from ..models import Account, FixedAsset, FiscalYear, JournalEntry
+from ..models import Account, EntryLine, FixedAsset, FiscalYear, JournalEntry
 from ..schemas import CutoffCreateRequest, JournalEntryCreate
 from .accounting import compute_financial_statements, create_journal_entry
-from .assets import compute_asset_year_values, derive_depreciation_account
+from .assets import asset_amounts_for_period, compute_asset_year_values, depreciation_lines, derive_depreciation_account
 from .paf import append_audit_block
 
 
 def compute_asset_schedule(asset: FixedAsset, fy: FiscalYear) -> dict:
     base = max(0.0, float(asset.acquisition_value or 0.0) - float(asset.residual_value or 0.0))
+    amounts = asset_amounts_for_period(asset, fy.start_date, fy.end_date)
     annual_dep = round(base / max(1, asset.useful_life_years), 2)
     vals = compute_asset_year_values(asset, fy.start_date, fy.end_date)
+    fy_dep = amounts["dotation"]
+    cumul = amounts["cumul"]
+    vnc = round(max(float(asset.residual_value or 0.0), float(asset.acquisition_value or 0.0) - cumul), 2)
 
     return {
         "id": asset.id,
@@ -44,31 +49,34 @@ def get_continuous_close_dashboard(db: Session, company_id: int, fiscal_year_id:
         .filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id)
         .first()
     )
-    entries = (
-        db.query(JournalEntry)
-        .filter(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id)
-        .all()
-    )
+    in_year = (JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id)
+
+    def has_source(source: str) -> bool:
+        return db.query(JournalEntry.id).filter(*in_year, JournalEntry.source == source).first() is not None
+
+    def lines_on(prefixes: tuple):
+        return (
+            db.query(EntryLine.id)
+            .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+            .filter(*in_year, or_(*[EntryLine.account_num.like(f"{p}%") for p in prefixes]))
+        )
+
     assets = (
         db.query(FixedAsset)
         .filter(FixedAsset.company_id == company_id, FixedAsset.is_active == True)
         .all()
     )
 
-    total_entries = len(entries)
-    validated_entries = sum(1 for e in entries if e.status == "VALIDE")
+    total_entries = db.query(JournalEntry.id).filter(*in_year).count()
+    validated_entries = db.query(JournalEntry.id).filter(*in_year, JournalEntry.status == "VALIDE").count()
     brouillard_entries = total_entries - validated_entries
 
-    all_lines = [l for e in entries for l in e.lines if l.account_num.startswith(("401", "411"))]
-    lettrable_count = len(all_lines)
-    lettred_count = sum(1 for l in all_lines if l.ecriture_let)
+    third_party_lines = lines_on(("401", "411"))
+    lettrable_count = third_party_lines.count()
+    lettred_count = third_party_lines.filter(func.coalesce(EntryLine.ecriture_let, "") != "").count()
 
-    has_amort = any(e.source == "AMORTISSEMENT" or any(l.account_num.startswith("681") for l in e.lines) for e in entries)
-    has_cutoff = any(
-        e.source in ("CUTOFF", "REVISION_CUTOFF")
-        or any(l.account_num.startswith(("486", "487", "4081", "4181")) for l in e.lines)
-        for e in entries
-    )
+    has_amort = has_source("AMORTISSEMENT") or lines_on(("681",)).first() is not None
+    has_cutoff = has_source("CUTOFF") or has_source("REVISION_CUTOFF") or lines_on(("486", "487", "4081", "4181")).first() is not None
 
     # Close readiness score (0..100)
     score = 0
@@ -157,101 +165,24 @@ def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int) -> 
     if fy.is_closed:
         raise HTTPException(status_code=400, detail="Exercice clôturé : comptabilisation des dotations interdite.")
 
-    existing = (
-        db.query(JournalEntry)
-        .filter(
-            JournalEntry.company_id == company_id,
-            JournalEntry.fiscal_year_id == fiscal_year_id,
-            (JournalEntry.source == "AMORTISSEMENT") | (JournalEntry.piece_ref == f"AMORT-{fy.millesime}"),
-        )
-        .first()
-    )
-    if existing:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Les dotations aux amortissements {fy.millesime} ont déjà été comptabilisées ({existing.ecriture_num}).",
-        )
-
     assets = (
         db.query(FixedAsset)
         .filter(FixedAsset.company_id == company_id, FixedAsset.is_active == True)
+        .order_by(FixedAsset.id.asc())
         .all()
     )
-    lines = []
-    total_dep = 0.0
-    total_derog = 0.0
-    total_rep_derog = 0.0
-    assets_count = 0
-
-    for a in assets:
-        vals = compute_asset_year_values(a, fy.start_date, fy.end_date)
-        if not vals["exists_in_fy"]:
-            continue
-        dep = vals["dotation_economique"]
-        dot_derog = vals["dotation_derogatoire"]
-        rep_derog = vals["reprise_derogatoire"]
-        dep_acc = a.depreciation_account or derive_depreciation_account(a.asset_account, a.method)
-
-        booked_any = False
-        if dep > 0 and dep_acc:
-            _ensure_cutoff_account(db, company_id, a.expense_account, f"Dotations {a.expense_account}", "CHARGES")
-            _ensure_cutoff_account(db, company_id, dep_acc, f"Amortissements {a.asset_account}", "IMMO")
-            total_dep = round(total_dep + dep, 2)
-            lines.append({
-                "account_num": a.expense_account,
-                "line_label": f"Dotation amortissement {a.name} ({fy.millesime})",
-                "debit": dep,
-                "credit": 0.0,
-            })
-            lines.append({
-                "account_num": dep_acc,
-                "line_label": f"Amortissement cumulé {a.name}",
-                "debit": 0.0,
-                "credit": dep,
-            })
-            booked_any = True
-
-        if dot_derog > 0:
-            _ensure_cutoff_account(db, company_id, "687250", "Dotations aux amortissements dérogatoires", "CHARGES")
-            _ensure_cutoff_account(db, company_id, "145000", "Amortissements dérogatoires", "PASSIF")
-            total_derog = round(total_derog + dot_derog, 2)
-            lines.append({
-                "account_num": "687250",
-                "line_label": f"Dotation dérogatoire {a.name} ({fy.millesime})",
-                "debit": dot_derog,
-                "credit": 0.0,
-            })
-            lines.append({
-                "account_num": "145000",
-                "line_label": f"Amortissement dérogatoire {a.name}",
-                "debit": 0.0,
-                "credit": dot_derog,
-            })
-            booked_any = True
-
-        if rep_derog > 0:
-            _ensure_cutoff_account(db, company_id, "145000", "Amortissements dérogatoires", "PASSIF")
-            _ensure_cutoff_account(db, company_id, "787250", "Reprises sur amortissements dérogatoires", "PRODUITS")
-            total_rep_derog = round(total_rep_derog + rep_derog, 2)
-            lines.append({
-                "account_num": "145000",
-                "line_label": f"Reprise dérogatoire {a.name} ({fy.millesime})",
-                "debit": rep_derog,
-                "credit": 0.0,
-            })
-            lines.append({
-                "account_num": "787250",
-                "line_label": f"Reprise amort. dérogatoire {a.name}",
-                "debit": 0.0,
-                "credit": rep_derog,
-            })
-            booked_any = True
-
-        if booked_any:
-            assets_count += 1
-
+    lines, total_dep = depreciation_lines(db, fy, assets)
     if not lines:
-        return {"created": False, "message": "Aucune dotation à comptabiliser."}
+        return {"created": False, "message": f"Aucune dotation à comptabiliser : l'exercice {fy.label} est à jour."}
+
+    total_derog = round(sum(l["debit"] for l in lines if l["account_num"] == "687250"), 2)
+    total_rep_derog = round(sum(l["credit"] for l in lines if l["account_num"] == "787250"), 2)
+    total_dep = round(total_dep - total_derog, 2)
+    assets_count = len([a for a in assets if a.acquisition_date <= fy.end_date])
+    for l in lines:
+        acc_num = l["account_num"]
+        cat = "CHARGES" if acc_num.startswith("6") else ("PRODUITS" if acc_num.startswith("7") else ("PASSIF" if acc_num.startswith("1") else "IMMO"))
+        _ensure_cutoff_account(db, company_id, acc_num, l.get("line_label", f"Compte {acc_num}")[:120], cat)
 
     entry = create_journal_entry(
         db,
@@ -263,7 +194,7 @@ def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int) -> 
             piece_ref=f"AMORT-{fy.millesime}",
             piece_date=fy.end_date,
             label=f"Dotations automatiques aux amortissements — {fy.label}",
-            validate_immediately=True,
+            validate_immediately=False,
             source="AMORTISSEMENT",
             lines=lines,
         ),

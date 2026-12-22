@@ -56,8 +56,8 @@ publique, servie **à la racine d'un sous-domaine** (ex. `https://mcp.moncabinet
   puis `ZLCOMPTA_MCP_PUBLIC_URL=https://mcp.moncabinet.fr python -m app.mcp_server http`.
 - **Poste local sans serveur** : un tunnel (Cloudflare Tunnel, ngrok…) vers `localhost:8765`, avec la même variable.
 
-> ⚠️ N'exposez **que le port MCP (8765)**. L'API principale (port 8000) n'a pas d'authentification : elle doit rester
-> locale.
+> ⚠️ N'exposez **que le port MCP (8765)**. L'API principale (port 8000) n'a pas d'authentification hors du
+> [mode serveur](../website/src/content/docs/demarrer/serveur-cabinet.md) : elle doit rester locale.
 
 ## 3. Sécurité et garde-fous
 

@@ -211,6 +211,7 @@ def test_bank_import_all_formats_and_auto_detection():
         assert r6.json()["report"]["sum_movements_eur"] == 1250.0
 
         # Vérifier qu'une seconde connexion Powens sur le même IBAN ne double-compte PAS le solde
+        # (la synchro simulée étant interdite sur un dossier réel, on simule 2 connexions avec soldes distincts)
         c2 = client.post(
             f"/api/companies/{cid}/banking/connections",
             json={
@@ -221,9 +222,18 @@ def test_bank_import_all_formats_and_auto_detection():
                 "account_num": "512100",
             },
         ).json()
-        client.post(f"/api/companies/{cid}/banking/connections/{c2['id']}/sync")
+        assert client.post(f"/api/companies/{cid}/banking/connections/{c2['id']}/sync").status_code == 409
+        from datetime import datetime as _dt
+        from app.database import SessionLocal as _SL
+        from app.models import BankConnection as _BC
+        with _SL() as _db:
+            bc1 = _db.get(_BC, conn_id)
+            bc2 = _db.get(_BC, c2["id"])
+            bc1.bank_balance, bc1.last_sync_at = 4165.10, _dt(2025, 10, 1)
+            bc2.bank_balance, bc2.last_sync_at = 109450.00, _dt(2025, 10, 2)
+            _db.commit()
         state = client.get(f"/api/companies/{cid}/banking/state?fiscal_year_id={fyid}").json()
-        # Même IBAN -> une seule valeur retenue (109 450.00 €, pas 109 450 + 4 165.10)
+        # Même IBAN -> une seule valeur retenue (109 450.00 €, la plus récente, pas 109 450 + 4 165.10)
         assert state["solde_releve_bancaire"] == 109450.00
 
         # Vérifier l'export PDF rapprochement

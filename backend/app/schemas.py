@@ -1,12 +1,18 @@
 from datetime import date
 from typing import List, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-class CompanyCreate(BaseModel):
+class ApiModel(BaseModel):
+    """Base des données reçues : « NaN » et l'infini, que Python lit comme des nombres, sont refusés."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+
+class CompanyCreate(ApiModel):
     name: str
     siren: str = Field(..., min_length=9, max_length=9)
-    siret: str = Field(..., min_length=14, max_length=14)
+    siret: str = Field(default="", pattern=r"^(\d{14})?$")  # vide si inconnu, jamais reconstitué
     tva_intracom: Optional[str] = None
     ape_code: str = "6201Z"
     legal_form: str = "SAS"
@@ -14,26 +20,26 @@ class CompanyCreate(BaseModel):
     tax_system: str = "IS"
     tva_regime: str = "CA3_MENSUEL"
     address: str = ""
-    city: str = "Paris"
-    postal_code: str = "75008"
-    capital_social: float = 50000.0
-    iban: str = "FR7630006000011234567890189"
-    bic: str = "AGRIFRPPXXX"
+    city: str = ""
+    postal_code: str = ""
+    capital_social: float = 0.0
+    iban: str = ""
+    bic: str = ""
     rof_is: str = "IS1"
     rof_tva: str = "TVA1"
     rof_cvae: str = "CVAE1"
-    rcs_city: str = "Paris"
+    rcs_city: str = ""
     creation_date: Optional[date] = None
     activity_description: str = ""
     director_name: str = ""
     director_email: str = ""
     director_phone: str = ""
-    sie_name: str = "SIE Paris 8e Europe-Haussmann"
+    sie_name: str = ""
     mission_type: str = "PRESENTATION"
-    mission_fee_annual: float = 3600.0
-    kyc_status: str = "VALIDE"
+    mission_fee_annual: float = 0.0
+    kyc_status: str = "A_COMPLETER"
     internal_notes: str = ""
-    initial_millesime: int = 2025
+    initial_millesime: int = Field(default_factory=lambda: date.today().year)
     template_company_id: Optional[int] = None
     copy_accounts: bool = True
     copy_journals: bool = True
@@ -43,7 +49,7 @@ class CompanyCreate(BaseModel):
     copy_third_parties: bool = False
 
 
-class CompanyUpdate(BaseModel):
+class CompanyUpdate(ApiModel):
     name: Optional[str] = None
     siren: Optional[str] = None
     siret: Optional[str] = None
@@ -76,7 +82,7 @@ class CompanyUpdate(BaseModel):
     internal_notes: Optional[str] = None
 
 
-class FiscalYearOut(BaseModel):
+class FiscalYearOut(ApiModel):
     id: int
     company_id: int
     label: str
@@ -90,7 +96,7 @@ class FiscalYearOut(BaseModel):
         from_attributes = True
 
 
-class CompanyOut(BaseModel):
+class CompanyOut(ApiModel):
     id: int
     name: str
     siren: str
@@ -110,7 +116,7 @@ class CompanyOut(BaseModel):
     rof_is: str = "IS1"
     rof_tva: str = "TVA1"
     rof_cvae: str = "CVAE1"
-    rcs_city: str = "Paris"
+    rcs_city: str = ""
     creation_date: Optional[date] = None
     activity_description: str = ""
     director_name: str = ""
@@ -120,7 +126,7 @@ class CompanyOut(BaseModel):
     sie_name: str = ""
     mission_type: str = "PRESENTATION"
     mission_fee_annual: float = 0.0
-    kyc_status: str = "VALIDE"
+    kyc_status: str = "A_COMPLETER"
     internal_notes: str = ""
     fiscal_years: List[FiscalYearOut] = []
 
@@ -128,14 +134,14 @@ class CompanyOut(BaseModel):
         from_attributes = True
 
 
-class FiscalYearCreate(BaseModel):
+class FiscalYearCreate(ApiModel):
     label: str
     millesime: int
     start_date: date
     end_date: date
 
 
-class AccountOut(BaseModel):
+class AccountOut(ApiModel):
     id: int
     number: str
     label: str
@@ -152,7 +158,7 @@ class AccountOut(BaseModel):
         from_attributes = True
 
 
-class AccountCreate(BaseModel):
+class AccountCreate(ApiModel):
     number: str
     label: str
     category: str = "CHARGES_EXPLOIT"
@@ -162,13 +168,13 @@ class AccountCreate(BaseModel):
     tva_default_rate: Optional[float] = None
 
 
-class JournalCreate(BaseModel):
+class JournalCreate(ApiModel):
     code: str
     label: str
     journal_type: str = "OD"
 
 
-class JournalOut(BaseModel):
+class JournalOut(ApiModel):
     id: int
     code: str
     label: str
@@ -178,7 +184,7 @@ class JournalOut(BaseModel):
         from_attributes = True
 
 
-class EntryLineCreate(BaseModel):
+class EntryLineCreate(ApiModel):
     account_num: str
     account_label: Optional[str] = None
     comp_aux_num: str = ""
@@ -191,7 +197,7 @@ class EntryLineCreate(BaseModel):
     tva_rate: Optional[float] = None
 
 
-class JournalEntryCreate(BaseModel):
+class JournalEntryCreate(ApiModel):
     fiscal_year_id: int
     journal_code: str
     ecriture_date: date
@@ -203,7 +209,7 @@ class JournalEntryCreate(BaseModel):
     lines: List[EntryLineCreate]
 
 
-class GuidedInvoiceCreate(BaseModel):
+class GuidedInvoiceCreate(ApiModel):
     fiscal_year_id: int
     operation_type: str  # ACHAT, VENTE, BANQUE
     ecriture_date: date
@@ -217,7 +223,7 @@ class GuidedInvoiceCreate(BaseModel):
     validate_immediately: bool = False
 
 
-class EntryLineOut(BaseModel):
+class EntryLineOut(ApiModel):
     id: int
     account_num: str
     account_label: str
@@ -241,7 +247,7 @@ class EntryLineOut(BaseModel):
         from_attributes = True
 
 
-class JournalEntryOut(BaseModel):
+class JournalEntryOut(ApiModel):
     id: int
     company_id: int
     fiscal_year_id: int
@@ -254,6 +260,8 @@ class JournalEntryOut(BaseModel):
     label: str
     status: str
     valid_date: Optional[date]
+    origin_num: Optional[str] = ""
+    origin_valid_date: Optional[date] = None
     source: str
     paf_hash: Optional[str]
     lines: List[EntryLineOut] = []
@@ -262,12 +270,12 @@ class JournalEntryOut(BaseModel):
         from_attributes = True
 
 
-class LettrageRequest(BaseModel):
+class LettrageRequest(ApiModel):
     line_ids: List[int]
     letter_code: Optional[str] = None
 
 
-class FixedAssetCreate(BaseModel):
+class FixedAssetCreate(ApiModel):
     name: str
     serial_number: str = ""
     location: str = "Siège social"
@@ -281,7 +289,7 @@ class FixedAssetCreate(BaseModel):
     method: str = "LINEAIRE"
 
 
-class FixedAssetUpdate(BaseModel):
+class FixedAssetUpdate(ApiModel):
     name: Optional[str] = None
     serial_number: Optional[str] = None
     location: Optional[str] = None
@@ -295,7 +303,7 @@ class FixedAssetUpdate(BaseModel):
     method: Optional[str] = None
 
 
-class CutoffCreateRequest(BaseModel):
+class CutoffCreateRequest(ApiModel):
     fiscal_year_id: int
     cutoff_type: str  # CCA, PCA, FNP, FAE
     cutoff_date: date
@@ -305,14 +313,14 @@ class CutoffCreateRequest(BaseModel):
     tva_rate: float = 20.0
 
 
-class FacturXCreateRequest(BaseModel):
+class FacturXCreateRequest(ApiModel):
     fiscal_year_id: int
     direction: str = "SORTANTE"  # SORTANTE, ENTRANTE
     invoice_number: str
     issue_date: date
     due_date: date
     counterparty_name: str
-    counterparty_siren: str = "552100554"
+    counterparty_siren: str = ""
     operation_category: str = "SERVICES"
     tva_on_debits: bool = False
     amount_ht: float
@@ -322,22 +330,24 @@ class FacturXCreateRequest(BaseModel):
     auto_book: bool = True
 
 
-class FacturXImportXMLRequest(BaseModel):
+class FacturXImportXMLRequest(ApiModel):
     fiscal_year_id: int
     xml_content: str
     direction: str = "ENTRANTE"
     auto_book: bool = True
 
 
-class EdiGenerateRequest(BaseModel):
+class EdiGenerateRequest(ApiModel):
     fiscal_year_id: int
     procedure: str  # EDI-TDFC, EDI-TVA, EDI-PAIEMENT
     period_label: str = "Exercice complet"
     tax_type: Optional[str] = "IS"  # For EDI-PAIEMENT: IS, TVA, CVAE, TS
     amount_override: Optional[float] = None
+    period_code: Optional[str] = None  # ANNUEL, M01..M12, T1..T4 ; vide : dernière période terminée
+    exigibilite: str = "DEBITS"
 
 
-class CareItemCreate(BaseModel):
+class CareItemCreate(ApiModel):
     fiscal_year_id: int
     capital_type: str  # NATUREL, HUMAIN
     label: str

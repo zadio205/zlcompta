@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from ...millesimes import get_millesime
 from ...models import Company, EdiConfiguration, EdiSoftwareProfile, FiscalYear
 from ..liasse import LiasseBuilderService
-from ..revision import _round_euro_half_up, compute_detailed_tva_cadrage
+from ..tva import compute_vat, default_period_code
 from .validator import EdiValidatorService
 
 
@@ -504,6 +504,8 @@ class EdificasBuilderService:
         config: Optional[EdiConfiguration] = None,
         period_label: Optional[str] = None,
         validate: bool = True,
+        period_code: Optional[str] = None,
+        exigibilite: str = "DEBITS",
     ) -> dict:
         validation_report = self._validator.validate_tva(
             db=db,
@@ -511,6 +513,8 @@ class EdificasBuilderService:
             fiscal_year_id=fiscal_year_id,
             config=config,
             period_label=period_label,
+            period_code=period_code,
+            exigibilite=exigibilite,
         )
         if validate and not validation_report["is_valid"]:
             msgs = "; ".join(f"[{e['code']}] {e['label']}" for e in validation_report["blocking_errors"])
@@ -528,100 +532,38 @@ class EdificasBuilderService:
             .filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id)
             .first()
         )
-        cadrage = compute_detailed_tva_cadrage(db, company_id, fiscal_year_id)
-        by_rate = {float(r["rate"]): r for r in cadrage.get("by_rate", [])}
-        postal = str(getattr(company, "postal_code", "") or "").strip()
-        is_corse = postal.startswith("20")
-
-        # Ventilation officielle PEDI 2027 (Métropole + DOM + Corse) avec arrondi DGFiP à l'euro entier
-        rate_pedi_map: Dict[float, Tuple[str, str]] = {
-            20.0: ("FP", "GP"),                                 # 08 : Taux normal 20 %
-            13.0: ("NN", "NP"),                                 # TC : Corse 13 %
-            10.0: ("BS", "CS") if is_corse else ("FR", "GR"),   # T3 / 9B : 10 %
-            8.5: ("FM", "GM"),                                  # 10 : DOM normal 8,5 %
-            5.5: ("FB", "GB"),                                  # 09 : Taux réduit 5,5 %
-            2.1: ("BF", "MC") if is_corse else ("MF", "ME"),    # T4 / T6 : 2,1 %
-            1.75: ("BQ", "CQ"),                                 # T1 : DOM 1,75 %
-            1.05: ("BP", "CP"),                                 # T2 : DOM 1,05 %
-            0.9: ("BE", "MA"),                                  # T5 : Corse 0,90 %
-        }
-
-        rate_moa_pairs: List[Tuple[str, float]] = []
-        ca_imposable_int = 0
-        sum_rate_taxes_int = 0
-        for r_val in sorted(by_rate.keys(), reverse=True):
-            if r_val <= 0:
-                continue
-            b_ht = float(by_rate[r_val].get("base_ht", 0.0))
-            if abs(b_ht) < 0.01:
-                continue
-            base_int = _round_euro_half_up(b_ht)
-            tax_int = _round_euro_half_up(b_ht * (r_val / 100.0))
-            ca_imposable_int += base_int
-            sum_rate_taxes_int += tax_int
-            pedi_pair = rate_pedi_map.get(r_val)
-            if pedi_pair:
-                rate_moa_pairs.append((pedi_pair[0], float(base_int)))
-                rate_moa_pairs.append((pedi_pair[1], float(tax_int)))
-
-        # Opérations exonérées / non imposables à 0 % (DA Export E1, DC UE F2, DB Autres E2)
-        zr = cadrage.get("zero_rate_breakdown", {}) or {}
-        export_int = _round_euro_half_up(float(zr.get("export_ht", 0.0)))
-        intracom_ht_int = _round_euro_half_up(float(zr.get("intracom_ht", 0.0)))
-        autre_exo_int = _round_euro_half_up(float(zr.get("autre_exonere_ht", 0.0)))
-        if export_int == 0 and intracom_ht_int == 0 and autre_exo_int == 0:
-            autre_exo_int = _round_euro_half_up(float(by_rate.get(0.0, {}).get("base_ht", 0.0)))
-
-        # Acquisitions intracommunautaires (4452 -> ligne 17 / GJ + base B2 / CC)
-        tva_intracom_int = _round_euro_half_up(max(0.0, float(cadrage.get("tva_intracom_due_4452", 0.0))))
-        base_acq_ue_int = _round_euro_half_up(float(cadrage.get("tva_intracom_due_4452", 0.0)) / 0.20) if tva_intracom_int > 0 else 0
-
-        # Égalité arithmétique stricte exigée par DGFiP TDT : GH == sum(taxes taux) + GJ
-        if sum_rate_taxes_int > 0 or tva_intracom_int > 0:
-            tva_brute_int = sum_rate_taxes_int + tva_intracom_int
-        else:
-            tva_brute_int = _round_euro_half_up(float(cadrage.get("tva_collectee_total", 0.0)))
-
-        tva_immo_int = _round_euro_half_up(max(0.0, float(cadrage.get("tva_deductible_immo_44562", 0.0))))
-        tva_abs_int = _round_euro_half_up(max(0.0, float(cadrage.get("tva_deductible_abs_44566", 0.0))))
-        tva_credit_ant_int = _round_euro_half_up(max(0.0, float(cadrage.get("tva_credit_reporte_44567", 0.0))))
-        # Égalité arithmétique stricte : HG == HA + HB + HD
-        tva_ded_totale_int = tva_immo_int + tva_abs_int + tva_credit_ant_int
-        acomptes_ca12_int = _round_euro_half_up(max(0.0, float(cadrage.get("tva_acomptes_ca12_44581", 0.0))))
-        remb_3519_int = _round_euro_half_up(max(0.0, float(cadrage.get("tva_remboursement_demande_44583", 0.0))))
-
-        net_int = tva_brute_int - tva_ded_totale_int - acomptes_ca12_int
-        tva_nette_due_int = max(0, net_int)
-        credit_tva_int = max(0, -net_int)
-        credit_reporter_int = max(0, credit_tva_int - min(credit_tva_int, remb_3519_int))
-        tva_nette_due = float(tva_nette_due_int)
-        credit_tva = float(credit_tva_int)
+        vat = compute_vat(db, company_id, fiscal_year_id, period_code or default_period_code(company, fy), exigibilite)
+        taxable = [r for r in vat["by_rate"] if r["rate"] > 0]
+        base_00 = round(sum(r["base_ht"] for r in vat["by_rate"] if r["rate"] == 0), 2)
+        ca_imposable = round(sum(r["base_ht"] for r in taxable) - vat["intra_base"], 2)
+        tva_nette_due = vat["tva_a_payer"]
+        credit_tva = vat["credit_tva"]
 
         is_ca12 = str(company.tva_regime or "").upper().startswith("CA12")
         form_code = "3517-S-CA12" if is_ca12 else "3310-CA3"
         edifact_form = "3517SCA12" if is_ca12 else "3310CA3"
 
-        # Mapping officiel PEDI 2027 issu de 3310 CA3 / 3517-S-CA12 (DICO 3310CA3)
+        # Mapping officiel PEDI 2027 issu de 3310 CA3 2027 01 01 V4.ods (DICO 3310CA3)
         pedi_moa_pairs: List[Tuple[str, float]] = [
-            ("CA", float(ca_imposable_int)),     # A1 : Ventes, prestations de services (HT)
-            ("DA", float(export_int)),           # E1 : Exportations hors UE (HT)
-            ("DC", float(intracom_ht_int)),      # F2 : Livraisons intracommunautaires (HT)
-            ("DB", float(autre_exo_int)),        # E2 : Autres opérations non imposables (HT)
-            ("CC", float(base_acq_ue_int)),      # B2 : Acquisitions intracommunautaires (HT)
-            *rate_moa_pairs,
-            ("GJ", float(tva_intracom_int)),     # 17 : TVA brute sur acquisitions UE
-            ("GH", float(tva_brute_int)),        # 16 : Total général de la TVA brute due
-            ("HA", float(tva_immo_int)),         # 19 : TVA déductible sur immobilisations
-            ("HB", float(tva_abs_int)),          # 20 : TVA déductible sur autres biens et services
-            ("HD", float(tva_credit_ant_int)),   # 22 : Report du crédit précédent
-            ("HG", float(tva_ded_totale_int)),   # 23 : Total TVA déductible
-            ("KU", float(acomptes_ca12_int)),    # 2C : Sommes à imputer / acomptes
-            ("JA", float(credit_tva_int)),       # 25 : Crédit de TVA
-            ("JB", float(remb_3519_int)),        # 26 : Remboursement de crédit demandé (3519)
-            ("JC", float(credit_reporter_int)),  # 27 : Crédit à reporter
-            ("KA", float(tva_nette_due_int)),    # TD : TVA due
-            ("ND", float(tva_nette_due_int)),    # 28 : TVA nette due
-            ("KE", float(tva_nette_due_int)),    # 32 : Total à payer
+            ("CA", ca_imposable),     # A1 : Ventes, prestations de services (HT)
+            ("DB", base_00),          # E2 : Autres opérations non imposables (HT)
+            ("CC", vat["intra_base"]),  # B2 : Acquisitions intracommunautaires (HT)
+        ]
+        # Une base et une taxe par taux, sur la ligne du territoire (08, 09, 9B, 10 et 11 pour l'outre-mer...)
+        for r in taxable:
+            pedi_moa_pairs += [(r["pedi_base"], r["base_ht"]), (r["pedi_tax"], r["tva_comptabilisee"])]
+        pedi_moa_pairs += [
+            ("GH", vat["tva_collectee"]),        # 16 : Total général de la TVA brute due
+            ("GJ", vat["intra_tva"]),  # 17 : dont TVA sur acquisitions intracommunautaires
+            ("HA", vat["tva_deductible_immo"]),         # 19 : TVA déductible sur immobilisations
+            ("HB", vat["tva_deductible_abs"]),          # 20 : TVA déductible sur autres biens et services
+            ("HD", vat["credit_reporte"]),   # 22 : Report du crédit précédent
+            ("HG", vat["tva_deductible_totale"]),   # 23 : Total TVA déductible
+            ("JA", credit_tva),       # 25 : Crédit de TVA
+            ("JC", credit_tva),       # 27 : Crédit à reporter
+            ("KA", tva_nette_due),    # TD : TVA due
+            ("ND", tva_nette_due),    # 28 : TVA nette due
+            ("KE", tva_nette_due),    # 32 : Total à payer
         ]
 
         sw = _resolve_software_profile(db, company_id)
@@ -654,10 +596,10 @@ class EdificasBuilderService:
             seq=seq,
             identif_form="T-IDENTIF",
             company=company,
-            period_start_ymd=fy.start_date.strftime("%Y%m%d"),
-            period_end_ymd=fy.end_date.strftime("%Y%m%d"),
+            period_start_ymd=vat["start_date"].strftime("%Y%m%d"),
+            period_end_ymd=vat["end_date"].strftime("%Y%m%d"),
             rof=rof_tva,
-            decl_ym=fy.end_date.strftime("%Y%m"),
+            decl_ym=vat["end_date"].strftime("%Y%m"),
             amount_due=tva_nette_due,
         )
         msg_segments.extend(id_segs)
@@ -714,7 +656,8 @@ class EdificasBuilderService:
             "form_type": form_code,
             "forms_included": ["T-IDENTIF", form_code],
             "form_code_summary": form_code,
-            "period_label": period_label or f"{form_code} {fy.millesime}",
+            "period_label": period_label or f"{form_code} {vat['period_label']}",
+            "period_code": vat["period_code"],
             "amount_due": tva_nette_due,
             "credit_tva": credit_tva,
             "zones_ca3": {p: v for p, v in pedi_moa_pairs},

@@ -1,38 +1,50 @@
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from datetime import date
 from typing import Dict, List, Optional
 from fastapi import HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy import Integer, cast, func
+from sqlalchemy.orm import Session, lazyload
+from ..database import take_write_lock
 from ..models import Account, EntryLine, FiscalYear, GedDocument, Journal, JournalEntry, TvaPeriodLock
 from ..schemas import GuidedInvoiceCreate, JournalEntryCreate
-from .paf import append_audit_block
+from .paf import EVENT_RENUMBERING, append_audit_block, entry_seal_payload
+
+# Le règlement ANC 2022-06 (comptes 79 supprimés) vise les exercices ouverts à partir de cette date
+PCG_2025_START = date(2025, 1, 1)
+
+# Repère des numéros provisoires de brouillard (ex. AC-BR-00042)
+DRAFT_NUM_MARK = "BR"
 
 
-def _next_ecriture_num(db: Session, company_id: int, fiscal_year_id: int, journal_code: str, year: int) -> str:
-    import re as _re
+def _definitive_prefix(entry: JournalEntry, fy: FiscalYear) -> str:
+    return f"{entry.journal_code}-{fy.millesime}-"
 
-    existing_nums = (
-        db.query(JournalEntry.ecriture_num)
-        .filter(
-            JournalEntry.company_id == company_id,
-            JournalEntry.fiscal_year_id == fiscal_year_id,
-            JournalEntry.journal_code == journal_code,
-        )
-        .all()
+
+def _assign_definitive_num(db: Session, entry: JournalEntry, fy: FiscalYear) -> str:
+    """
+    Numéro définitif d'une écriture que l'on valide : une suite continue par journal et par exercice
+    (art. A47 A-1 du LPF). Les brouillards n'en ont pas, donc en supprimer un ne crée ni trou ni doublon.
+    L'appelant doit tenir le verrou d'écriture (`take_write_lock`).
+    """
+    prefix = _definitive_prefix(entry, fy)
+    validated = db.query(JournalEntry).filter(
+        JournalEntry.company_id == entry.company_id,
+        JournalEntry.fiscal_year_id == fy.id,
+        JournalEntry.journal_code == entry.journal_code,
+        JournalEntry.status == "VALIDE",
+        JournalEntry.id != (entry.id or 0),
     )
-    max_seq = 0
-    prefix = f"{journal_code}-{year}-"
-    for (num,) in existing_nums:
-        if num and num.startswith(prefix):
-            tail = num[len(prefix):]
-            m = _re.match(r"^(\d+)", tail)
-            if m:
-                max_seq = max(max_seq, int(m.group(1)))
-        elif num:
-            m = _re.search(r"(\d+)$", num)
-            if m:
-                max_seq = max(max_seq, int(m.group(1)))
-    return f"{journal_code}-{year}-{max_seq + 1:05d}"
+    # Brouillard d'une ancienne version : son numéro est déjà au format définitif, on le garde s'il est libre
+    if re.fullmatch(re.escape(prefix) + r"\d{5,}", entry.ecriture_num or ""):
+        if validated.filter(JournalEntry.ecriture_num == entry.ecriture_num).first() is None:
+            return entry.ecriture_num
+    last = (
+        validated.filter(JournalEntry.ecriture_num.like(f"{prefix}%"))
+        .with_entities(func.max(cast(func.substr(JournalEntry.ecriture_num, len(prefix) + 1), Integer)))
+        .scalar()
+    )
+    return f"{prefix}{int(last or 0) + 1:05d}"
 
 
 def _ensure_acc_exists(db: Session, company_id: int, number: str, label: str, category: str = "TIERS") -> None:
@@ -42,7 +54,89 @@ def _ensure_acc_exists(db: Session, company_id: int, number: str, label: str, ca
         db.flush()
 
 
-def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate) -> JournalEntry:
+def _check_entry_date(fy: FiscalYear, entry_date: date) -> None:
+    if fy.start_date <= entry_date <= fy.end_date:
+        return
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"La date du {entry_date:%d/%m/%Y} est hors de l'exercice {fy.label} "
+            f"({fy.start_date:%d/%m/%Y} au {fy.end_date:%d/%m/%Y})."
+        ),
+    )
+
+
+def renumber_duplicate_entries(db: Session, company_id: int, *, apply: bool) -> dict:
+    """
+    Repère les numéros portés par plusieurs écritures validées (défaut d'une ancienne version).
+
+    Avec `apply`, la plus ancienne garde son numéro et les autres reçoivent le suivant de la suite, avec une
+    trace dans la piste d'audit. Un exercice clôturé n'est jamais modifié.
+    """
+    fixable: List[str] = []
+    closed: List[str] = []
+    seen = set()
+    if apply:
+        take_write_lock(db, company_id)
+    rows = (
+        db.query(JournalEntry)
+        .filter(JournalEntry.company_id == company_id, JournalEntry.status == "VALIDE")
+        .order_by(JournalEntry.id.asc())
+    )
+    for entry in rows.all():
+        key = (entry.fiscal_year_id, entry.journal_code, entry.ecriture_num)
+        if key not in seen:
+            seen.add(key)
+            continue
+        fy = entry.fiscal_year
+        if fy.is_closed:
+            closed.append(entry.ecriture_num)
+            continue
+        fixable.append(entry.ecriture_num)
+        if not apply:
+            continue
+        old_num = entry.ecriture_num
+        entry.ecriture_num = _assign_definitive_num(db, entry, fy)
+        db.flush()
+        append_audit_block(
+            db,
+            company_id=company_id,
+            event_type=EVENT_RENUMBERING,
+            reference=entry.ecriture_num,
+            payload={**entry_seal_payload(db, entry), "ancien_numero": old_num},
+        )
+    return {"fixable": fixable, "closed": closed}
+
+
+def _seal_entry(db: Session, entry: JournalEntry) -> None:
+    """Scelle l'écriture validée, lignes comprises, dans la piste d'audit."""
+    block = append_audit_block(
+        db,
+        company_id=entry.company_id,
+        event_type="VALIDATION_ECRITURE",
+        reference=entry.ecriture_num,
+        payload=entry_seal_payload(db, entry),
+    )
+    entry.paf_hash = block.block_hash
+
+
+def _lock_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
+    """Prend le verrou d'écriture, puis lit l'écriture : son statut ne peut plus changer jusqu'au commit."""
+    take_write_lock(db, company_id)
+    entry = (
+        db.query(JournalEntry)
+        .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
+        .populate_existing()
+        .first()
+    )
+    if not entry:
+        raise HTTPException(status_code=404, detail="Écriture introuvable.")
+    return entry
+
+
+def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate, *, commit: bool = True) -> JournalEntry:
+    """Avec `commit=False`, l'appelant enregistre lui-même l'écriture et ce qui en dépend, en une seule fois."""
+    take_write_lock(db, company_id)  # avant de lire l'exercice : une clôture peut être en cours
     fy = (
         db.query(FiscalYear)
         .filter(FiscalYear.id == data.fiscal_year_id, FiscalYear.company_id == company_id)
@@ -52,12 +146,7 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
         raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
     if fy.is_closed:
         raise HTTPException(status_code=400, detail="Exercice clôturé : écritures interdites.")
-    if (data.source or "MANUEL").upper() in ("MANUEL", "EXTOURNE"):
-        if data.ecriture_date < fy.start_date or data.ecriture_date > fy.end_date:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Date d'écriture ({data.ecriture_date}) hors de l'exercice {fy.label} ({fy.start_date} au {fy.end_date}).",
-            )
+    _check_entry_date(fy, data.ecriture_date)
 
     locked_tva = (
         db.query(TvaPeriodLock)
@@ -104,7 +193,7 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
         a.number: a
         for a in db.query(Account).filter(Account.company_id == company_id).all()
     }
-    if fy.millesime >= 2025:
+    if fy.start_date >= PCG_2025_START:
         for l in data.lines:
             if l.account_num.startswith("79"):
                 raise HTTPException(
@@ -112,26 +201,28 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
                     detail="Conformité PCG 2025 (ANC 2022-06) : les comptes 79x (transferts de charges) sont supprimés dès le millésime 2025. Utilisez 649000 ou 708000.",
                 )
 
-    ecriture_num = _next_ecriture_num(db, company_id, fy.id, data.journal_code, data.ecriture_date.year)
-    status = "VALIDE" if data.validate_immediately else "OUVERTE"
-    valid_date = data.ecriture_date if data.validate_immediately else None
-
     entry = JournalEntry(
         company_id=company_id,
         fiscal_year_id=fy.id,
         journal_code=data.journal_code,
         journal_label=journal_label,
-        ecriture_num=ecriture_num,
+        ecriture_num="",
         ecriture_date=data.ecriture_date,
         piece_ref=data.piece_ref,
         piece_date=data.piece_date or data.ecriture_date,
         label=data.label,
-        status=status,
-        valid_date=valid_date,
+        status="OUVERTE",
         source=data.source,
     )
+    if data.validate_immediately:
+        entry.ecriture_num = _assign_definitive_num(db, entry, fy)
+        entry.status = "VALIDE"
+        entry.valid_date = date.today()  # jour de la validation, jamais la date de l'écriture
     db.add(entry)
     db.flush()
+    if not data.validate_immediately:
+        # Numéro provisoire : la suite définitive n'avance qu'à la validation
+        entry.ecriture_num = f"{entry.journal_code}-{DRAFT_NUM_MARK}-{entry.id:05d}"
 
     for l in data.lines:
         acc = accounts_map.get(l.account_num)
@@ -153,39 +244,23 @@ def create_journal_entry(db: Session, company_id: int, data: JournalEntryCreate)
         )
 
     if data.validate_immediately:
-        block = append_audit_block(
-            db,
-            company_id=company_id,
-            event_type="VALIDATION_ECRITURE",
-            reference=ecriture_num,
-            payload={
-                "ecriture_num": ecriture_num,
-                "date": str(data.ecriture_date),
-                "piece_ref": data.piece_ref,
-                "total": total_debit,
-                "label": data.label,
-            },
-        )
-        entry.paf_hash = block.block_hash
+        db.flush()
+        _seal_entry(db, entry)
 
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(entry)
     return entry
 
 
-def validate_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
-    entry = (
-        db.query(JournalEntry)
-        .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
-        .first()
-    )
-    if not entry:
-        raise HTTPException(status_code=404, detail="Écriture introuvable.")
+def validate_entry(db: Session, company_id: int, entry_id: int, *, commit: bool = True) -> JournalEntry:
+    entry = _lock_entry(db, company_id, entry_id)
     if entry.status == "VALIDE":
         return entry
     fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id, FiscalYear.company_id == company_id).first()
     if fy and fy.is_closed:
         raise HTTPException(status_code=400, detail="Exercice clôturé : validation interdite.")
+    if fy:
+        _check_entry_date(fy, entry.ecriture_date)
     locked_tva = (
         db.query(TvaPeriodLock)
         .filter(
@@ -201,24 +276,16 @@ def validate_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
             status_code=400,
             detail=f"Période de TVA {locked_tva.period_code} verrouillée : validation interdite.",
         )
+    total_debit = round(sum(l.debit or 0.0 for l in entry.lines), 2)
+    total_credit = round(sum(l.credit or 0.0 for l in entry.lines), 2)
+    if len(entry.lines) < 2 or abs(total_debit - total_credit) > 0.009:
+        raise HTTPException(status_code=400, detail=f"Écriture {entry.ecriture_num} déséquilibrée : validation impossible.")
+    entry.ecriture_num = _assign_definitive_num(db, entry, fy)
     entry.status = "VALIDE"
     entry.valid_date = date.today()
-    total = round(sum(l.debit for l in entry.lines), 2)
-    block = append_audit_block(
-        db,
-        company_id=company_id,
-        event_type="VALIDATION_ECRITURE",
-        reference=entry.ecriture_num,
-        payload={
-            "ecriture_num": entry.ecriture_num,
-            "date": str(entry.ecriture_date),
-            "piece_ref": entry.piece_ref,
-            "total": total,
-            "label": entry.label,
-        },
-    )
-    entry.paf_hash = block.block_hash
-    db.commit()
+    db.flush()
+    _seal_entry(db, entry)
+    db.commit() if commit else db.flush()
     db.refresh(entry)
     return entry
 
@@ -240,19 +307,24 @@ def extourne_entry(
         raise HTTPException(status_code=404, detail="Écriture introuvable.")
     if not orig.lines:
         raise HTTPException(status_code=400, detail="Écriture sans lignes comptables.")
-    fy = db.query(FiscalYear).filter(FiscalYear.id == orig.fiscal_year_id, FiscalYear.company_id == company_id).first()
-    if fy and fy.is_closed:
-        raise HTTPException(status_code=400, detail="Exercice clôturé : extourne interdite.")
-    if fy and (extourne_date < fy.start_date or extourne_date > fy.end_date):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Date d'extourne ({extourne_date}) hors de l'exercice {fy.label} ({fy.start_date} au {fy.end_date}).",
-        )
     if extourne_date < orig.ecriture_date:
         raise HTTPException(
             status_code=400,
             detail=f"La date d'extourne ({extourne_date}) doit être ≥ à la date de l'écriture d'origine ({orig.ecriture_date}).",
         )
+
+    # L'extourne appartient à l'exercice de sa propre date, souvent le suivant
+    target_fy = (
+        db.query(FiscalYear)
+        .filter(
+            FiscalYear.company_id == company_id,
+            FiscalYear.start_date <= extourne_date,
+            FiscalYear.end_date >= extourne_date,
+        )
+        .first()
+    )
+    if not target_fy or target_fy.is_closed:
+        raise HTTPException(status_code=400, detail=f"Aucun exercice ouvert ne contient la date du {extourne_date:%d/%m/%Y}.")
 
     rev_lines = [
         {
@@ -267,7 +339,7 @@ def extourne_entry(
         for l in orig.lines
     ]
     payload = JournalEntryCreate(
-        fiscal_year_id=orig.fiscal_year_id,
+        fiscal_year_id=target_fy.id,
         journal_code=orig.journal_code,
         ecriture_date=extourne_date,
         piece_ref=f"EXT-{orig.piece_ref}"[:40],
@@ -369,7 +441,64 @@ def create_guided_invoice_entry(db: Session, company_id: int, data: GuidedInvoic
     return create_journal_entry(db, company_id, payload)
 
 
+def _refuse_closed_lettrage(db: Session, lines: List[EntryLine]) -> None:
+    """Le lettrage figure dans le FEC : celui d'un exercice clôturé ne change plus."""
+    closed = (
+        db.query(FiscalYear.label)
+        .join(JournalEntry, JournalEntry.fiscal_year_id == FiscalYear.id)
+        .filter(JournalEntry.id.in_({l.entry_id for l in lines}), FiscalYear.is_closed.is_(True))
+        .first()
+    )
+    if closed:
+        raise HTTPException(status_code=400, detail=f"{closed[0]} est clôturé : son lettrage ne peut plus être modifié.")
+
+
+def _lettrage_group(db: Session, company_id: int, line: EntryLine) -> List[EntryLine]:
+    """
+    Lignes lettrées avec celle-ci. D'anciens lettrages et des FEC importés réutilisent un même code pour des tiers ou
+    des années différents : seules celles du même compte, du même tiers et du même exercice sont liées.
+    """
+    code = line.ecriture_let
+    q = (
+        db.query(EntryLine)
+        .join(JournalEntry)
+        .filter(JournalEntry.company_id == company_id, EntryLine.account_num == line.account_num, EntryLine.ecriture_let == code)
+    )
+    if not (code[:1] == "L" and code[1:].isdigit()):
+        q = q.filter(JournalEntry.fiscal_year_id == line.entry.fiscal_year_id)
+    rows = q.all()
+    same_party = [l for l in rows if (l.comp_aux_num or "") == (line.comp_aux_num or "")]
+    if abs(sum((l.debit or 0.0) - (l.credit or 0.0) for l in same_party)) < 0.01:
+        return same_party
+    return rows
+
+
+def release_lettrage(db: Session, company_id: int, lines: List[EntryLine], *, together: bool = False) -> None:
+    """
+    Délettre les groupes de ces lignes, qui vont disparaître ou changer : sinon l'autre côté paraîtrait encore soldé.
+
+    Avec `together`, un groupe entièrement compris dans ces lignes reste lettré.
+    """
+    ids = {l.id for l in lines}
+    for line in lines:
+        if not line.ecriture_let:
+            continue
+        group = _lettrage_group(db, company_id, line)
+        if together and ids.issuperset(l.id for l in group):
+            continue
+        _refuse_closed_lettrage(db, group)
+        for l in group:
+            l.ecriture_let, l.date_let = "", None
+        db.flush()
+
+
+def _line_key(l) -> tuple:
+    """Ce qui doit rester identique pour qu'une ligne modifiée garde son lettrage et son pointage."""
+    return l.account_num, l.comp_aux_num or "", round(l.debit or 0.0, 2), round(l.credit or 0.0, 2)
+
+
 def apply_lettrage(db: Session, company_id: int, line_ids: List[int], letter_code: Optional[str] = None) -> dict:
+    take_write_lock(db, company_id)  # une des écritures peut être en cours de suppression
     rows_check = (
         db.query(EntryLine, FiscalYear)
         .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
@@ -385,6 +514,11 @@ def apply_lettrage(db: Session, company_id: int, line_ids: List[int], letter_cod
     accounts = {l.account_num for l in lines}
     if len(accounts) > 1:
         raise HTTPException(status_code=400, detail="Toutes les lignes lettrées doivent appartenir au même compte.")
+    if len({l.comp_aux_num for l in lines if l.comp_aux_num}) > 1:
+        raise HTTPException(status_code=400, detail="Les lignes à lettrer doivent appartenir au même tiers.")
+    _refuse_closed_lettrage(db, lines)
+    if any(l.ecriture_let for l in lines):
+        raise HTTPException(status_code=400, detail="Une des lignes est déjà lettrée : délettrez-la d'abord.")
     total_d = round(sum(l.debit for l in lines), 2)
     total_c = round(sum(l.credit for l in lines), 2)
     if abs(total_d - total_c) > 0.009:
@@ -392,7 +526,18 @@ def apply_lettrage(db: Session, company_id: int, line_ids: List[int], letter_cod
             status_code=400,
             detail=f"Lettrage déséquilibré : Débit {total_d:.2f} € ≠ Crédit {total_c:.2f} €.",
         )
-    code = letter_code or f"L{lines[0].id:03d}"
+    code = letter_code or f"L{min(l.id for l in lines):03d}"
+    if letter_code and (
+        db.query(EntryLine.id)
+        .join(JournalEntry)
+        .filter(
+            JournalEntry.company_id == company_id,
+            EntryLine.account_num == lines[0].account_num,
+            EntryLine.ecriture_let == letter_code,
+        )
+        .first()
+    ):
+        raise HTTPException(status_code=400, detail=f"Le code de lettrage {letter_code} est déjà utilisé sur ce compte.")
     today = date.today()
     for l in lines:
         l.ecriture_let = code
@@ -407,35 +552,33 @@ def unlettrage_lines(
     line_ids: Optional[List[int]] = None,
     letter_code: Optional[str] = None,
 ) -> dict:
-    """Délettre les lignes sélectionnées ou tout un code de lettrage."""
-    q = db.query(EntryLine).join(JournalEntry).filter(JournalEntry.company_id == company_id)
-    if letter_code:
-        q = q.filter(EntryLine.ecriture_let == letter_code)
-    elif line_ids:
-        # Si on passe des line_ids, on délettre aussi tous les codes de lettrage portés par ces lignes pour ne pas laisser de lettrage orphelin
+    """Délettre le groupe des lignes sélectionnées, ou celui d'un code de lettrage."""
+    take_write_lock(db, company_id)
+    q = db.query(EntryLine).join(JournalEntry).filter(JournalEntry.company_id == company_id, EntryLine.ecriture_let != "")
+    if line_ids:
         selected = q.filter(EntryLine.id.in_(line_ids)).all()
-        codes = {l.ecriture_let for l in selected if l.ecriture_let}
-        if not codes:
+        if not selected:
             raise HTTPException(status_code=400, detail="Aucune ligne lettrée dans la sélection.")
-        q = db.query(EntryLine).join(JournalEntry).filter(
-            JournalEntry.company_id == company_id,
-            EntryLine.ecriture_let.in_(list(codes)),
-        )
+    elif letter_code:
+        selected = q.filter(EntryLine.ecriture_let == letter_code).all()
+        if not selected:
+            raise HTTPException(status_code=404, detail="Aucune ligne lettrée trouvée.")
     else:
         raise HTTPException(status_code=400, detail="Précisez un code de lettrage ou des lignes à délettrer.")
 
-    rows = q.all()
-    if not rows:
-        raise HTTPException(status_code=404, detail="Aucune ligne lettrée trouvée.")
-    entry_fy_ids = {
-        e.fiscal_year_id
-        for e in db.query(JournalEntry)
-        .filter(JournalEntry.id.in_(list({l.entry_id for l in rows})))
-        .all()
-    }
-    if entry_fy_ids and db.query(FiscalYear).filter(FiscalYear.id.in_(list(entry_fy_ids)), FiscalYear.is_closed.is_(True)).first():
-        raise HTTPException(status_code=400, detail="Exercice clôturé : délettrage interdit.")
-    for l in rows:
+    rows: Dict[int, EntryLine] = {}
+    groups = 0
+    for line in selected:
+        if line.id not in rows:
+            groups += 1
+            rows.update({l.id: l for l in _lettrage_group(db, company_id, line)})
+    if letter_code and not line_ids and groups > 1:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Le code {letter_code} sert à {groups} lettrages différents : sélectionnez une ligne de celui à défaire.",
+        )
+    _refuse_closed_lettrage(db, list(rows.values()))
+    for l in rows.values():
         l.ecriture_let = ""
         l.date_let = None
     db.commit()
@@ -464,12 +607,24 @@ def _detect_balance_anomaly(account_num: str, solde_net: float) -> Optional[str]
     return None
 
 
-def compute_trial_balance(db: Session, company_id: int, fiscal_year_id: int) -> List[dict]:
-    entries = (
-        db.query(JournalEntry)
+def account_totals(db: Session, company_id: int, fiscal_year_id: int) -> Dict[str, dict]:
+    """Débit, crédit et libellé de chaque compte mouvementé, additionnés par la base (un FEC de 10 000 écritures reste rapide)."""
+    rows = (
+        db.query(
+            EntryLine.account_num,
+            func.min(EntryLine.account_label),
+            func.coalesce(func.sum(EntryLine.debit), 0.0),
+            func.coalesce(func.sum(EntryLine.credit), 0.0),
+        )
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
         .filter(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id)
+        .group_by(EntryLine.account_num)
         .all()
     )
+    return {num: {"label": label, "debit": round(d, 2), "credit": round(c, 2)} for num, label, d, c in rows}
+
+
+def compute_trial_balance(db: Session, company_id: int, fiscal_year_id: int) -> List[dict]:
     accounts_map = {
         a.number: a for a in db.query(Account).filter(Account.company_id == company_id).all()
     }
@@ -484,32 +639,24 @@ def compute_trial_balance(db: Session, company_id: int, fiscal_year_id: int) -> 
             .first()
         )
         if prev_fy:
-            prev_entries = (
-                db.query(JournalEntry)
-                .filter(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == prev_fy.id)
-                .all()
-            )
-            for pe in prev_entries:
-                for pl in pe.lines:
-                    n1_soldes[pl.account_num] = round(n1_soldes.get(pl.account_num, 0.0) + pl.debit - pl.credit, 2)
+            n1_soldes = {
+                num: round(t["debit"] - t["credit"], 2)
+                for num, t in account_totals(db, company_id, prev_fy.id).items()
+            }
 
     agg: Dict[str, dict] = {}
-    for e in entries:
-        for l in e.lines:
-            if l.account_num not in agg:
-                acc = accounts_map.get(l.account_num)
-                agg[l.account_num] = {
-                    "account_num": l.account_num,
-                    "account_label": acc.label if acc else l.account_label,
-                    "account_class": int(l.account_num[0]) if l.account_num and l.account_num[0].isdigit() else 0,
-                    "category": acc.category if acc else "AUTRE",
-                    "ifrs_code": acc.ifrs_code if acc else None,
-                    "ifrs_label": acc.ifrs_label if acc else None,
-                    "debit": 0.0,
-                    "credit": 0.0,
-                }
-            agg[l.account_num]["debit"] += l.debit
-            agg[l.account_num]["credit"] += l.credit
+    for num, t in account_totals(db, company_id, fiscal_year_id).items():
+        acc = accounts_map.get(num)
+        agg[num] = {
+            "account_num": num,
+            "account_label": acc.label if acc else t["label"],
+            "account_class": int(num[0]) if num and num[0].isdigit() else 0,
+            "category": acc.category if acc else "AUTRE",
+            "ifrs_code": acc.ifrs_code if acc else None,
+            "ifrs_label": acc.ifrs_label if acc else None,
+            "debit": t["debit"],
+            "credit": t["credit"],
+        }
 
     # Inclure aussi les comptes présents uniquement en N-1 pour une revue analytique complète
     for num, s_n1 in n1_soldes.items():
@@ -558,9 +705,11 @@ def compute_auxiliary_and_aged_balance(db: Session, company_id: int, fiscal_year
     q = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .options(lazyload(JournalEntry.lines))
         .filter(
             JournalEntry.company_id == company_id,
             JournalEntry.fiscal_year_id == fiscal_year_id,
+            EntryLine.account_num.like("40%") | EntryLine.account_num.like("41%"),
         )
         .all()
     )
@@ -636,9 +785,55 @@ def compute_auxiliary_and_aged_balance(db: Session, company_id: int, fiscal_year
     }
 
 
+def list_entries_data(db: Session, company_id: int, fiscal_year_id: int, journal_code: Optional[str] = None) -> List[dict]:
+    """Écritures et lignes d'un exercice, lues par colonnes : bien plus rapide que des objets pour un gros dossier."""
+    entry_cols = [c for c in JournalEntry.__table__.columns if c.name != "created_at"]
+    line_cols = [c for c in EntryLine.__table__.columns if c.name != "is_pointed"]
+    where = [JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id]
+    if journal_code:
+        where.append(JournalEntry.journal_code == journal_code)
+    entries = [
+        {**row._mapping, "lines": []}
+        for row in db.query(*[getattr(JournalEntry, c.name) for c in entry_cols])
+        .filter(*where)
+        .order_by(JournalEntry.ecriture_date.desc(), JournalEntry.id.desc())
+    ]
+    by_id = {e["id"]: e for e in entries}
+    lines = (
+        db.query(*[getattr(EntryLine, c.name) for c in line_cols])
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .filter(*where)
+        .order_by(EntryLine.id.asc())
+    )
+    for row in lines:
+        line = dict(row._mapping)
+        for key in ("comp_aux_num", "comp_aux_lib", "ecriture_let", "idevise"):
+            line[key] = line[key] or ""
+        entry = by_id.get(line.pop("entry_id"))
+        if entry is not None:  # écriture ajoutée par un collègue entre les deux lectures
+            entry["lines"].append(line)
+    return entries
+
+
 def compute_general_ledger(db: Session, company_id: int, fiscal_year_id: int, account_prefix: Optional[str] = None) -> List[dict]:
     q = (
-        db.query(EntryLine, JournalEntry)
+        db.query(
+            EntryLine.id,
+            EntryLine.account_num,
+            EntryLine.account_label,
+            EntryLine.line_label,
+            EntryLine.comp_aux_num,
+            EntryLine.comp_aux_lib,
+            EntryLine.debit,
+            EntryLine.credit,
+            EntryLine.ecriture_let,
+            JournalEntry.id.label("entry_id"),
+            JournalEntry.ecriture_num,
+            JournalEntry.journal_code,
+            JournalEntry.ecriture_date,
+            JournalEntry.piece_ref,
+            JournalEntry.status,
+        )
         .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
         .filter(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id)
         .order_by(EntryLine.account_num.asc(), JournalEntry.ecriture_date.asc(), JournalEntry.id.asc())
@@ -656,23 +851,23 @@ def compute_general_ledger(db: Session, company_id: int, fiscal_year_id: int, ac
 
     grouped = defaultdict(list)
     labels = {}
-    for line, entry in q.all():
-        labels[line.account_num] = line.account_label
-        ged_info = ged_by_entry.get(entry.id)
-        grouped[line.account_num].append({
-            "line_id": line.id,
-            "entry_id": entry.id,
-            "ecriture_num": entry.ecriture_num,
-            "journal_code": entry.journal_code,
-            "ecriture_date": str(entry.ecriture_date),
-            "piece_ref": entry.piece_ref,
-            "line_label": line.line_label,
-            "comp_aux_num": line.comp_aux_num or "",
-            "comp_aux_lib": line.comp_aux_lib or "",
-            "debit": line.debit,
-            "credit": line.credit,
-            "ecriture_let": line.ecriture_let or "",
-            "status": entry.status,
+    for row in q.all():
+        labels[row.account_num] = row.account_label
+        ged_info = ged_by_entry.get(row.entry_id)
+        grouped[row.account_num].append({
+            "line_id": row.id,
+            "entry_id": row.entry_id,
+            "ecriture_num": row.ecriture_num,
+            "journal_code": row.journal_code,
+            "ecriture_date": str(row.ecriture_date),
+            "piece_ref": row.piece_ref,
+            "line_label": row.line_label,
+            "comp_aux_num": row.comp_aux_num or "",
+            "comp_aux_lib": row.comp_aux_lib or "",
+            "debit": row.debit,
+            "credit": row.credit,
+            "ecriture_let": row.ecriture_let or "",
+            "status": row.status,
             "ged_doc_id": ged_info["id"] if ged_info else None,
             "ged_filename": ged_info["filename"] if ged_info else None,
         })
@@ -693,6 +888,33 @@ def compute_general_ledger(db: Session, company_id: int, fiscal_year_id: int, ac
             "movements": movs,
         })
     return result
+
+
+# Rubrique du bilan pour chaque compte des classes 1 à 5 : le préfixe le plus long l'emporte.
+# Un préfixe d'un seul chiffre sert de filet : aucun compte ne peut disparaître du bilan.
+_BALANCE_SHEET_GROUPS: Dict[str, str] = {
+    "1": "capital", "106": "reserves", "109": "capital_non_appele", "11": "report_nouveau", "12": "report_nouveau",
+    "13": "subventions_invest", "14": "provisions_reglementees", "15": "provisions",
+    "16": "dettes_financieres", "17": "dettes_financieres", "18": "autres_tiers",
+    "2": "immo_corp", "20": "immo_incorp", "26": "immo_fin", "27": "immo_fin", "269": "fournisseurs", "279": "fournisseurs",
+    "28": "amort_corp", "280": "amort_incorp", "29": "amort_corp", "290": "amort_incorp", "296": "amort_fin", "297": "amort_fin",
+    "3": "stocks",
+    "4": "autres_tiers", "40": "fournisseurs", "409": "avances_fournisseurs", "41": "clients", "419": "avances_clients",
+    "42": "social", "43": "social", "44": "fiscal", "4456": "tva_deductible", "44583": "tva_deductible", "44586": "tva_deductible",
+    "455": "comptes_associes", "476": "regul_actif", "477": "regul_passif",
+    "481": "regul_actif", "486": "regul_actif", "487": "regul_passif",
+    "49": "depreciation_autres_tiers", "491": "depreciation_clients",
+    "5": "tresorerie", "519": "concours_bancaires", "58": "autres_tiers", "59": "depreciation_tresorerie",
+}
+
+
+def balance_sheet_group(account_num: str) -> Optional[str]:
+    """Rubrique du bilan d'un compte, ou None pour un compte de gestion ou hors plan comptable."""
+    for size in range(len(account_num), 0, -1):
+        group = _BALANCE_SHEET_GROUPS.get(account_num[:size])
+        if group:
+            return group
+    return None
 
 
 def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: int) -> dict:
@@ -718,18 +940,18 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
     production_stockee = sum_prefix(["71"], credit_minus_debit=True)
     production_immobilisee = sum_prefix(["72"], credit_minus_debit=True)
     subventions = sum_prefix(["74"], credit_minus_debit=True)
-    autres_prod_exploit = sum_prefix(["75", "781", "79"], credit_minus_debit=True)
-    produits_exploitation = round(
-        ca_ventes + production_stockee + production_immobilisee + subventions + autres_prod_exploit,
-        2,
+    # 78 hors reprises financières (786) et exceptionnelles (787)
+    autres_prod_exploit = round(
+        sum_prefix(["73", "75", "78", "79"], credit_minus_debit=True) - sum_prefix(["786", "787"], credit_minus_debit=True), 2
     )
+    produits_exploitation = round(ca_ventes + production_stockee + production_immobilisee + subventions + autres_prod_exploit, 2)
 
     achats_conso = sum_prefix(["60"], credit_minus_debit=False)
     autres_charges_ext = sum_prefix(["61", "62"], credit_minus_debit=False)
     impots_taxes = sum_prefix(["63"], credit_minus_debit=False)
     charges_personnel = sum_prefix(["64"], credit_minus_debit=False)
     autres_charges_exploit = sum_prefix(["65"], credit_minus_debit=False)
-    dotations_amort = sum_prefix(["681"], credit_minus_debit=False)
+    dotations_amort = round(sum_prefix(["68"], credit_minus_debit=False) - sum_prefix(["686", "687"], credit_minus_debit=False), 2)
     charges_exploitation = round(
         achats_conso + autres_charges_ext + impots_taxes + charges_personnel + autres_charges_exploit + dotations_amort,
         2,
@@ -748,11 +970,8 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
     impot_benefices = sum_prefix(["69"], credit_minus_debit=False)
     resultat_net = round(resultat_courant + resultat_exceptionnel - impot_benefices, 2)
 
-    # SIG (Soldes Intermédiaires de Gestion) & CAF PCG
-    valeur_ajoutee = round(
-        ca_ventes + production_stockee + production_immobilisee - achats_conso - autres_charges_ext,
-        2,
-    )
+    # SIG (Soldes Intermédiaires de Gestion)
+    valeur_ajoutee = round(ca_ventes + production_stockee + production_immobilisee - achats_conso - autres_charges_ext, 2)
     ebe = round(valeur_ajoutee + subventions - impots_taxes - charges_personnel, 2)
     dotations_toutes = sum_prefix(["681", "686", "687"], credit_minus_debit=False)
     reprises_toutes = sum_prefix(["781", "786", "787"], credit_minus_debit=True)
@@ -760,84 +979,82 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
     prod_cessions = sum_prefix(["757", "775"], credit_minus_debit=True)
     caf = round(resultat_net + dotations_toutes - reprises_toutes + vnc_cessions - prod_cessions, 2)
 
-    # Bilan (PCG 2025 — Avant répartition, couverture intégrale classes 1 à 5)
-    immo_incorp_brut = sum_prefix(["20"], credit_minus_debit=False)
-    immo_corp_brut = sum_prefix(["21", "22", "23"], credit_minus_debit=False)
-    immo_fin_brut = sum_prefix(["26", "27"], credit_minus_debit=False)
-    amort_incorp = sum_prefix(["280", "290"], credit_minus_debit=True)
-    amort_corp = sum_prefix(["281", "282", "291", "292", "293"], credit_minus_debit=True)
-    depr_immo_fin = sum_prefix(["296", "297"], credit_minus_debit=True)
+    # Bilan avant répartition : chaque compte des classes 1 à 5 va dans une rubrique, et une seule
+    groups: Dict[str, float] = defaultdict(float)  # solde débiteur net par rubrique
+    disponibilites = 0.0
+    decouvert_banque = 0.0
+    comptes_non_classes = []
+    for r in balance:
+        net = round(r["debit"] - r["credit"], 2)
+        if r["account_class"] in (6, 7) or abs(net) < 0.005:
+            continue
+        group = balance_sheet_group(r["account_num"])
+        if group is None:
+            comptes_non_classes.append({"account_num": r["account_num"], "account_label": r["account_label"], "solde_net": net})
+        elif group == "tresorerie":
+            # Une banque à découvert ne se compense pas avec une autre banque créditrice
+            if net > 0:
+                disponibilites += net
+            else:
+                decouvert_banque -= net
+        else:
+            groups[group] += net
 
+    def actif(group: str) -> float:
+        return round(max(0.0, groups[group]), 2)
+
+    def passif(group: str) -> float:
+        return round(max(0.0, -groups[group]), 2)
+
+    immo_incorp_brut = round(groups["immo_incorp"], 2)
+    immo_corp_brut = round(groups["immo_corp"], 2)
+    immo_fin_brut = round(groups["immo_fin"], 2)
+    amort_incorp = round(-groups["amort_incorp"], 2)
+    amort_corp = round(-groups["amort_corp"], 2)
+    amort_fin = round(-groups["amort_fin"], 2)
     immo_incorp_net = round(immo_incorp_brut - amort_incorp, 2)
     immo_corp_net = round(immo_corp_brut - amort_corp, 2)
-    immo_fin_net = round(immo_fin_brut - depr_immo_fin, 2)
+    immo_fin_net = round(immo_fin_brut - amort_fin, 2)
     actif_immobilise_net = round(immo_incorp_net + immo_corp_net + immo_fin_net, 2)
 
-    stocks_brut = sum_prefix(["31", "32", "33", "34", "35", "36", "37", "38"], credit_minus_debit=False)
-    depr_stocks = sum_prefix(["39"], credit_minus_debit=True)
-    stocks = max(0.0, round(stocks_brut - depr_stocks, 2))
-    net_clients = round(
-        sum_prefix(["41"], credit_minus_debit=False) - sum_prefix(["491"], credit_minus_debit=True),
-        2,
-    )
-    creances_clients = max(0.0, net_clients)
-    clients_crediteurs = max(0.0, -net_clients)
-
-    net_fournisseurs = sum_prefix(["40"], credit_minus_debit=True)
-    dettes_fournisseurs = max(0.0, net_fournisseurs)
-    fournisseurs_debiteurs = max(0.0, -net_fournisseurs)
-
-    net_social = sum_prefix(["42", "43"], credit_minus_debit=True)
-    dettes_sociales = max(0.0, net_social)
-    creances_sociales = max(0.0, -net_social)
-
-    # Créances fiscales (TVA déductible, crédit TVA, acomptes IS) vs Dettes fiscales (PAS 442, IS 444, TVA coll/à décaisser, autres impôts 441/443/446/447/448)
-    creances_tva_brut = sum_prefix(["4456", "44586"], credit_minus_debit=False)
-    dettes_fisc_brut = sum_prefix(["441", "442", "443", "444", "4455", "4457", "44587", "446", "447", "448"], credit_minus_debit=True)
-    autres_tiers_net = round(
-        sum_prefix(["45", "46", "471", "472", "58"], credit_minus_debit=False)
-        - sum_prefix(["455"], credit_minus_debit=False)
-        - sum_prefix(["495", "496"], credit_minus_debit=True),
-        2,
-    )
+    capital_non_appele = round(groups["capital_non_appele"], 2)
+    stocks = round(groups["stocks"], 2)
+    creances_clients = round(actif("clients") + groups["depreciation_clients"], 2)
     creances_fiscales = round(
-        max(0.0, creances_tva_brut)
-        + max(0.0, -dettes_fisc_brut)
-        + creances_sociales
-        + fournisseurs_debiteurs
-        + max(0.0, autres_tiers_net),
+        actif("tva_deductible")
+        + actif("fiscal")
+        + actif("social")
+        + actif("fournisseurs")
+        + actif("avances_fournisseurs")
+        + actif("avances_clients")
+        + actif("comptes_associes")
+        + actif("autres_tiers")
+        + groups["depreciation_autres_tiers"],
         2,
     )
-    ecart_conv_actif = max(0.0, sum_prefix(["476"], credit_minus_debit=False))
-    cca = round(max(0.0, sum_prefix(["486", "481"], credit_minus_debit=False)) + ecart_conv_actif, 2)
-    net_treso = round(
-        sum_prefix(["50", "51", "53"], credit_minus_debit=False) - sum_prefix(["59"], credit_minus_debit=True),
-        2,
-    )
-    tresorerie_actif = max(0.0, net_treso)
+    cca = round(actif("regul_actif") + actif("regul_passif"), 2)
+    tresorerie_actif = round(disponibilites + groups["depreciation_tresorerie"] + actif("concours_bancaires"), 2)
+    decouvert_banque = round(decouvert_banque + passif("concours_bancaires"), 2)
     actif_circulant = round(stocks + creances_clients + creances_fiscales + cca + tresorerie_actif, 2)
-    total_actif = round(actif_immobilise_net + actif_circulant, 2)
+    total_actif = round(capital_non_appele + actif_immobilise_net + actif_circulant, 2)
 
     # Passif
-    capital = sum_prefix(["101", "104", "105", "108"], credit_minus_debit=True)
-    reserves = sum_prefix(["106"], credit_minus_debit=True)
-    report_nouveau = sum_prefix(["11", "12"], credit_minus_debit=True)
-    subventions_inv = sum_prefix(["13"], credit_minus_debit=True)
-    provisions_reglementees = sum_prefix(["14"], credit_minus_debit=True)
-    capitaux_propres = round(capital + reserves + report_nouveau + subventions_inv + provisions_reglementees + resultat_net, 2)
-
-    provisions = sum_prefix(["15"], credit_minus_debit=True)
-    dettes_financieres = sum_prefix(["16", "17", "455"], credit_minus_debit=True)
-    dettes_fiscales = round(
-        max(0.0, dettes_fisc_brut)
-        + max(0.0, -creances_tva_brut)
-        + clients_crediteurs
-        + max(0.0, -autres_tiers_net),
-        2,
+    capital = round(-groups["capital"], 2)
+    reserves = round(-groups["reserves"], 2)
+    report_nouveau = round(-groups["report_nouveau"], 2)
+    subventions_invest = round(-groups["subventions_invest"], 2)
+    provisions_reglementees = round(-groups["provisions_reglementees"], 2)
+    capitaux_propres = round(
+        capital + reserves + report_nouveau + resultat_net + subventions_invest + provisions_reglementees, 2
     )
-    ecart_conv_passif = max(0.0, sum_prefix(["477"], credit_minus_debit=True))
-    pca = round(max(0.0, sum_prefix(["487"], credit_minus_debit=True)) + ecart_conv_passif, 2)
-    decouvert_banque = max(0.0, -net_treso)
+    provisions = round(-groups["provisions"], 2)
+    dettes_financieres = round(-groups["dettes_financieres"] + passif("comptes_associes"), 2)
+    dettes_fournisseurs = round(passif("fournisseurs") + passif("avances_fournisseurs"), 2)
+    dettes_sociales = passif("social")
+    dettes_fiscales = round(
+        passif("fiscal") + passif("tva_deductible") + passif("clients") + passif("avances_clients") + passif("autres_tiers"), 2
+    )
+    pca = round(passif("regul_passif") + passif("regul_actif"), 2)
     total_dettes = round(dettes_financieres + dettes_fournisseurs + dettes_sociales + dettes_fiscales + pca + decouvert_banque, 2)
     total_passif = round(capitaux_propres + provisions + total_dettes, 2)
 
@@ -859,9 +1076,10 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
         },
         "bilan": {
             "actif": {
+                "capital_souscrit_non_appele": capital_non_appele,
                 "immobilisations_incorporelles": {"brut": immo_incorp_brut, "amort": amort_incorp, "net": immo_incorp_net},
                 "immobilisations_corporelles": {"brut": immo_corp_brut, "amort": amort_corp, "net": immo_corp_net},
-                "immobilisations_financieres": {"brut": immo_fin_brut, "amort": depr_immo_fin, "net": immo_fin_net},
+                "immobilisations_financieres": {"brut": immo_fin_brut, "amort": amort_fin, "net": immo_fin_net},
                 "total_actif_immobilise": actif_immobilise_net,
                 "stocks": stocks,
                 "creances_clients": creances_clients,
@@ -875,9 +1093,9 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
                 "capital_social": capital,
                 "reserves": reserves,
                 "report_a_nouveau": report_nouveau,
-                "subventions_investissement": subventions_inv,
-                "provisions_reglementees": provisions_reglementees,
                 "resultat_exercice": resultat_net,
+                "subventions_investissement": subventions_invest,
+                "provisions_reglementees": provisions_reglementees,
                 "total_capitaux_propres": capitaux_propres,
                 "provisions_risques_charges": provisions,
                 "dettes_financieres": dettes_financieres,
@@ -890,6 +1108,7 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
                 "total_passif": total_passif,
             },
             "ecart_equilibre": round(total_actif - total_passif, 2),
+            "comptes_non_classes": comptes_non_classes,
         },
         "compte_de_resultat": {
             "chiffre_affaires": ca_ventes,
@@ -953,13 +1172,7 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
 
 
 def update_open_entry(db: Session, company_id: int, entry_id: int, data: JournalEntryCreate) -> JournalEntry:
-    entry = (
-        db.query(JournalEntry)
-        .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
-        .first()
-    )
-    if not entry:
-        raise HTTPException(status_code=404, detail="Écriture introuvable.")
+    entry = _lock_entry(db, company_id, entry_id)
     if entry.status == "VALIDE":
         raise HTTPException(
             status_code=400,
@@ -968,11 +1181,8 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
     fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
     if fy and fy.is_closed:
         raise HTTPException(status_code=400, detail="Exercice clôturé : modification interdite.")
-    if fy and (data.ecriture_date < fy.start_date or data.ecriture_date > fy.end_date):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Date d'écriture ({data.ecriture_date}) hors de l'exercice {fy.label} ({fy.start_date} au {fy.end_date}).",
-        )
+    if fy:
+        _check_entry_date(fy, data.ecriture_date)
     if len(data.lines) < 2:
         raise HTTPException(status_code=400, detail="Une écriture doit contenir au moins 2 lignes.")
     for line in data.lines:
@@ -1000,7 +1210,7 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
     if abs(total_debit - total_credit) > 0.009 or total_debit <= 0:
         raise HTTPException(status_code=400, detail="Écriture déséquilibrée ou montant nul.")
 
-    if fy and fy.millesime >= 2025:
+    if fy and fy.start_date >= PCG_2025_START:
         for l in data.lines:
             if l.account_num.startswith("79"):
                 raise HTTPException(
@@ -1020,9 +1230,22 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
     entry.piece_date = data.piece_date or data.ecriture_date
     entry.label = data.label
 
-    # Replace lines cleanly
+    # Les lignes sont remplacées ; celles qui gardent compte, tiers et montant gardent lettrage et pointage
+    wanted = Counter(_line_key(l) for l in data.lines)
+    kept, changed = defaultdict(list), []
+    for old in sorted(entry.lines, key=lambda l: not l.ecriture_let):
+        if wanted[_line_key(old)] > len(kept[_line_key(old)]):
+            kept[_line_key(old)].append(old)
+        else:
+            changed.append(old)
+    release_lettrage(db, company_id, changed)
+    marks = {
+        key: [{"ecriture_let": o.ecriture_let, "date_let": o.date_let, "is_pointed": o.is_pointed} for o in olds]
+        for key, olds in kept.items()
+    }
     db.query(EntryLine).filter(EntryLine.entry_id == entry.id).delete()
     for l in data.lines:
+        same = marks.get(_line_key(l))
         acc = accounts_map.get(l.account_num)
         acc_label = l.account_label or (acc.label if acc else f"Compte {l.account_num}")
         db.add(
@@ -1038,6 +1261,7 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
                 montant_devise=l.montant_devise,
                 idevise=l.idevise,
                 tva_rate=l.tva_rate,
+                **(same.pop(0) if same else {}),
             )
         )
     db.commit()
@@ -1046,13 +1270,7 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
 
 
 def delete_open_entry(db: Session, company_id: int, entry_id: int) -> dict:
-    entry = (
-        db.query(JournalEntry)
-        .filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id)
-        .first()
-    )
-    if not entry:
-        raise HTTPException(status_code=404, detail="Écriture introuvable.")
+    entry = _lock_entry(db, company_id, entry_id)
     if entry.status == "VALIDE":
         raise HTTPException(
             status_code=400,
@@ -1082,7 +1300,8 @@ def delete_open_entry(db: Session, company_id: int, entry_id: int) -> dict:
     for gd in linked_docs:
         gd.linked_entry_id = None
         if gd.status in ("RATTACHEE", "COMPTABILISE"):
-            gd.status = "A_VALIDER"
+            gd.status = "A_TRAITER"
+    release_lettrage(db, company_id, entry.lines)
     append_audit_block(
         db,
         company_id=company_id,

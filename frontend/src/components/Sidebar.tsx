@@ -26,6 +26,7 @@ import {
   Settings,
   ChevronsUpDown,
   Check,
+  LogOut,
 } from 'lucide-react'
 import { LocalUser, PageId } from '../types'
 import { getCleanDisplayName, getUserInitials } from './ProfileSettingsModal'
@@ -38,6 +39,12 @@ interface SidebarProps {
   selectedUser: LocalUser | null
   onSelectUser: (u: LocalUser) => void
   onOpenProfileSettings: () => void
+  /** Mode serveur uniquement. */
+  onLogout?: () => void
+  onOpenAccounts?: () => void
+  /** Petit écran : le menu s'ouvre par-dessus la page. */
+  mobileOpen: boolean
+  onCloseMobile: () => void
 }
 
 const ROLE_LABELS: Record<string, string> = {
@@ -118,14 +125,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selectedUser,
   onSelectUser,
   onOpenProfileSettings,
+  onLogout,
+  onOpenAccounts,
+  mobileOpen,
+  onCloseMobile,
 }) => {
-  const [collapsed, setCollapsed] = useState<boolean>(() => {
+  const [collapsedPref, setCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(STORAGE_KEY) === '1'
     } catch {
       return false
     }
   })
+  // Ouvert sur un téléphone, le menu affiche toujours les libellés
+  const collapsed = collapsedPref && !mobileOpen
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
   const profileBoxRef = useRef<HTMLDivElement | null>(null)
 
@@ -153,10 +166,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }
 
   return (
+    <>
+    {mobileOpen && <div className="md:hidden fixed inset-0 z-40 bg-black/45" onClick={onCloseMobile} aria-hidden="true" />}
     <aside
-      className={`${
-        collapsed ? 'w-[72px]' : 'w-64'
-      } shrink-0 border-r border-[#e6ece0] dark:border-forest-800 bg-white dark:bg-forest-900 flex flex-col justify-between min-h-screen sticky top-0 h-screen transition-all duration-200 ease-in-out z-40`}
+      className={`${collapsed ? 'w-[72px]' : 'w-64'} ${
+        mobileOpen ? 'flex fixed inset-y-0 left-0' : 'hidden'
+      } md:flex md:sticky md:top-0 md:min-h-screen shrink-0 border-r border-[#e6ece0] dark:border-forest-800 bg-white dark:bg-forest-900 flex-col justify-between h-dvh transition-all duration-200 ease-in-out z-50 md:z-40`}
     >
       {/* En-tête fixe avec logo + bouton rétracter/déplier */}
       <div
@@ -188,10 +203,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           type="button"
-          onClick={toggleCollapsed}
+          onClick={mobileOpen ? onCloseMobile : toggleCollapsed}
           aria-expanded={!collapsed}
-          aria-label={collapsed ? 'Déplier la barre latérale' : 'Réduire la barre latérale'}
-          title={collapsed ? 'Déplier le menu' : 'Réduire le menu'}
+          aria-label={mobileOpen ? 'Fermer le menu' : collapsed ? 'Déplier la barre latérale' : 'Réduire la barre latérale'}
+          title={mobileOpen ? 'Fermer le menu' : collapsed ? 'Déplier le menu' : 'Réduire le menu'}
           className="p-1.5 rounded-lg text-[#5c7361] dark:text-slate-400 hover:text-[#14291a] dark:hover:text-white hover:bg-[#f4f7f0] dark:hover:bg-forest-800 transition-colors cursor-pointer shrink-0"
         >
           {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
@@ -278,6 +293,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Settings className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
                   <span>Paramètres du profil &amp; Photo</span>
                 </button>
+                {onOpenAccounts && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false)
+                      onOpenAccounts()
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-50 dark:hover:bg-forest-800 cursor-pointer transition"
+                  >
+                    <Users className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
+                    <span>Comptes du cabinet</span>
+                  </button>
+                )}
+                {onLogout && (
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-50 dark:hover:bg-forest-800 cursor-pointer transition"
+                  >
+                    <LogOut className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
+                    <span>Se déconnecter</span>
+                  </button>
+                )}
               </div>
 
               {users.length > 0 && (
@@ -322,7 +360,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => setProfileMenuOpen((o) => !o)}
-              title={`${getCleanDisplayName(selectedUser.full_name)} (${ROLE_LABELS[selectedUser.role] || selectedUser.role}) — Cliquer pour changer de profil ou modifier`}
+              title={`${getCleanDisplayName(selectedUser.full_name)} (${ROLE_LABELS[selectedUser.role] || selectedUser.role}) — Cliquer pour ouvrir le menu du profil`}
               className={`flex-1 min-w-0 flex items-center ${
                 collapsed ? 'justify-center p-1' : 'gap-2.5 p-2'
               } rounded-xl hover:bg-[#eef3e8] dark:hover:bg-forest-800 transition cursor-pointer text-left`}
@@ -361,5 +399,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
     </aside>
+    </>
   )
 }

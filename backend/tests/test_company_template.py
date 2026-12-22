@@ -49,7 +49,7 @@ def test_defaults_summary_and_clone_from_existing_company_template():
         src_fy_id = src_company["fiscal_years"][0]["id"]
 
         assert len(client.get(f"/api/companies/{src_id}/accounts").json()) == 85
-        assert [j["code"] for j in client.get(f"/api/companies/{src_id}/journals").json()] == ["AC", "VE", "BQ", "OD", "AN"]
+        assert sorted(j["code"] for j in client.get(f"/api/companies/{src_id}/journals").json()) == ["AC", "AN", "BQ", "OD", "VE"]
         assert client.get(f"/api/companies/{src_id}/entries?fiscal_year_id={src_fy_id}").json() == []
 
         # 3. Enrichissement du dossier source avec éléments personnalisés et une écriture
@@ -215,7 +215,7 @@ def test_defaults_summary_and_clone_from_existing_company_template():
         assert "401CUSTOM" not in c1_nums
 
         c1_journals = [j["code"] for j in client.get(f"/api/companies/{c1_id}/journals").json()]
-        assert c1_journals == ["AC", "VE", "BQ", "OD", "AN", "CA"]
+        assert sorted(c1_journals) == sorted(["AC", "VE", "BQ", "OD", "AN", "CA"])
 
         # Aucune écriture ni tiers copiés
         assert client.get(f"/api/companies/{c1_id}/entries?fiscal_year_id={c1_fy_id}").json() == []
@@ -262,7 +262,7 @@ def test_defaults_summary_and_clone_from_existing_company_template():
         c2_nums = {a["number"] for a in c2_accounts}
         assert len(c2_accounts) == 85  # Repli PCG 2025 par défaut
         assert "606999" not in c2_nums
-        assert [j["code"] for j in client.get(f"/api/companies/{c2_id}/journals").json()] == ["AC", "VE", "BQ", "OD", "AN"]
+        assert sorted(j["code"] for j in client.get(f"/api/companies/{c2_id}/journals").json()) == ["AC", "AN", "BQ", "OD", "VE"]
 
         with SessionLocal() as db:
             tps = db.query(ThirdParty).filter(ThirdParty.company_id == c2_id).all()

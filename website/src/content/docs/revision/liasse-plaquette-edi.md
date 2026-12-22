@@ -28,11 +28,15 @@ Le **millésime DGFiP** fixe les barèmes, les dates d'ouverture des campagnes E
 
 Chaque case est calculée depuis la balance. Cliquez sur une ligne pour voir le **détail PCG** : formule officielle, comptes sources et total calculé. Vous pouvez **surcharger** une valeur : le motif est obligatoire et la surcharge est scellée dans la [Chaîne PAF](../../concepts/chaine-paf/). **Rétablir calcul PCG** annule la surcharge.
 
-Les **retraitements extracomptables** (2058-A, 2572-SD, 2069-A/M, 2067-SD) se saisissent à part. Les **contrôles de cohérence DGFiP** s'affichent avant l'envoi.
+Les **retraitements extracomptables** (2058-A, 2572-SD, 2069-A/M, 2067-SD) se saisissent à part. Ils partent de zéro : ZLCompta ne suppose aucun montant. Les **contrôles de cohérence DGFiP** s'affichent avant l'envoi.
 
 ## Plaquette
 
-La plaquette annuelle comprend la page de garde, l'attestation (NP 2300) et l'annexe légale. Elle s'imprime ou se télécharge en PDF avec les formulaires CERFA.
+La plaquette annuelle comprend la page de garde, l'attestation (NP 2300) et l'annexe légale. Les associés, le capital et l'effectif viennent de la fiche client et des retraitements : ce qui manque est indiqué « À renseigner ». Elle s'imprime ou se télécharge en PDF avec les formulaires CERFA.
+
+## Préparer la déclaration de TVA
+
+Onglet **EDI-TVA** : choisissez la période et l'exigibilité. Par défaut, ZLCompta propose la dernière période terminée. Chaque taux a sa ligne, avec sa base HT. Le crédit de TVA est repris du compte 44567, donc de la dernière déclaration comptabilisée.
 
 ## Télétransmettre (EDI-TDFC, EDI-TVA, EDI-PAIEMENT)
 
@@ -45,6 +49,8 @@ La plaquette annuelle comprend la page de garde, l'attestation (NP 2300) et l'an
 
 Statuts d'une transmission : **Brouillon (.edi)**, **Envoyé (ADS)**, **Accepté (ACS)**, **Rejeté (ARS)**.
 
+**Générer le fichier EDI** dans la plaquette, et les fichiers EDI-TVA et EDI-PAIEMENT, restent sur votre poste. Ils portent la mention **Fichier généré, non transmis** : le dépôt reste à faire.
+
 :::tip
-Un mode de test local permet de simuler une acceptation ou un rejet, sans rien envoyer à la DGFiP.
+Un mode de test local permet de simuler une acceptation ou un rejet, sans rien envoyer à la DGFiP. Ces lignes portent la mention **Simulation, rien n'a été envoyé**.
 :::

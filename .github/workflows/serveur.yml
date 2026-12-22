@@ -1,0 +1,58 @@
+# Mode serveur cabinet : tests d'accès, puis construction et démarrage réel de l'image Docker.
+name: Mode serveur
+
+on:
+  pull_request:
+    paths: &paths
+      - 'backend/**'
+      - 'frontend/**'
+      - 'deploy/serveur/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/serveur.yml'
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/constraints.txt
+      - run: pip install -r backend/requirements.txt
+      - run: python -m pytest -q tests/test_server_mode.py
+        working-directory: backend
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_FILE: deploy/serveur/compose.yml
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose up -d --build
+      - name: Premier démarrage, connexion, OCR et redémarrage
+        run: |
+          set -euo pipefail
+          url=https://localhost:8443
+          wait_up() { for _ in $(seq 60); do curl -ksf $url/api/health && return; sleep 1; done; docker compose logs; exit 1; }
+          wait_up
+          curl -ksf $url/ | grep '<div id="root">'
+          test "$(curl -ks -o /dev/null -w '%{http_code}' $url/api/companies)" = 401
+          code=$(docker compose exec -T zlcompta cat /data/code-premier-demarrage.txt)
+          curl -ksf -c jar -H 'Content-Type: application/json' $url/api/auth/setup \
+            -d "{\"code\":\"$code\",\"username\":\"test.ec\",\"full_name\":\"Test\",\"password\":\"mot de passe de test\"}"
+          curl -ksf -b jar $url/api/ai/ocr-status | grep '"active_scan_engine":"tesseract_fra"'
+          curl -ksf -b jar $url/api/millesimes | grep 2026 >/dev/null
+          docker compose down && docker compose up -d
+          wait_up
+          curl -ksf -b jar $url/api/companies

@@ -124,6 +124,9 @@ export interface TrialBalanceRow {
   anomaly?: string | null
 }
 
+/** Ce que la ligne prouve : fichier resté sur le poste, simulateur local, ou vrai dépôt chez un partenaire. */
+export type EdiTransmissionKind = 'NON_TRANSMIS' | 'SIMULATION' | 'REEL'
+
 export interface EdiTransmission {
   id: number
   company_id?: number
@@ -134,6 +137,8 @@ export interface EdiTransmission {
   form_code: string
   period_label?: string
   status: string
+  transmission_kind?: EdiTransmissionKind
+  status_label?: string
   provider_name?: string
   external_tracking_id?: string | null
   dgfip_ack_ref?: string | null
@@ -376,6 +381,8 @@ export interface EdificasTransmission {
   procedure: string
   flow_type: 'TDFC' | 'TVA'
   partner: 'JEDECLARE' | 'NET_DECLARATION' | string
+  transmission_kind?: EdiTransmissionKind
+  status_label?: string
   form_type?: string | null
   form_code: string
   period_label: string
@@ -424,6 +431,25 @@ export interface LocalUser {
   role: 'EXPERT_COMPTABLE' | 'COLLABORATEUR' | 'DIRIGEANT'
   email: string
   avatar_url?: string
+}
+
+/** État de connexion : server_mode est faux dans l'application de bureau. */
+export interface AuthStatus {
+  server_mode: boolean
+  setup_required: boolean
+  min_password_length?: number
+  must_change_password?: boolean
+  user: LocalUser | null
+}
+
+export interface ServerAccount extends LocalUser {
+  is_active: boolean
+  has_password: boolean
+  must_change_password: boolean
+  last_login_at: string | null
+  /** Vrai aussi pour un expert-comptable, qui voit toujours tous les dossiers. */
+  all_dossiers: boolean
+  company_ids: number[]
 }
 
 export type PageId =
@@ -481,4 +507,14 @@ export interface RevisionDeepLink {
   account?: string | null
   aux?: string | null
   nonce: number
+}
+
+export interface DataCheckupReport {
+  to_fix_count: number
+  to_review_count: number
+  dossiers: {
+    company_id: number
+    company_name: string
+    items: { code: string; label: string; count: number; action: 'CORRIGER' | 'VERIFIER' }[]
+  }[]
 }

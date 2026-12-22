@@ -15,6 +15,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -26,14 +27,19 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from .. import database as _db_mod
+from ..auth.context import is_server_mode
+from ..auth.service import reinstate_accounts, snapshot_accounts
 from ..database import Base, get_db
 from ..models import Company, GedDocument, JournalEntry
 from ..seed import ensure_default_users, seed_demo_companies
+from ..services.data_checkup import run_checkup
 from ..services.dossier_backup import (
     build_dossiers_backup_zip,
     inspect_backup_zip_manifest,
     restore_dossiers_backup_zip,
 )
+from ..services.edi.crypto import KEY_FILE as EDI_KEY_FILE
+from ..services.ged_ocr import relink_moved_documents
 from ..services.storage import (
     get_cabinet_backups_dir,
     get_dossier_backups_dir,
@@ -111,6 +117,10 @@ def _build_backup_zip_to_path(zip_path: Path) -> dict:
                         zf.write(f, arcname=f"millesimes/{f.relative_to(millesimes_dir).as_posix()}")
                         millesime_files += 1
 
+            # Sans cette clé, les mots de passe des partenaires EDI resteraient illisibles après restauration
+            if EDI_KEY_FILE.is_file():
+                zf.write(EDI_KEY_FILE, arcname=EDI_KEY_FILE.name)
+
             manifest = {
                 "app": "ZLCompta",
                 "version": APP_VERSION,
@@ -133,25 +143,46 @@ def _build_backup_zip_to_path(zip_path: Path) -> dict:
     }
 
 
+def create_local_snapshot(prefix: str = "zlcompta-backup") -> dict:
+    target_dir = _backups_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    zip_path = target_dir / f"{prefix}-{stamp}.zip"
+    # Écrite à côté puis renommée : une sauvegarde interrompue ne passe jamais pour complète
+    partial = zip_path.with_suffix(".partiel")
+    try:
+        info = _build_backup_zip_to_path(partial)
+        partial.replace(zip_path)
+    finally:
+        partial.unlink(missing_ok=True)
+    info["rel_path"] = zip_path.relative_to(_backups_dir()).as_posix()
+    info.update(filename=zip_path.name, path=str(zip_path))
+    return info
+
+
+_create_local_snapshot = create_local_snapshot
+
+
 def _prune_old_zips(directory: Path, keep: int = 30) -> None:
     if not directory.is_dir():
         return
-    existing = sorted(directory.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for old in existing[keep:]:
+    zips = sorted(directory.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in zips[keep:]:
         try:
             old.unlink()
         except OSError:
             pass
 
 
-def _create_local_snapshot(prefix: str = "zlcompta-backup") -> dict:
-    target_dir = get_cabinet_backups_dir()
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    zip_path = target_dir / f"{prefix}-{stamp}.zip"
-    info = _build_backup_zip_to_path(zip_path)
-    info["rel_path"] = zip_path.relative_to(_backups_dir()).as_posix()
-    _prune_old_zips(target_dir, keep=30)
-    return info
+def _rotate_backups() -> None:
+    """Limite le nombre de sauvegardes faites par l'application. Celles de l'utilisateur ne sont jamais effacées."""
+    by_age = sorted(_backups_dir().glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for prefix, keep in (("zlcompta-auto-", 14), ("zlcompta-avant-", 30)):
+        for old in [p for p in by_age if p.name.startswith(prefix)][keep:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
 
 
 def _list_local_backups() -> list[dict]:
@@ -236,15 +267,26 @@ def _validate_sqlite_file(db_file: Path) -> None:
         conn.close()
 
 
-def _cleanup_wal_files() -> None:
-    db_path = _db_path()
-    for suffix in ("-wal", "-shm"):
-        p = Path(f"{db_path}{suffix}")
-        if p.exists():
-            try:
-                p.unlink()
-            except OSError:
-                pass
+def _replace_database(source: Path | str) -> None:
+    """Remplace le contenu de la base par celui de `source`, dans une seule transaction SQLite.
+
+    Le fichier n'est jamais supprimé ni recopié à la main : le serveur MCP peut l'avoir ouvert dans un autre
+    processus, et ses écritures seraient perdues ou mêlées à l'ancien journal WAL.
+    """
+    deadline = time.monotonic() + 15
+
+    def give_up_if_locked(_status: int, _remaining: int, _total: int) -> None:
+        if time.monotonic() > deadline:
+            raise HTTPException(status_code=503, detail="La base est occupée par un autre programme : réessayez dans un instant.")
+
+    _db_mod.engine.dispose()
+    src_conn = sqlite3.connect(str(source))
+    dst_conn = sqlite3.connect(str(_db_path()))
+    try:
+        src_conn.backup(dst_conn, progress=give_up_if_locked)
+    finally:
+        dst_conn.close()
+        src_conn.close()
 
 
 def _parse_company_ids_param(raw: str) -> List[int]:
@@ -326,6 +368,19 @@ def trigger_migrate_dossiers_storage(db: Session = Depends(get_db)):
     }
 
 
+@router.get("/data-checkup")
+def get_data_checkup(db: Session = Depends(get_db)):
+    """Données supposées par d'anciennes versions, à corriger ou à vérifier (aucune modification)."""
+    return run_checkup(db)
+
+
+@router.post("/data-checkup/clean")
+def clean_data_checkup(db: Session = Depends(get_db)):
+    safety_backup = create_local_snapshot(prefix="zlcompta-avant-correction")
+    report = run_checkup(db, clean=True)
+    return {**report, "safety_backup": safety_backup["filename"]}
+
+
 @router.post("/seed-demo")
 def trigger_seed_demo(db: Session = Depends(get_db)):
     created = seed_demo_companies(db)
@@ -349,7 +404,7 @@ def list_backups():
 
 @router.post("/backup/create-local")
 def create_local_backup():
-    info = _create_local_snapshot(prefix="zlcompta-cabinet")
+    info = create_local_snapshot(prefix="zlcompta-manuel")
     return {"status": "ok", "backup": info, "backups": _list_local_backups()[:20]}
 
 
@@ -530,19 +585,24 @@ async def restore_backup(file: UploadFile = File(...), db: Session = Depends(get
         _validate_sqlite_file(extracted_db)
 
         # Sauvegarde de sécurité automatique avant écrasement cabinet complet
-        safety_backup = _create_local_snapshot(prefix="zlcompta-avant-restauration") if db_path.exists() else None
+        safety_backup = create_local_snapshot(prefix="zlcompta-avant-restauration") if db_path.exists() else None
+        accounts = snapshot_accounts() if is_server_mode() else []
 
-        # Fermer proprement le pool SQLAlchemy avant remplacement
-        _db_mod.engine.dispose()
-        _cleanup_wal_files()
-
-        shutil.copy2(extracted_db, db_path)
+        _replace_database(extracted_db)
 
         if extracted_dossiers is not None:
             dossiers_target = data_dir / "dossiers"
             if dossiers_target.exists():
                 shutil.rmtree(dossiers_target)
             shutil.copytree(extracted_dossiers, dossiers_target)
+
+        extracted_key = tmp_root / EDI_KEY_FILE.name
+        if extracted_key.is_file():
+            shutil.copy2(extracted_key, EDI_KEY_FILE)
+            try:
+                os.chmod(EDI_KEY_FILE, 0o600)
+            except OSError:
+                pass
 
         if extracted_ged is not None:
             ged_target = data_dir / "ged"
@@ -559,14 +619,20 @@ async def restore_backup(file: UploadFile = File(...), db: Session = Depends(get
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, dst)
 
+        from ..main import _run_lightweight_migrations
+
         Base.metadata.create_all(bind=_db_mod.engine)
+        _run_lightweight_migrations()  # la sauvegarde peut venir d'une version plus ancienne
         fresh_db = _db_mod.SessionLocal()
         try:
             ensure_default_users(fresh_db)
+            relink_moved_documents(fresh_db)  # ou d'un autre poste
             migrate_ged_to_dossier_layout(fresh_db)
             companies_count = fresh_db.query(Company).count()
         finally:
             fresh_db.close()
+        if is_server_mode():
+            reinstate_accounts(accounts)
 
     return {
         "status": "restored",
@@ -581,12 +647,10 @@ async def restore_backup(file: UploadFile = File(...), db: Session = Depends(get
 def reset_database_clean():
     data_dir = _data_dir()
     db_path = _db_path()
-    safety_backup = _create_local_snapshot(prefix="zlcompta-avant-reset") if db_path.exists() else None
+    safety_backup = create_local_snapshot(prefix="zlcompta-avant-reset") if db_path.exists() else None
+    accounts = snapshot_accounts() if is_server_mode() else []
 
-    _db_mod.engine.dispose()
-    _cleanup_wal_files()
-    if db_path.exists():
-        db_path.unlink()
+    _replace_database(":memory:")
 
     for sub in ("dossiers", "ged"):
         sub_dir = data_dir / sub
@@ -600,6 +664,8 @@ def reset_database_clean():
         ensure_default_users(db)
     finally:
         db.close()
+    if is_server_mode():
+        reinstate_accounts(accounts)
 
     return {
         "status": "reset",

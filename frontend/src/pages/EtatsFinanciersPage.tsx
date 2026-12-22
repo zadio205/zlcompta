@@ -9,6 +9,8 @@ interface Props {
   onReloadCompanies?: () => void
 }
 
+const frDate = (iso: string) => iso.split('-').reverse().join('/')
+
 export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadCompanies }) => {
   const [stmts, setStmts] = useState<any>(null)
   const [preClose, setPreClose] = useState<any>(null)
@@ -16,32 +18,28 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
   const [standard, setStandard] = useState<'PCG' | 'IFRS'>('PCG')
   const [dividendes, setDividendes] = useState('0')
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
+  const [assemblyDate, setAssemblyDate] = useState('')
   const [closeMsg, setCloseMsg] = useState('')
   const [closeErr, setCloseErr] = useState('')
   const [dlBusy, setDlBusy] = useState<string>('')
   const [dlErr, setDlErr] = useState('')
   const [closing, setClosing] = useState(false)
 
-  const load = async () => {
-    try {
-      const [s, p, f] = await Promise.all([
-        api.getStatements(company.id, fy.id),
-        api.getPreClose(company.id, fy.id),
-        api.validateFec(company.id, fy.id).catch(() => null),
-      ])
-      setStmts(s)
-      setPreClose(p)
-      setFecInfo(f)
-    } catch (err: any) {
-      setDlErr(err?.message || 'Erreur lors du chargement des états financiers.')
-    }
+  const load = () => {
+    // Le bilan s'affiche dès qu'il est prêt, sans attendre le contrôle du FEC, plus long sur un gros dossier
+    api.getStatements(company.id, fy.id).then(setStmts).catch((err: any) => setDlErr(err?.message || 'Erreur lors du chargement des états financiers.'))
+    api.getPreClose(company.id, fy.id).then(setPreClose).catch(() => {})
+    api.validateFec(company.id, fy.id).then(setFecInfo).catch(() => setFecInfo(null))
   }
 
   useEffect(() => {
+    setStmts(null)
+    setPreClose(null)
+    setFecInfo(null)
     setCloseMsg('')
     setCloseErr('')
     setDlErr('')
-    void load()
+    load()
   }, [company.id, fy.id])
 
   const handleDownloadFec = async (includeDocuments: boolean) => {
@@ -71,17 +69,16 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
   }
 
   const handleClose = async () => {
+    if (closing) return
+    setClosing(true)
     setCloseMsg('')
     setCloseErr('')
     setClosing(true)
     try {
-      const res = await api.closeFiscalYear(company.id, fy.id, {
-        reserve_legale_pct: 5.0,
-        dividendes_amount: Math.max(0, parseFloat(dividendes) || 0),
-      })
+      const res = await api.closeFiscalYear(company.id, fy.id)
       setCloseConfirmOpen(false)
       setCloseMsg(
-        `Exercice clôturé & scellé PAF ✓ — À-Nouveaux N+1 générés (${res.an_ecriture_num}) et affectation du résultat (${res.affectation_ecriture_num || 'N/A'}) créés sur ${res.next_fiscal_year_label}.`
+        `Exercice clôturé. ${res.next_fiscal_year_label} est ouvert${res.an_ecriture_num ? ` avec ses à-nouveaux, tiers par tiers (${res.an_ecriture_num})` : ''}. Affectez le résultat après l'assemblée.`
       )
       await load()
       onReloadCompanies?.()
@@ -90,6 +87,23 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
       setCloseErr(err?.message || 'Erreur lors de la clôture de l’exercice.')
     } finally {
       setClosing(false)
+    }
+  }
+
+  const handleAllocate = async () => {
+    setCloseMsg('')
+    setCloseErr('')
+    try {
+      const res = await api.allocateResult(company.id, fy.id, {
+        assembly_date: assemblyDate,
+        dividendes_amount: parseFloat(dividendes) || 0,
+      })
+      setCloseMsg(
+        `Résultat affecté en brouillard (${res.ecriture_num}) : réserve légale ${fmtEur(res.reserve_legale)}, dividendes ${fmtEur(res.dividendes)}, report à nouveau ${fmtEur(res.report_a_nouveau)}.`
+      )
+      load()
+    } catch (err: any) {
+      setCloseErr(err?.message || 'Erreur lors de l’affectation du résultat.')
     }
   }
 
@@ -169,6 +183,21 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
           <button type="button" onClick={() => setDlErr('')} className="cursor-pointer">
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Ce qu'il reste à corriger avant de remettre le FEC */}
+      {fecInfo && !fecInfo.dgfip_compliant && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs space-y-1.5">
+          <div className="font-bold">Ce FEC n'est pas encore remettable à l'administration.</div>
+          <ul className="list-disc pl-4 max-h-32 overflow-y-auto">
+            {fecInfo.draft_entries_count > 0 && <li>{fecInfo.draft_entries_count} écriture(s) à valider</li>}
+            {[...fecInfo.errors.slice(0, 20), ...fecInfo.warnings.filter((w: string) => !w.includes('en brouillard'))].map(
+              (issue: string, i: number) => (
+                <li key={i}>{issue}</li>
+              )
+            )}
+          </ul>
         </div>
       )}
 
@@ -275,6 +304,9 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
             <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 shadow-xs">
               <h2 className="text-base font-bold text-[#14291a] dark:text-white mb-4">Bilan — Actif (Net)</h2>
               <div className="space-y-2 text-xs">
+                {actif.capital_souscrit_non_appele !== 0 && (
+                  <Row label="Capital souscrit non appelé" value={actif.capital_souscrit_non_appele} />
+                )}
                 <Row label="Immobilisations incorporelles" value={actif.immobilisations_incorporelles.net} />
                 <Row label="Immobilisations corporelles" value={actif.immobilisations_corporelles.net} />
                 <Row label="Immobilisations financières" value={actif.immobilisations_financieres.net} />
@@ -302,12 +334,19 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
                   <Row label="Provisions réglementées (14)" value={passif.provisions_reglementees} />
                 )}
                 <Row label="Résultat de l'exercice" value={passif.resultat_exercice} />
+                {passif.subventions_investissement !== 0 && (
+                  <Row label="Subventions d'investissement" value={passif.subventions_investissement} />
+                )}
+                {passif.provisions_reglementees !== 0 && (
+                  <Row label="Provisions réglementées" value={passif.provisions_reglementees} />
+                )}
                 <Row label="Total Capitaux Propres" value={passif.total_capitaux_propres} bold sub />
                 <Row label="Provisions pour risques et charges" value={passif.provisions_risques_charges} />
                 <Row label="Emprunts et dettes financières" value={passif.dettes_financieres} />
                 <Row label="Dettes fournisseurs & FNP" value={passif.dettes_fournisseurs} />
                 <Row label="Dettes sociales" value={passif.dettes_sociales} />
                 <Row label="Dettes fiscales (TVA, IS)" value={passif.dettes_fiscales} />
+                {passif.concours_bancaires !== 0 && <Row label="Découverts bancaires" value={passif.concours_bancaires} />}
                 <Row label="Produits constatés d'avance (PCA)" value={passif.produits_constates_avance} />
                 <Row label="TOTAL GÉNÉRAL PASSIF" value={passif.total_passif} total />
               </div>
@@ -428,7 +467,7 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
                 Clôture d'Exercice, Affectation du Résultat &amp; À-Nouveaux N+1
               </h2>
               <p className="text-xs text-[#5c7361]">
-                Verrouillage définitif PAF (réservé au rôle Expert-Comptable) + génération automatique de l'exercice {fy.millesime + 1} et du journal AN
+                Verrouillage définitif PAF (réservé au rôle Expert-Comptable) + ouverture de l'exercice suivant ({frDate(preClose.next_start_date)} au {frDate(preClose.next_end_date)}) avec ses à-nouveaux
               </p>
             </div>
             {preClose.is_closed ? (
@@ -436,27 +475,54 @@ export const EtatsFinanciersPage: React.FC<Props> = ({ company, fy, onReloadComp
                 Exercice Clôturé &amp; Verrouillé 🔒
               </span>
             ) : (
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min="0"
-                  step="100"
-                  value={dividendes}
-                  onChange={(e) => setDividendes(e.target.value)}
-                  placeholder="Dividendes (€)"
-                  className="w-32 num px-2.5 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
-                />
-                <button
-                  type="button"
-                  onClick={() => setCloseConfirmOpen(true)}
-                  disabled={!preClose.can_close || closing}
-                  className="px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
-                >
-                  Clôturer {fy.millesime} &amp; Ouvrir {fy.millesime + 1}
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setCloseConfirmOpen(true)}
+                disabled={!preClose.can_close || closing}
+                className="px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
+              >
+                Clôturer {fy.millesime} &amp; Ouvrir {fy.millesime + 1}
+              </button>
             )}
           </div>
+          {preClose.is_closed && !preClose.result_allocated && Math.abs(preClose.resultat_net) >= 0.01 && (
+            <div className="flex flex-wrap items-end gap-3 p-3 rounded-xl border border-[#dce6d2] dark:border-forest-700 text-xs">
+              <div className="basis-full">
+                Résultat à affecter : <strong className="num">{fmtEur(preClose.resultat_net)}</strong>
+              </div>
+              <label className="font-semibold">
+                <span className="block mb-1">Date de l&apos;assemblée</span>
+                <input
+                  type="date"
+                  min={preClose.next_start_date}
+                  value={assemblyDate}
+                  onChange={(e) => setAssemblyDate(e.target.value)}
+                  className="num px-2.5 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                />
+              </label>
+              {preClose.resultat_net > 0 && (
+                <label className="font-semibold">
+                  <span className="block mb-1">Dividendes (€)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={dividendes}
+                    onChange={(e) => setDividendes(e.target.value)}
+                    className="w-32 num px-2.5 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                  />
+                </label>
+              )}
+              <button
+                type="button"
+                onClick={handleAllocate}
+                disabled={!assemblyDate}
+                className="px-4 py-2 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white font-semibold cursor-pointer disabled:opacity-40"
+              >
+                Affecter le résultat
+              </button>
+            </div>
+          )}
           {closeErr && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-xs font-semibold text-red-800">
               {closeErr}

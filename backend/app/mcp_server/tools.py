@@ -24,7 +24,7 @@ from fastapi import HTTPException
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy.orm import Session
 
 from ..database import SessionLocal
@@ -43,8 +43,9 @@ from ..models import (
     RevisionCycle,
     TvaPeriodLock,
 )
-from ..schemas import EntryLineCreate, JournalEntryCreate
+from ..schemas import ApiModel, EntryLineCreate, JournalEntryCreate
 from ..services.accounting import (
+    PCG_2025_START,
     apply_lettrage,
     compute_auxiliary_and_aged_balance,
     compute_financial_statements,
@@ -212,7 +213,7 @@ def _entry_dict(e: JournalEntry, with_lines: bool = True) -> dict:
 # Schémas d'entrée
 # --------------------------------------------------------------------------------------
 
-class LigneEcriture(BaseModel):
+class LigneEcriture(ApiModel):
     compte: str = Field(description="Numéro de compte PCG (ex. 401000, 606100, 445660, 512000).")
     libelle: str = Field(description="Libellé de la ligne.")
     debit: float = Field(0.0, ge=0, description="Montant au débit en euros (0 si crédit).")
@@ -740,7 +741,7 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
                     errors.append(f"Ligne {i} ({l.compte}) : renseignez soit un débit soit un crédit (strictement positif).")
                 if not l.compte.strip() or not l.compte.strip()[0].isdigit():
                     errors.append(f"Ligne {i} : numéro de compte invalide « {l.compte} ».")
-                if fy.millesime >= 2025 and l.compte.startswith("79"):
+                if fy.start_date >= PCG_2025_START and l.compte.startswith("79"):
                     errors.append(f"Ligne {i} : comptes 79x supprimés par le PCG 2025 (ANC 2022-06).")
             td = round(sum(l.debit for l in lignes), 2)
             tc = round(sum(l.credit for l in lignes), 2)

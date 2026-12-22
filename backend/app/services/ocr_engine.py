@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import re
 import shutil
+import sys
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -56,6 +58,8 @@ _FRENCH_MONTHS = {
 
 
 def _find_vision_ocr_binary() -> Optional[Path]:
+    if sys.platform != "darwin":
+        return None  # le binaire du dépôt ne s'exécute que sur macOS
     bundled_data = os.environ.get("ZLCOMPTA_BUNDLED_DATA_DIR", "").strip()
     candidates = [
         Path(__file__).resolve().parents[2] / "bin" / "zlcompta-vision-ocr",
@@ -359,7 +363,7 @@ def _parse_amount_fr(raw: str) -> Optional[float]:
     s = re.sub(r"[\s\u00a0\u202f]", "", raw or "").replace(",", ".")
     try:
         val = float(s)
-        return round(abs(val), 2)
+        return round(abs(val), 2) if math.isfinite(val) else None
     except ValueError:
         return None
 

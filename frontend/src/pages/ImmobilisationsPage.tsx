@@ -13,6 +13,7 @@ import {
   Upload,
   X,
 } from 'lucide-react'
+import { vatRateFor } from '../utils/tvaRates'
 import { api, fmtEur } from '../api/client'
 import { Company, FiscalYear } from '../types'
 
@@ -49,7 +50,8 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
   const [disposeType, setDisposeType] = useState<'CESSION' | 'REBUT'>('CESSION')
   const [disposeDate, setDisposeDate] = useState(fy.end_date)
   const [disposePrice, setDisposePrice] = useState('5000')
-  const [disposeTvaRate, setDisposeTvaRate] = useState('20')
+  const localVatRate = vatRateFor(company)
+  const [disposeTvaRate, setDisposeTvaRate] = useState(String(localVatRate))
   const [disposing, setDisposing] = useState(false)
 
   // Modal Plan pluriannuel
@@ -261,7 +263,7 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
     setDisposeType('CESSION')
     setDisposeDate(fy.end_date)
     setDisposePrice(String(Math.max(0, Math.round(asset.vnc || 0))))
-    setDisposeTvaRate('20')
+    setDisposeTvaRate(String(localVatRate))
   }
 
   const handleConfirmDispose = async (e: React.FormEvent) => {
@@ -279,7 +281,11 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
         tva_rate: disposeType === 'REBUT' ? 0 : parseFloat(disposeTvaRate) || 0,
       })
       notify(
-        `Sortie PCG 2025 (462/657/757) comptabilisée pour « ${disposeTarget.name} » : ${res.ecriture_num} — PV/MV : ${fmtEur(res.plus_moins_value)} (${res.qualification_2059a}) ✓`
+        `Sortie de « ${disposeTarget.name} » enregistrée en brouillard (${res.ecriture_num})` +
+          (res.dotation_ecriture_num ? `, avec dotation jusqu'à la sortie (${res.dotation_ecriture_num})` : '') +
+          `. ${res.plus_moins_value < 0 ? 'Moins-value' : 'Plus-value'} : ${fmtEur(Math.abs(res.plus_moins_value))}` +
+          (res.qualification_2059a ? ` (${res.qualification_2059a})` : '') +
+          '.'
       )
       setDisposeTarget(null)
       load()
@@ -936,20 +942,48 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-semibold text-[#445949] dark:text-slate-300 mb-1">Date sortie</label>
-                  <input required type="date" value={disposeDate} onChange={(e) => setDisposeDate(e.target.value)} className="w-full num px-2 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950" />
+                  <label className="block font-semibold text-[#445949] dark:text-slate-300 mb-1">
+                    Date de sortie
+                  </label>
+                  <input
+                    required
+                    type="date"
+                    min={fy.start_date}
+                    max={fy.end_date}
+                    value={disposeDate}
+                    onChange={(e) => setDisposeDate(e.target.value)}
+                    className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                  />
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#445949] dark:text-slate-300 mb-1">Prix HT (€)</label>
-                  <input required type="number" step="0.01" min="0" disabled={disposeType === 'REBUT'} value={disposeType === 'REBUT' ? '0' : disposePrice} onChange={(e) => setDisposePrice(e.target.value)} className="w-full num px-2 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 disabled:opacity-50" />
+                  <label className="block font-semibold text-[#445949] dark:text-slate-300 mb-1">
+                    Prix HT (€)
+                  </label>
+                  <input
+                    required
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    disabled={disposeType === 'REBUT'}
+                    value={disposeType === 'REBUT' ? '0' : disposePrice}
+                    onChange={(e) => setDisposePrice(e.target.value)}
+                    className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 disabled:opacity-50"
+                  />
                 </div>
                 <div>
                   <label className="block font-semibold text-[#445949] dark:text-slate-300 mb-1">TVA cession</label>
-                  <select disabled={disposeType === 'REBUT'} value={disposeType === 'REBUT' ? '0' : disposeTvaRate} onChange={(e) => setDisposeTvaRate(e.target.value)} className="w-full num px-1.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 disabled:opacity-50">
+                  <select
+                    disabled={disposeType === 'REBUT'}
+                    value={disposeType === 'REBUT' ? '0' : disposeTvaRate}
+                    onChange={(e) => setDisposeTvaRate(e.target.value)}
+                    className="w-full num px-2 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 disabled:opacity-50"
+                  >
                     <option value="20">20 %</option>
+                    <option value="10">10 %</option>
                     <option value="8.5">8,5 % DOM</option>
+                    <option value="2.1">2,1 %</option>
                     <option value="0">0 % Exonéré</option>
                   </select>
                 </div>
@@ -975,8 +1009,12 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
               <button type="button" onClick={() => setDisposeTarget(null)} className="px-3.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 font-semibold text-[#5c7361] cursor-pointer hover:bg-white">
                 Annuler
               </button>
-              <button type="submit" disabled={disposing} className="px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-semibold cursor-pointer hover:opacity-90 disabled:opacity-50">
-                {disposing ? 'Comptabilisation...' : 'Valider & Comptabiliser la sortie'}
+              <button
+                type="submit"
+                disabled={disposing}
+                className="px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 font-semibold cursor-pointer hover:opacity-90 disabled:opacity-50"
+              >
+                {disposing ? 'Comptabilisation...' : 'Enregistrer la sortie'}
               </button>
             </div>
           </form>

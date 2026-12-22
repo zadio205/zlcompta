@@ -595,7 +595,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                 <h3 className="text-sm font-bold text-[#14291a] dark:text-white">
                   Instantanés locaux récents ({info.backups_count})
                 </h3>
-                <span className="text-[11px] text-[#5c7361] dark:text-slate-400">30 derniers conservés / portée</span>
+                <span className="text-[11px] text-[#5c7361] dark:text-slate-400">Vos instantanés ne sont jamais effacés</span>
               </div>
               <div className="max-h-44 overflow-y-auto divide-y divide-[#eef3e8] dark:divide-forest-800">
                 {info.backups.map((b: BackupItem) => {

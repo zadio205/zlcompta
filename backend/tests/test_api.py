@@ -1,7 +1,9 @@
 import json
 from datetime import datetime
 from fastapi.testclient import TestClient
+from app.database import SessionLocal
 from app.main import app
+from app.models import BankConnection
 from app.services.banking import compute_powens_hmac
 
 
@@ -109,10 +111,12 @@ def test_full_zlcompta_v2_end_to_end():
         assert sync_e["statement_report"]["balance_check_ok"] is True
 
         # Powens HMAC-SHA256 webhook verification
+        with SessionLocal() as db:
+            webhook_secret = db.get(BankConnection, powens_conn["id"]).webhook_secret
         wh_path = f"/api/companies/{c1['id']}/banking/webhooks/powens"
         wh_body = json.dumps({"event": "ACCOUNT_SYNCED", "account_id": 1}).encode("utf-8")
         wh_date = datetime.utcnow().isoformat() + "Z"
-        sig = compute_powens_hmac("POST", wh_path, wh_date, wh_body, "zlcompta-local-hmac-secret")
+        sig = compute_powens_hmac("POST", wh_path, wh_date, wh_body, webhook_secret)
         r_wh = client.post(wh_path, content=wh_body, headers={"BI-Signature": sig, "BI-Signature-Date": wh_date})
         assert r_wh.status_code == 200 and r_wh.json()["hmac_verified"] is True
 
@@ -136,19 +140,24 @@ def test_full_zlcompta_v2_end_to_end():
         # Collaborateur blocked from closing (403)
         r_forbid = client.post(
             f"/api/companies/{c2['id']}/fiscal-years/{fy_c2['id']}/close",
-            json={"reserve_legale_pct": 5.0, "dividendes_amount": 0.0},
             headers={"X-ZL-Role": "COLLABORATEUR", "X-ZL-Actor": "Lucas Bernard"},
         )
         assert r_forbid.status_code == 403
         # Expert-Comptable closes cleanly
         r_close = client.post(
             f"/api/companies/{c2['id']}/fiscal-years/{fy_c2['id']}/close",
-            json={"reserve_legale_pct": 5.0, "dividendes_amount": 2000.0},
             headers={"X-ZL-Role": "EXPERT_COMPTABLE", "X-ZL-Actor": "Claire Moreau (EC)"},
         )
         assert r_close.status_code == 200
         assert r_close.json()["an_ecriture_num"].startswith("AN-")
-        assert r_close.json()["affectation_ecriture_num"].startswith("OD-")
+        # L'affectation attend la décision de l'assemblée
+        next_label = r_close.json()["next_fiscal_year_label"]
+        r_aff = client.post(
+            f"/api/companies/{c2['id']}/fiscal-years/{fy_c2['id']}/allocate-result",
+            json={"assembly_date": f"{fy_c2['millesime'] + 1}-05-15", "dividendes_amount": 2000.0},
+        )
+        assert r_aff.status_code == 200, r_aff.text
+        assert r_aff.json()["ecriture_num"].startswith("OD-") and r_aff.json()["fiscal_year_label"] == next_label
 
         # 11. PAF SHA-256 Chain intact with actor tracing
         paf = client.get(f"/api/companies/{c2['id']}/paf-chain").json()
@@ -418,7 +427,8 @@ def test_plaquette_cerfa_selective_and_annual_millesime_update():
         )
         assert r_edi.status_code == 200
         tx = r_edi.json()
-        assert tx["procedure"] == "EDI-TDFC" and tx["status"] == "ACCEPTE_DGFIP"
+        assert tx["procedure"] == "EDI-TDFC" and tx["status"] == "GENERE_NON_TRANSMIS"
+        assert tx["transmission_kind"] == "NON_TRANSMIS" and not tx["contrl_ack"]
         assert "RFF+ROF:IS1" in tx["edifact_payload"]
         assert "GIS+2065      :TDFC:2025" in tx["edifact_payload"]
         assert "GIS+2050      :TDFC:2025" in tx["edifact_payload"]

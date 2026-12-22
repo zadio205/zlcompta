@@ -22,7 +22,7 @@ L'**état de rapprochement Immobilisations ↔ Comptabilité générale** compar
 
 ## Céder ou sortir un bien
 
-**Céder / Sortir** : cession (vente, avec prix HT) ou mise au rebut, à une date donnée. Les écritures utilisent les comptes 657 / 757 du PCG 2025.
+**Céder / Sortir** : cession (vente, avec prix HT) ou mise au rebut, à une date donnée. ZLCompta amortit le bien jusqu'à cette date, puis passe la sortie et la vente sur les comptes 657 / 757 du PCG 2025. Le taux de TVA proposé est celui du dossier : 8,5 % à La Réunion, en Guadeloupe et en Martinique. Les écritures arrivent en brouillard.
 
 ## Les 5 éditions PDF
 

@@ -42,6 +42,8 @@ const monthLabel = (ym: string) => {
   return `${months[idx] || m} ${y}`
 }
 
+const PAGE_ROWS = 100
+
 export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
   const [accounts, setAccounts] = useState<Account[]>([])
   const [journals, setJournals] = useState<Journal[]>([])
@@ -154,9 +156,16 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
     })
   }, [entries, journal, statut, mois, search])
 
+  // Toutes les écritures sont lues, mais seules les premières sont dessinées : la page reste fluide.
+  const [visible, setVisible] = useState(PAGE_ROWS)
+  useEffect(() => setVisible(PAGE_ROWS), [company.id, fy.id, journal, statut, mois, search])
+
   const openDrafts = useMemo(() => filtered.filter((e) => e.status !== 'VALIDE'), [filtered])
   const selectedOpenIds = useMemo(
-    () => selectedIds.filter((id) => openDrafts.some((e) => e.id === id)),
+    () => {
+      const open = new Set(openDrafts.map((e) => e.id))
+      return selectedIds.filter((id) => open.has(id))
+    },
     [selectedIds, openDrafts]
   )
 
@@ -170,7 +179,8 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
     setErrMsg('')
     try {
       const res = await api.validateEntriesBatch(company.id, ids)
-      setMsg(`${res.validated_count} écriture(s) validée(s) et scellée(s) PAF SHA-256 ✓`)
+      setMsg(`${res.validated_count} écriture(s) validée(s) et scellée(s).` +
+          (res.errors?.length ? ` ${res.errors.length} refusée(s) : ${res.errors[0].detail}` : ''))
       await loadAll()
     } catch (err: any) {
       setErrMsg(err.message)
@@ -396,14 +406,14 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                     />
                   )}
                 </th>
-                <th className="px-3 py-2.5 text-left">N°</th>
-                <th className="px-3 py-2.5 text-left">Date</th>
-                <th className="px-3 py-2.5 text-left">Journal</th>
-                <th className="px-3 py-2.5 text-left">Pièce</th>
+                <th className="hidden md:table-cell px-3 py-2.5 text-left">N°</th>
+                <th className="hidden md:table-cell px-3 py-2.5 text-left">Date</th>
+                <th className="hidden md:table-cell px-3 py-2.5 text-left">Journal</th>
+                <th className="hidden md:table-cell px-3 py-2.5 text-left">Pièce</th>
                 <th className="px-3 py-2.5 text-left">Libellé</th>
                 <th className="px-3 py-2.5 text-right">Montant</th>
-                <th className="px-3 py-2.5 text-left">Statut</th>
-                <th className="px-3 py-2.5 text-right">Actions</th>
+                <th className="hidden md:table-cell px-3 py-2.5 text-left">Statut</th>
+                <th className="hidden md:table-cell px-3 py-2.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
@@ -416,7 +426,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                   </td>
                 </tr>
               ) : (
-                filtered.map((e) => {
+                filtered.slice(0, visible).map((e) => {
                   const totalAmt = e.lines.reduce((s, l) => s + (l.debit || 0), 0)
                   const isValide = e.status === 'VALIDE'
                   const attachedList = linkedDocsByEntry.get(e.id) || []
@@ -447,15 +457,15 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                           />
                         )}
                       </td>
-                      <td className="px-3 py-2 num text-[#7a8f7e] whitespace-nowrap">{e.ecriture_num}</td>
-                      <td className="px-3 py-2 num whitespace-nowrap">{e.ecriture_date}</td>
-                      <td className="px-3 py-2">
+                      <td className="hidden md:table-cell px-3 py-2 num text-[#7a8f7e] whitespace-nowrap">{e.ecriture_num}</td>
+                      <td className="hidden md:table-cell px-3 py-2 num whitespace-nowrap">{e.ecriture_date}</td>
+                      <td className="hidden md:table-cell px-3 py-2">
                         <span className="num px-1.5 py-0.5 rounded bg-[#eef3e8] dark:bg-forest-800 font-bold text-[10px]">
                           {e.journal_code}
                         </span>
                       </td>
-                      <td className="px-3 py-2 num text-[#5c7361] whitespace-nowrap">{e.piece_ref}</td>
-                      <td className="px-3 py-2 font-medium text-[#14291a] dark:text-slate-100 max-w-md truncate">
+                      <td className="hidden md:table-cell px-3 py-2 num text-[#5c7361] whitespace-nowrap">{e.piece_ref}</td>
+                      <td className="px-3 py-2 font-medium text-[#14291a] dark:text-slate-100 max-w-0 w-full md:w-auto md:max-w-md truncate">
                         <span>{e.label}</span>
                         {hasPj && (
                           <span
@@ -466,11 +476,14 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                             {attachedList.length > 1 ? attachedList.length : null}
                           </span>
                         )}
+                        <div className="md:hidden num text-[11px] font-normal text-[#5c7361] dark:text-slate-400 truncate">
+                          {e.ecriture_date.slice(8)}/{e.ecriture_date.slice(5, 7)} • {e.journal_code} • {isValide ? 'validée' : 'à valider'} • {e.piece_ref}
+                        </div>
                       </td>
                       <td className="px-3 py-2 text-right num font-bold whitespace-nowrap">
                         {fmtEur(totalAmt)}
                       </td>
-                      <td className="px-3 py-2 whitespace-nowrap">
+                      <td className="hidden md:table-cell px-3 py-2 whitespace-nowrap">
                         {isValide ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-pistache-100 text-pistache-900 text-[10px] font-bold">
                             <Lock className="w-2.5 h-2.5" /> Validée
@@ -482,7 +495,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
                         )}
                       </td>
                       <td
-                        className="px-3 py-2 text-right whitespace-nowrap"
+                        className="hidden md:table-cell px-3 py-2 text-right whitespace-nowrap"
                         onClick={(ev) => ev.stopPropagation()}
                       >
                         <div className="inline-flex items-center gap-1">
@@ -546,6 +559,16 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
             </tbody>
           </table>
         </div>
+
+        {filtered.length > visible && (
+          <button
+            type="button"
+            onClick={() => setVisible((v) => v + PAGE_ROWS)}
+            className="w-full px-4 py-2.5 text-xs font-semibold text-pistache-800 dark:text-pistache-300 border-t border-[#eef3e8] dark:border-forest-800 hover:bg-[#fafcf8] cursor-pointer"
+          >
+            Afficher la suite ({visible} sur {filtered.length})
+          </button>
+        )}
 
         {/* Batch Validation Bar */}
         {selectedOpenIds.length > 0 && (
@@ -623,6 +646,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
       {/* Mode 3: Éditeur d'écriture libre & Extourne */}
       {editorState && (
         <EcritureEditorModal
+          key={`${editorState.entry?.id ?? ''}-${editorState.duplicateFrom?.id ?? ''}`}
           company={company}
           fy={fy}
           accounts={accounts}
@@ -632,6 +656,11 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
           duplicateFrom={editorState.duplicateFrom}
           onClose={() => setEditorState(null)}
           onSaved={loadAll}
+          onDuplicate={(entry) => setEditorState({ duplicateFrom: entry })}
+          onDelete={(entry) => {
+            setEditorState(null)
+            setDeleteTarget(entry)
+          }}
         />
       )}
 

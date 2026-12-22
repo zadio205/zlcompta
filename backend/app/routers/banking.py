@@ -3,10 +3,10 @@ import json
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import BankConnection, BankRule, BankTransaction, Company
+from ..schemas import ApiModel
 from ..services.banking import (
     apply_bank_rules_to_pending,
     book_bank_transaction,
@@ -23,12 +23,13 @@ from ..services.banking import (
     unreconcile_bank_transaction,
     verify_powens_hmac,
 )
+from ..services.imports_mass import decode_fec_bytes
 from ..services.pdf_engine import _eur, build_table_pdf
 
 router = APIRouter(prefix="/api/companies/{company_id}/banking", tags=["Banque (Powens & EBICS jedeclare)"])
 
 
-class ConnectionCreate(BaseModel):
+class ConnectionCreate(ApiModel):
     provider: str  # POWENS, EBICS_JEDECLARE
     mode: str = "SIMULATOR"  # SIMULATOR, LIVE
     bank_name: str
@@ -44,7 +45,7 @@ class ConnectionCreate(BaseModel):
     webhook_secret: str = "zlcompta-local-hmac-secret"
 
 
-class ConnectionUpdate(BaseModel):
+class ConnectionUpdate(ApiModel):
     mode: Optional[str] = None
     bank_name: Optional[str] = None
     iban: Optional[str] = None
@@ -59,18 +60,18 @@ class ConnectionUpdate(BaseModel):
     webhook_secret: Optional[str] = None
 
 
-class PowensExchangeCodeRequest(BaseModel):
+class PowensExchangeCodeRequest(ApiModel):
     code: str
 
 
-class RuleCreate(BaseModel):
+class RuleCreate(ApiModel):
     keyword: str
     target_account: str
     tva_rate: float = 20.0
     label_override: str = ""
 
 
-class BatchBookItem(BaseModel):
+class BatchBookItem(ApiModel):
     tx_id: int
     target_account: Optional[str] = None
     matched_doc_id: Optional[int] = None
@@ -78,7 +79,7 @@ class BatchBookItem(BaseModel):
     tva_rate: Optional[float] = None
 
 
-class BatchBookRequest(BaseModel):
+class BatchBookRequest(ApiModel):
     fiscal_year_id: int
     items: List[BatchBookItem]
 
@@ -201,12 +202,15 @@ def trigger_sync(company_id: int, connection_id: int, db: Session = Depends(get_
 async def import_statement(
     company_id: int,
     format_type: str = Query("AUTO"),  # AUTO, CFONB120, CAMT053, MT940, OFX, CSV, XLSX
+    bank_account: str = Query("512000", pattern=r"^512[0-9A-Za-z]{0,9}$"),
     connection_id: Optional[int] = Query(None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
     raw_bytes = await file.read()
     txs, report = detect_and_parse_bank_statement(raw_bytes, file.filename or "releve", format_type)
+    if not txs:
+        raise HTTPException(status_code=400, detail=f"Aucun mouvement reconnu : vérifiez que le fichier est bien au format {format_type}.")
     company = db.query(Company).filter(Company.id == company_id).first()
 
     target_conn: Optional[BankConnection] = None
@@ -224,14 +228,13 @@ async def import_statement(
             target_conn = conns[0]
 
     iban = normalize_iban(target_conn.iban if target_conn else (company.iban if company else ""))
-    res = ingest_bank_transactions(db, company_id, target_conn.id if target_conn else None, iban, txs)
+    res = ingest_bank_transactions(db, company_id, target_conn.id if target_conn else None, iban, txs, bank_account)
 
     if target_conn and report.get("has_closing_balance") and report.get("new_balance_eur") is not None:
         target_conn.bank_balance = round(float(report["new_balance_eur"]), 2)
         target_conn.last_sync_at = datetime.utcnow()
         db.commit()
         report["updated_connection_balance"] = target_conn.bank_balance
-
     return {"report": report, **res}
 
 
@@ -345,8 +348,7 @@ async def powens_webhook(
         .filter(BankConnection.company_id == company_id, BankConnection.provider == "POWENS")
         .first()
     )
-    secret = conn.webhook_secret if conn else "zlcompta-local-hmac-secret"
-    ok = verify_powens_hmac("POST", request.url.path, bi_signature_date, raw_body, secret, bi_signature)
+    ok = bool(conn and conn.webhook_secret) and verify_powens_hmac("POST", request.url.path, bi_signature_date, raw_body, conn.webhook_secret, bi_signature)
     if not ok:
         raise HTTPException(status_code=401, detail="Signature HMAC-SHA256 Powens (BI-Signature) invalide.")
     try:

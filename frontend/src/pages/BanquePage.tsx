@@ -32,6 +32,7 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
   const [state, setState] = useState<any>(null)
   const [msg, setMsg] = useState('')
   const [msgType, setMsgType] = useState<'ok' | 'err'>('ok')
+  const [bankAccount, setBankAccount] = useState('512000')
   const [fmtType, setFmtType] = useState('AUTO')
   const [importConnId, setImportConnId] = useState<string>('')
   const [selectedIds, setSelectedIds] = useState<number[]>([])
@@ -99,9 +100,10 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
     try {
       const res = await api.syncBankConnection(company.id, connId)
       notify(
-        res.provider === 'POWENS'
+        (res.simulation ? 'Simulation : aucun lien avec une vraie banque. ' : '') +
+        (res.provider === 'POWENS'
           ? `Powens Open Banking (${res.mode}) synchronisé : ${res.inserted} mouvement(s) importé(s), ${res.skipped_duplicates} doublon(s) ignoré(s).`
-          : `EBICS jedeclare.com (${res.statement_report.format}) synchronisé : ${res.inserted} mouvement(s), contrôle soldes : ${res.statement_report.balance_check_ok ? 'OK ✓' : 'ÉCART'}.`
+          : `EBICS jedeclare.com (${res.statement_report.format}) synchronisé : ${res.inserted} mouvement(s), contrôle soldes : ${res.statement_report.balance_check_ok ? 'OK ✓' : 'ÉCART'}.`)
       )
       load()
     } catch (err: any) {
@@ -194,12 +196,12 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
-    e.target.value = ''
+    e.target.value = '' // permet de choisir à nouveau le même fichier corrigé
     if (!f) return
     setMsg('')
     try {
       const cid = importConnId ? parseInt(importConnId, 10) : undefined
-      const res = await api.importBankStatement(company.id, fmtType, f, cid)
+      const res = await api.importBankStatement(company.id, fmtType, f, bankAccount.trim() || '512000', cid)
       setLastImportReport({ ...res.report, inserted: res.inserted, skipped_duplicates: res.skipped_duplicates, filename: f.name })
       notify(`Import ${res.report.format} : ${res.inserted} ligne(s) ajoutée(s), ${res.skipped_duplicates} doublon(s) ignoré(s).`)
       load()
@@ -553,7 +555,10 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
                       <td className="px-3 py-2.5">
                         <div className="font-semibold text-[#14291a] dark:text-white">{t.label}</div>
                         <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                          <span className="text-[10px] text-[#7a8f7e]">{t.source_channel} • {t.bank_account_num}</span>
+                          <span className="text-[10px] text-[#7a8f7e]">
+                            {t.source_channel}
+                            {((t.bank_account_num || t.bank_account) && (state.bank_accounts || []).length > 1) ? ` • ${t.bank_account_num || t.bank_account}` : (t.bank_account_num ? ` • ${t.bank_account_num}` : '')}
+                          </span>
                           {showTvaBadge && (
                             <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
                               TVA {formatTvaRate(t.matched_rule.tva_rate)}
@@ -774,6 +779,11 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {state.connections.length === 0 && (
+              <div className="lg:col-span-2 p-4 rounded-2xl border border-[#e6ece0] dark:border-forest-800 bg-white dark:bg-forest-900 text-xs text-[#5c7361]">
+                La connexion directe à la banque n'est pas encore disponible. Importez le relevé ci-dessous.
+              </div>
+            )}
             {state.connections.map((c: any) => (
               <div
                 key={c.id}
@@ -787,6 +797,9 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-pistache-100 text-pistache-800">
                         {c.provider === 'POWENS' ? 'Powens API v2' : 'EBICS jedeclare'}
                       </span>
+                      {c.simulation && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">Simulation</span>
+                      )}
                       <span
                         className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                           c.mode === 'LIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'
@@ -838,7 +851,6 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
                     </button>
                   </div>
                 </div>
-
                 {c.provider === 'POWENS' && (
                   <div className="pt-3 border-t border-[#eef3e8] dark:border-forest-800 space-y-2 text-[11px]">
                     <div className="flex flex-wrap items-center gap-2">
@@ -882,13 +894,28 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
                 Import de relevé bancaire (Détection auto, CFONB 120, CAMT.053, MT940, OFX/QFX, CSV FR, Excel .xlsx) :
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5 text-xs">
+                  Compte
+                  <input
+                    list="comptes-banque"
+                    value={bankAccount}
+                    onChange={(e) => setBankAccount(e.target.value)}
+                    title="Compte 512 de la banque de ce relevé"
+                    className="w-24 num px-2.5 py-1.5 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs font-semibold"
+                  />
+                  <datalist id="comptes-banque">
+                    {(state.bank_accounts || []).map((b: any) => (
+                      <option key={b.account_num} value={b.account_num}>{b.account_label}</option>
+                    ))}
+                  </datalist>
+                </label>
                 {state.connections?.length > 0 && (
                   <select
                     value={importConnId}
                     onChange={(e) => setImportConnId(e.target.value)}
                     className="px-2.5 py-1.5 rounded-lg border border-[#dce6d2] bg-[#fafbf8] text-xs"
                   >
-                    <option value="">Compte cible (auto)</option>
+                    <option value="">Connexion cible (auto)</option>
                     {state.connections.map((c: any) => (
                       <option key={c.id} value={String(c.id)}>
                         {c.bank_name} ({c.account_num || '512000'})

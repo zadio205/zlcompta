@@ -44,6 +44,7 @@ class TableSpec:
 DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
     TableSpec("companies", scope="company"),
     # Niveau 1 (dépend uniquement de `companies`)
+    TableSpec("dossier_access", user_cols=("user_id",)),
     TableSpec("fiscal_years"),
     TableSpec("accounts"),
     TableSpec("journals"),
@@ -569,9 +570,15 @@ def restore_dossiers_backup_zip(
                                     val = int(val)
                             elif cname in spec.user_cols and val is not None:
                                 if int(val) not in valid_user_ids:
+                                    if not col.nullable:
+                                        payload = None  # type: ignore[assignment]
+                                        break
                                     val = None
 
                             payload[cname] = _deserialize_value(col, val)
+
+                        if payload is None:
+                            continue
 
                         if spec.name == "ged_documents":
                             if archive_ged_rel:

@@ -30,3 +30,10 @@ export function formatTvaRate(rate: number | null | undefined): string {
   if (found) return found.shortLabel
   return `${String(Number(n.toFixed(2))).replace('.', ',')} %`
 }
+
+/** Taux normal de TVA du dossier : 8,5 % en Guadeloupe, Martinique et à La Réunion, aucun en Guyane, à Mayotte et en franchise. */
+export function vatRateFor(company: { postal_code?: string; tva_regime?: string }): number {
+  const cp = (company.postal_code || '').trim()
+  if ((company.tva_regime || '').toUpperCase().startsWith('FRANCHISE') || /^97[36]/.test(cp)) return 0
+  return /^97[124]/.test(cp) ? 8.5 : 20
+}

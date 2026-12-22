@@ -12,16 +12,18 @@ Module Complet des Immobilisations & Amortissements :
 import calendar
 import csv
 import io
+import math
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import List, Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
-from ..models import Account, Company, FixedAsset, FiscalYear, JournalEntry
+from ..models import Account, Company, EntryLine, FixedAsset, FiscalYear, JournalEntry
 from ..schemas import JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
 from .imports_mass import decode_fec_bytes
 from .paf import append_audit_block
+from .tva import normal_vat_rate
 
 NON_DEPRECIABLE_PREFIXES = ("211", "207", "23", "26", "27")
 
@@ -69,236 +71,75 @@ def _ensure_asset_account(db: Session, company_id: int, number: str, label: str,
         db.flush()
 
 
-def build_asset_multiyear_plan(asset: FixedAsset) -> List[dict]:
-    """Construit le plan d'amortissement pluriannuel conforme PCG 2025 & CGI art. 39 A."""
+def _elapsed_years(start: date, day: date) -> float:
+    """Durée écoulée à la fin du jour `day`, en années de 360 jours (usage fiscal du prorata temporis)."""
+    if day < start:
+        return 0.0
+    end = day + timedelta(days=1)
+    return ((end.year - start.year) * 360 + (end.month - start.month) * 30 + min(end.day, 30) - min(start.day, 30)) / 360.0
+
+
+def linear_cumul(asset: FixedAsset, day: date) -> float:
+    """Amortissement linéaire cumulé à la fin de ce jour : jamais plus que la base, quelle que soit l'ancienneté du bien."""
+    if is_non_depreciable_account(asset.asset_account, asset.method):
+        return 0.0
+    base = max(0.0, asset.acquisition_value - asset.residual_value)
+    return round(base * min(1.0, _elapsed_years(asset.acquisition_date, day) / max(1, asset.useful_life_years)), 2)
+
+
+def _month_end(year: int, month: int) -> date:
+    return date(year, month, calendar.monthrange(year, month)[1])
+
+
+def build_asset_multiyear_plan(asset: FixedAsset, closing_month: int = 12) -> List[dict]:
+    """Plan d'amortissement, une ligne par exercice clos à la fin de `closing_month`, jusqu'à la dernière dotation."""
     if is_non_depreciable_account(asset.asset_account, asset.method):
         return []
-    base = round(max(0.0, float(asset.acquisition_value or 0.0) - float(asset.residual_value or 0.0)), 2)
+    base = max(0.0, asset.acquisition_value - asset.residual_value)
     if base <= 0:
         return []
+    years = max(1, asset.useful_life_years)
+    deg_rate = _degressive_coeff(years) / years
+    is_degressive = asset.method in ("DEGRESSIF", "DEROGATOIRE") and years >= 3
 
-    years = max(1, int(asset.useful_life_years or 1))
-    method = (asset.method or "LINEAIRE").upper()
-    # CGI art. 39 A : dégressif éligible uniquement pour durée >= 3 ans
-    effective_method = "LINEAIRE" if (method in ("DEGRESSIF", "DEROGATOIRE") and years < 3) else method
+    acq = asset.acquisition_date
+    first_end = _month_end(acq.year if acq.month <= closing_month else acq.year + 1, closing_month)
 
-    linear_rate = 1.0 / years
-    deg_rate = linear_rate * _degressive_coeff(years)
-    start_year = asset.acquisition_date.year
-    is_full_first_year = (asset.acquisition_date == date(start_year, 1, 1))
-    eco_span = years if is_full_first_year else years + 1
-
-    # Step 1: Economic linear schedule
-    eco_dots: List[float] = []
-    cumul_lin = 0.0
-    for i in range(eco_span):
-        yr = start_year + i
-        if i == 0:
-            if is_full_first_year:
-                d = round(min(base, base * linear_rate), 2)
+    plan = []
+    cumul_eco = cumul_fisc = 0.0
+    for i in range(years + 1):
+        end = _month_end(first_end.year + i, closing_month)
+        dot_eco = round(linear_cumul(asset, end) - cumul_eco, 2)
+        dot_fisc = dot_eco
+        if is_degressive:
+            vnc_fisc = round(base - cumul_fisc, 2)
+            if i >= years - 1:
+                dot_fisc = vnc_fisc
             else:
-                days_y1 = (date(yr, 12, 31) - asset.acquisition_date).days + 1
-                d = round(min(base, base * linear_rate * (days_y1 / float(_days_in_year(yr)))), 2)
-        elif i == eco_span - 1:
-            d = round(max(0.0, base - cumul_lin), 2)
-        else:
-            d = round(min(max(0.0, base - cumul_lin), base * linear_rate), 2)
-        eco_dots.append(d)
-        cumul_lin = round(cumul_lin + d, 2)
-
-    # Step 2: Fiscal degressive schedule (always exactly `years` calendar years)
-    fisc_dots: List[float] = []
-    if effective_method in ("DEGRESSIF", "DEROGATOIRE"):
-        vnc_fisc = base
-        cumul_f = 0.0
-        for i in range(eco_span):
-            if i >= years:
-                fisc_dots.append(0.0)
-                continue
-            remaining_years = years - i
-            lin_rem = 1.0 / remaining_years
-            applied_rate = max(deg_rate, lin_rem)
-            if i == 0:
-                months_y1 = 12 - asset.acquisition_date.month + 1
-                d_f = round(min(vnc_fisc, vnc_fisc * applied_rate * (months_y1 / 12.0)), 2)
-            elif i == years - 1:
-                d_f = round(max(0.0, base - cumul_f), 2)
-            else:
-                d_f = round(min(vnc_fisc, vnc_fisc * applied_rate), 2)
-            fisc_dots.append(d_f)
-            cumul_f = round(cumul_f + d_f, 2)
-            vnc_fisc = round(max(0.0, base - cumul_f), 2)
-    else:
-        fisc_dots = list(eco_dots)
-
-    # Step 3: Assemble final plan
-    plan: List[dict] = []
-    cumul_eco = 0.0
-    cumul_derog = 0.0
-    for i in range(eco_span):
-        yr = start_year + i
-        if effective_method == "DEGRESSIF":
-            dot_eco = fisc_dots[i]
-            dot_fisc = fisc_dots[i]
-            dot_derog = 0.0
-            rep_derog = 0.0
-        elif effective_method == "DEROGATOIRE":
-            dot_eco = eco_dots[i]
-            dot_fisc = fisc_dots[i]
-            diff = round(dot_fisc - dot_eco, 2)
-            dot_derog = diff if diff > 0 else 0.0
-            rep_derog = -diff if diff < 0 else 0.0
-        else:
-            dot_eco = eco_dots[i]
-            dot_fisc = eco_dots[i]
-            dot_derog = 0.0
-            rep_derog = 0.0
-
+                rate = max(deg_rate, 1.0 / (years - i))
+                # Le dégressif part du premier jour du mois d'acquisition
+                months = (end.year - acq.year) * 12 + end.month - acq.month + 1 if i == 0 else 12
+                dot_fisc = round(min(vnc_fisc, vnc_fisc * rate * months / 12.0), 2)
+        # Le dégressif est comptabilisé tel quel ; le dérogatoire garde le linéaire et passe l'écart en 145
+        if asset.method == "DEGRESSIF" and is_degressive:
+            dot_eco = dot_fisc
+        if i and dot_eco < 0.005 and dot_fisc < 0.005:
+            break
+        gap = round(dot_fisc - dot_eco, 2) if asset.method == "DEROGATOIRE" and is_degressive else 0.0
         cumul_eco = round(cumul_eco + dot_eco, 2)
-        cumul_derog = round(cumul_derog + dot_derog - rep_derog, 2)
-        # Guard against ±0.01 floating artifact on final year
-        if effective_method == "DEROGATOIRE" and i == eco_span - 1 and abs(cumul_derog) <= 0.02:
-            if cumul_derog > 0:
-                rep_derog = round(rep_derog + cumul_derog, 2)
-            elif cumul_derog < 0:
-                dot_derog = round(dot_derog - cumul_derog, 2)
-            cumul_derog = 0.0
-
+        cumul_fisc = round(cumul_fisc + dot_fisc, 2)
         plan.append({
-            "year": yr,
+            "year": end.year,
+            "end_date": str(end),
             "dotation_economique": dot_eco,
             "dotation_fiscale": dot_fisc,
-            "dotation_derogatoire": dot_derog,
-            "reprise_derogatoire": rep_derog,
-            "cumul_derogatoire": cumul_derog,
+            "dotation_derogatoire": max(0.0, gap),
+            "reprise_derogatoire": max(0.0, -gap),
             "cumul_economique": cumul_eco,
-            "vnc_fin": round(max(float(asset.residual_value or 0.0), float(asset.acquisition_value) - cumul_eco), 2),
+            "cumul_derogatoire": round(cumul_fisc - cumul_eco, 2) if asset.method == "DEROGATOIRE" else 0.0,
+            "vnc_fin": round(max(asset.residual_value, asset.acquisition_value - cumul_eco), 2),
         })
     return plan
-
-
-def compute_asset_year_values(asset: FixedAsset, fy_start: date, fy_end: date, as_of_date: Optional[date] = None) -> dict:
-    """Calcule les dotations, cumuls et VNC exacts d'une immobilisation sur un exercice donné, incluant cession en cours d'exercice."""
-    acq_val = round(float(asset.acquisition_value or 0.0), 2)
-    res_val = round(float(asset.residual_value or 0.0), 2)
-
-    if asset.acquisition_date > fy_end:
-        return {
-            "exists_in_fy": False,
-            "disposed_before_fy": False,
-            "disposed_in_fy": False,
-            "dotation_economique": 0.0,
-            "dotation_fiscale": 0.0,
-            "dotation_derogatoire": 0.0,
-            "reprise_derogatoire": 0.0,
-            "cumul_economique": 0.0,
-            "cumul_derogatoire": 0.0,
-            "vnc": 0.0,
-            "plan": build_asset_multiyear_plan(asset),
-        }
-
-    if asset.disposal_date and asset.disposal_date < fy_start:
-        plan = build_asset_multiyear_plan(asset)
-        return {
-            "exists_in_fy": False,
-            "disposed_before_fy": True,
-            "disposed_in_fy": False,
-            "dotation_economique": 0.0,
-            "dotation_fiscale": 0.0,
-            "dotation_derogatoire": 0.0,
-            "reprise_derogatoire": 0.0,
-            "cumul_economique": 0.0,
-            "cumul_derogatoire": 0.0,
-            "vnc": 0.0,
-            "plan": plan,
-        }
-
-    plan = build_asset_multiyear_plan(asset)
-    if not plan:
-        return {
-            "exists_in_fy": True,
-            "disposed_before_fy": False,
-            "disposed_in_fy": bool(asset.disposal_date and fy_start <= asset.disposal_date <= fy_end),
-            "dotation_economique": 0.0,
-            "dotation_fiscale": 0.0,
-            "dotation_derogatoire": 0.0,
-            "reprise_derogatoire": 0.0,
-            "cumul_economique": 0.0,
-            "cumul_derogatoire": 0.0,
-            "vnc": acq_val,
-            "plan": [],
-        }
-
-    yr = fy_end.year
-    prior_rows = [p for p in plan if p["year"] < yr]
-    yr_row = next((p for p in plan if p["year"] == yr), None)
-
-    cumul_eco_prev = prior_rows[-1]["cumul_economique"] if prior_rows else 0.0
-    cumul_derog_prev = prior_rows[-1]["cumul_derogatoire"] if prior_rows else 0.0
-
-    # Check if disposed or explicitly cut at `as_of_date` inside this year
-    effective_stop = None
-    disposed_in_fy = False
-    if as_of_date is not None and as_of_date < fy_end:
-        effective_stop = as_of_date
-    elif asset.disposal_date and fy_start <= asset.disposal_date <= fy_end:
-        effective_stop = asset.disposal_date
-        disposed_in_fy = True
-
-    if yr_row is None:
-        # Fully depreciated in prior years
-        return {
-            "exists_in_fy": True,
-            "disposed_before_fy": False,
-            "disposed_in_fy": disposed_in_fy,
-            "dotation_economique": 0.0,
-            "dotation_fiscale": 0.0,
-            "dotation_derogatoire": 0.0,
-            "reprise_derogatoire": 0.0,
-            "cumul_economique": cumul_eco_prev,
-            "cumul_derogatoire": cumul_derog_prev,
-            "vnc": round(max(res_val, acq_val - cumul_eco_prev), 2),
-            "plan": plan,
-        }
-
-    if effective_stop is not None and effective_stop < date(yr, 12, 31):
-        # Prorata temporis complementary dotation from max(Jan 1, acq_date) to effective_stop
-        active_start = max(date(yr, 1, 1), asset.acquisition_date)
-        full_end = date(yr, 12, 31)
-        if effective_stop < active_start:
-            ratio = 0.0
-        else:
-            total_active_days = (full_end - active_start).days + 1
-            held_days = (effective_stop - active_start).days + 1
-            ratio = min(1.0, held_days / float(max(1, total_active_days)))
-        dot_eco = round(yr_row["dotation_economique"] * ratio, 2)
-        dot_fisc = round(yr_row["dotation_fiscale"] * ratio, 2)
-        dot_derog = round(yr_row["dotation_derogatoire"] * ratio, 2)
-        rep_derog = round(yr_row["reprise_derogatoire"] * ratio, 2)
-        cumul_eco = round(min(max(0.0, acq_val - res_val), cumul_eco_prev + dot_eco), 2)
-        cumul_derog = round(cumul_derog_prev + dot_derog - rep_derog, 2)
-    else:
-        dot_eco = yr_row["dotation_economique"]
-        dot_fisc = yr_row["dotation_fiscale"]
-        dot_derog = yr_row["dotation_derogatoire"]
-        rep_derog = yr_row["reprise_derogatoire"]
-        cumul_eco = yr_row["cumul_economique"]
-        cumul_derog = yr_row["cumul_derogatoire"]
-
-    vnc = round(max(res_val, acq_val - cumul_eco), 2)
-    return {
-        "exists_in_fy": True,
-        "disposed_before_fy": False,
-        "disposed_in_fy": disposed_in_fy,
-        "dotation_economique": dot_eco,
-        "dotation_fiscale": dot_fisc,
-        "dotation_derogatoire": dot_derog,
-        "reprise_derogatoire": rep_derog,
-        "cumul_economique": cumul_eco,
-        "cumul_derogatoire": cumul_derog,
-        "vnc": vnc,
-        "plan": plan,
-    }
 
 
 def _qualify_2059a(tax_system: str, held_days: int, pv_mv: float, cumul_amort: float) -> dict:
@@ -327,6 +168,177 @@ def _qualify_2059a(tax_system: str, held_days: int, pv_mv: float, cumul_amort: f
         "qualification_2059a": qual,
         "pv_court_terme": ct,
         "pv_long_terme": lt,
+    }
+
+
+def asset_amounts_for_period(asset: FixedAsset, start: date, end: date) -> dict:
+    """
+    Dotation d'un bien sur un exercice, et cumul à sa clôture. Un bien sorti s'amortit jusqu'à sa date de sortie,
+    un bien totalement amorti ne donne plus rien.
+    """
+    disposed = asset.disposal_date if (not asset.is_active and asset.disposal_date) else None
+    day = min(end, disposed) if disposed else end
+    before = start - timedelta(days=1)
+    zero = {"dotation": 0.0, "derogatoire": 0.0, "reprise_derogatoire": 0.0, "cumul": 0.0, "cumul_derogatoire": 0.0}
+    if asset.acquisition_date > day or is_non_depreciable_account(asset.asset_account, asset.method):
+        return zero
+    if asset.method not in ("DEGRESSIF", "DEROGATOIRE"):
+        cumul = linear_cumul(asset, day)
+        dotation = round(cumul - linear_cumul(asset, min(before, day)), 2)
+        return {**zero, "dotation": max(0.0, dotation), "cumul": cumul}
+
+    plan = build_asset_multiyear_plan(asset, end.month)
+    row = next((r for r in plan if r["year"] == end.year), None)
+    if row is None:  # plan terminé
+        return {**zero, "cumul": plan[-1]["cumul_economique"], "cumul_derogatoire": plan[-1]["cumul_derogatoire"]} if plan else zero
+    previous = next((r for r in plan if r["year"] == end.year - 1), None)
+    cumul_before = previous["cumul_economique"] if previous else 0.0
+    derog_before = previous["cumul_derogatoire"] if previous else 0.0
+    if disposed and day < start:
+        return {**zero, "cumul": cumul_before, "cumul_derogatoire": derog_before}
+    if not disposed:
+        return {
+            "dotation": row["dotation_economique"],
+            "derogatoire": row["dotation_derogatoire"],
+            "reprise_derogatoire": row["reprise_derogatoire"],
+            "cumul": row["cumul_economique"],
+            "cumul_derogatoire": row["cumul_derogatoire"],
+        }
+    # Sortie en cours d'exercice : dotation au prorata, et l'amortissement dérogatoire antérieur est repris en entier
+    if asset.method == "DEROGATOIRE":
+        dotation = round(linear_cumul(asset, day) - cumul_before, 2)
+    else:
+        first = max(start, asset.acquisition_date)
+        share = _elapsed_years(first, day) / max(1 / 360, _elapsed_years(first, end))
+        dotation = round(row["dotation_economique"] * min(1.0, share), 2)
+    return {
+        **zero,
+        "dotation": max(0.0, dotation),
+        "reprise_derogatoire": derog_before,
+        "cumul": round(cumul_before + max(0.0, dotation), 2),
+    }
+
+
+def _booked_depreciation(db: Session, fy: FiscalYear, account_num: str, asset_name: str = "") -> float:
+    """
+    Dotations déjà passées sur l'exercice pour un compte 28 (ou 145), d'où qu'elles viennent : bouton, saisie, FEC.
+    Les à-nouveaux et les sorties d'actif ne comptent pas.
+    """
+    if not account_num:
+        return 0.0
+    q = (
+        db.query(EntryLine.debit, EntryLine.credit, JournalEntry.source)
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .filter(
+            JournalEntry.company_id == fy.company_id,
+            JournalEntry.fiscal_year_id == fy.id,
+            JournalEntry.journal_code.notin_(("AN", "RAN")),
+            EntryLine.account_num == account_num,
+        )
+    )
+    if asset_name:
+        q = q.filter(EntryLine.line_label.endswith(f"Amortissement cumulé {asset_name}", autoescape=True))
+    # Un débit ne réduit les dotations que s'il les annule : extourne ou régularisation de cette même fonction
+    return round(sum((c or 0.0) - ((d or 0.0) if src in ("EXTOURNE", "AMORTISSEMENT") else 0.0) for d, c, src in q.all()), 2)
+
+
+def depreciation_lines(db: Session, fy: FiscalYear, assets: List[FixedAsset]) -> tuple:
+    """Lignes de dotation qui restent à passer sur l'exercice : zéro si tout est déjà comptabilisé."""
+    lines: List[dict] = []
+    total = 0.0
+    by_account: dict = {}
+    for a in assets:
+        dep_acc = a.depreciation_account or derive_depreciation_account(a.asset_account, a.method)
+        if not dep_acc:
+            continue
+        by_account.setdefault(dep_acc, []).append((a, asset_amounts_for_period(a, fy.start_date, fy.end_date)))
+
+    def add(debit_acc: str, credit_acc: str, amount: float, label: str, cumul_label: str) -> None:
+        lines.append({"account_num": debit_acc, "line_label": label[:250], "debit": amount, "credit": 0.0})
+        lines.append({"account_num": credit_acc, "line_label": cumul_label[:250], "debit": 0.0, "credit": amount})
+
+    for acc, rows in by_account.items():
+        remaining = round(sum(r["dotation"] for _a, r in rows) - _booked_depreciation(db, fy, acc), 2)
+        if remaining < 0.01:
+            continue
+        per_asset = [(a, round(r["dotation"] - _booked_depreciation(db, fy, acc, a.name), 2)) for a, r in rows]
+        per_asset = [(a, amt) for a, amt in per_asset if abs(amt) >= 0.01]
+        if all(amt > 0 for _a, amt in per_asset) and abs(sum(amt for _a, amt in per_asset) - remaining) < 0.02:
+            for a, amt in per_asset:
+                add(a.expense_account, acc, amt, f"Dotation amortissement {a.name} ({fy.millesime})", f"Amortissement cumulé {a.name}")
+        else:
+            add(rows[0][0].expense_account, acc, remaining, f"Complément de dotation {acc} ({fy.millesime})", f"Complément d'amortissement {acc}")
+        total = round(total + remaining, 2)
+
+    # Amortissements dérogatoires : écart avec le fiscal en 145
+    derog = [asset_amounts_for_period(a, fy.start_date, fy.end_date) for a in assets if a.method == "DEROGATOIRE" and a.is_active]
+    if derog:
+        booked = _derogatory_booked(db, fy)
+        net = round(sum(r["derogatoire"] - r["reprise_derogatoire"] for r in derog) - booked, 2)
+        if net >= 0.01:
+            add("687250", "145000", net, f"Amortissements dérogatoires {fy.millesime}", "Amortissements dérogatoires")
+            total = round(total + net, 2)
+        elif net <= -0.01:
+            add("145000", "787250", -net, "Reprise d'amortissements dérogatoires", f"Reprise d'amortissements dérogatoires {fy.millesime}")
+    return lines, total
+
+
+def _derogatory_booked(db: Session, fy: FiscalYear) -> float:
+    rows = (
+        db.query(EntryLine.debit, EntryLine.credit)
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .filter(
+            JournalEntry.fiscal_year_id == fy.id,
+            JournalEntry.journal_code.notin_(("AN", "RAN")),
+            JournalEntry.source != "CESSION_IMMO",
+            EntryLine.account_num.like("145%"),
+        )
+        .all()
+    )
+    return round(sum((c or 0.0) - (d or 0.0) for d, c in rows), 2)
+
+
+def compute_asset_year_values(asset: FixedAsset, fy_start: date, fy_end: date, as_of_date: Optional[date] = None) -> dict:
+    """Compatibilité : expose dotations, cumuls, dérogatoire et VNC pour un exercice donné."""
+    effective_end = min(fy_end, as_of_date) if as_of_date is not None and as_of_date < fy_end else fy_end
+    plan = build_asset_multiyear_plan(asset, fy_end.month)
+    disposed_before = bool(not asset.is_active and asset.disposal_date and asset.disposal_date < fy_start)
+    disposed_in_fy = bool(not asset.is_active and asset.disposal_date and fy_start <= asset.disposal_date <= effective_end)
+    if asset.acquisition_date > effective_end or disposed_before:
+        return {
+            "exists_in_fy": False,
+            "disposed_before_fy": disposed_before,
+            "disposed_in_fy": False,
+            "dotation_economique": 0.0,
+            "dotation_fiscale": 0.0,
+            "dotation_derogatoire": 0.0,
+            "reprise_derogatoire": 0.0,
+            "cumul_economique": 0.0,
+            "cumul_derogatoire": 0.0,
+            "vnc": 0.0,
+            "plan": plan,
+        }
+    amounts = asset_amounts_for_period(asset, fy_start, effective_end)
+    dot_eco = amounts["dotation"]
+    dot_derog = amounts["derogatoire"]
+    rep_derog = amounts["reprise_derogatoire"]
+    cumul_eco = amounts["cumul"]
+    cumul_derog = amounts["cumul_derogatoire"]
+    dot_fisc = round(dot_eco + dot_derog - rep_derog, 2)
+    res_val = float(asset.residual_value or 0.0) if asset.is_active else 0.0
+    vnc = round(max(res_val, float(asset.acquisition_value or 0.0) - cumul_eco), 2)
+    return {
+        "exists_in_fy": True,
+        "disposed_before_fy": False,
+        "disposed_in_fy": disposed_in_fy,
+        "dotation_economique": dot_eco,
+        "dotation_fiscale": dot_fisc,
+        "dotation_derogatoire": dot_derog,
+        "reprise_derogatoire": rep_derog,
+        "cumul_economique": cumul_eco,
+        "cumul_derogatoire": cumul_derog,
+        "vnc": vnc,
+        "plan": plan,
     }
 
 
@@ -366,13 +378,14 @@ def get_assets_full_overview(db: Session, company_id: int, fiscal_year_id: int) 
     has_derog = False
 
     for a in assets:
-        vals = compute_asset_year_values(a, fy.start_date, fy.end_date)
-        if not vals["exists_in_fy"]:
-            # Still show previously disposed assets in disposals history if disposed before this FY
-            if vals["disposed_before_fy"] and a.disposal_date:
-                d_vals = compute_asset_year_values(a, date(a.disposal_date.year, 1, 1), date(a.disposal_date.year, 12, 31), as_of_date=a.disposal_date)
-                pv_mv = round(float(a.disposal_price or 0.0) - d_vals["vnc"], 2)
-                q = _qualify_2059a(tax_system, (a.disposal_date - a.acquisition_date).days, pv_mv, d_vals["cumul_economique"])
+        plan = build_asset_multiyear_plan(a, fy.end_date.month)
+        disposed_before = bool(not a.is_active and a.disposal_date and a.disposal_date < fy.start_date)
+        disposed_in_fy = bool(not a.is_active and a.disposal_date and fy.start_date <= a.disposal_date <= fy.end_date)
+        amounts = asset_amounts_for_period(a, fy.start_date, fy.end_date)
+        if a.acquisition_date > fy.end_date or disposed_before:
+            if disposed_before and a.disposal_date:
+                pv_mv = round(float(a.disposal_price or 0.0) - max(0.0, a.acquisition_value - amounts["cumul"]), 2)
+                q = _qualify_2059a(tax_system, (a.disposal_date - a.acquisition_date).days, pv_mv, amounts["cumul"])
                 disposals_rows.append({
                     "id": a.id,
                     "name": a.name,
@@ -381,23 +394,23 @@ def get_assets_full_overview(db: Session, company_id: int, fiscal_year_id: int) 
                     "disposal_date": str(a.disposal_date),
                     "disposal_type": a.disposal_type or "CESSION",
                     "acquisition_value": a.acquisition_value,
-                    "cumul_amortissements": d_vals["cumul_economique"],
-                    "vnc_cession": d_vals["vnc"],
+                    "cumul_amortissements": amounts["cumul"],
+                    "vnc_cession": round(max(0.0, a.acquisition_value - amounts["cumul"]), 2),
                     "disposal_price": a.disposal_price or 0.0,
                     "plus_moins_value": pv_mv,
                     **q,
                 })
             continue
-
         dep_acc = a.depreciation_account or derive_depreciation_account(a.asset_account, a.method)
-        dot_eco = vals["dotation_economique"]
-        dot_derog = vals["dotation_derogatoire"]
-        rep_derog = vals["reprise_derogatoire"]
-        cumul_eco = vals["cumul_economique"]
-        cumul_derog = vals["cumul_derogatoire"]
-        vnc = vals["vnc"]
+        dot_eco = amounts["dotation"]
+        dot_derog = amounts["derogatoire"]
+        rep_derog = amounts["reprise_derogatoire"]
+        cumul_eco = amounts["cumul"]
+        cumul_derog = amounts["cumul_derogatoire"]
+        vnc = round(max(a.residual_value if a.is_active else 0.0, a.acquisition_value - cumul_eco), 2)
         if (a.method or "").upper() == "DEROGATOIRE":
             has_derog = True
+        vals = {"disposed_in_fy": disposed_in_fy, "plan": plan}
 
         inventory_rows.append({
             "id": a.id,
@@ -552,96 +565,125 @@ def dispose_fixed_asset(
     disposal_date: date,
     disposal_price: float,
     disposal_type: str = "CESSION",
-    tva_rate: float = 20.0,
+    tva_rate: Optional[float] = None,
 ) -> dict:
+    """
+    Sortie d'une immobilisation : dotation jusqu'à la date de sortie, puis écriture de sortie, toutes deux en brouillard.
+    `disposal_price` est hors taxes ; sans `tva_rate`, le taux normal du dossier s'applique (8,5 % à La Réunion).
+    """
     asset = db.query(FixedAsset).filter(FixedAsset.id == asset_id, FixedAsset.company_id == company_id).first()
     if not asset:
         raise HTTPException(status_code=404, detail="Immobilisation introuvable.")
     if not asset.is_active:
         raise HTTPException(status_code=400, detail="Immobilisation déjà sortie.")
-
     fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
     if not fy:
         raise HTTPException(status_code=404, detail="Exercice introuvable.")
     if fy.is_closed:
-        raise HTTPException(status_code=400, detail="Exercice clôturé : sortie d'immobilisation interdite.")
-    if disposal_date < fy.start_date or disposal_date > fy.end_date:
-        raise HTTPException(
-            status_code=400,
-            detail=f"La date de sortie ({disposal_date}) est hors de l'exercice {fy.label} ({fy.start_date} → {fy.end_date}).",
-        )
+        raise HTTPException(status_code=400, detail="Exercice clôturé : sortie impossible.")
+    if not fy.start_date <= disposal_date <= fy.end_date:
+        raise HTTPException(status_code=400, detail=f"La date de sortie doit être comprise dans l'exercice {fy.label}.")
     if disposal_date < asset.acquisition_date:
-        raise HTTPException(status_code=400, detail="La date de sortie ne peut pas être antérieure à la date d'acquisition.")
+        raise HTTPException(status_code=400, detail="La date de sortie précède la date d'acquisition.")
     if disposal_price < 0:
         raise HTTPException(status_code=400, detail="Le prix de cession ne peut pas être négatif.")
-
     dtype = (disposal_type or "CESSION").upper()
     if dtype == "REBUT":
         disposal_price = 0.0
-    disposal_price = round(float(disposal_price), 2)
-    eff_tva_rate = max(0.0, float(tva_rate or 0.0))
+    company = db.query(Company).filter(Company.id == company_id).first()
+    rate = normal_vat_rate(company) if tva_rate is None else float(tva_rate)
+    if not 0 <= rate <= 20:
+        raise HTTPException(status_code=400, detail="Taux de TVA invalide.")
 
-    vals = compute_asset_year_values(asset, fy.start_date, fy.end_date, as_of_date=disposal_date)
-    dot_comp = vals["dotation_economique"]
-    cumul = vals["cumul_economique"]
-    cumul_derog = vals["cumul_derogatoire"]
-    acq_val = round(float(asset.acquisition_value), 2)
-    vnc = round(max(0.0, acq_val - cumul), 2)
+    asset.is_active = False
+    asset.disposal_date = disposal_date
+    asset.disposal_price = round(disposal_price, 2)
+    asset.disposal_type = dtype
+    db.flush()
 
-    dep_acc = asset.depreciation_account or derive_depreciation_account(asset.asset_account, asset.method)
-    if dep_acc:
-        _ensure_asset_account(db, company_id, dep_acc, f"Amortissements {asset.asset_account}", "IMMO")
+    amounts = asset_amounts_for_period(asset, fy.start_date, fy.end_date)
+    cumul = amounts["cumul"]
+    vnc = round(max(0.0, asset.acquisition_value - cumul), 2)
+    dep = asset.depreciation_account or derive_depreciation_account(asset.asset_account, asset.method)
+    if dep:
+        _ensure_asset_account(db, company_id, dep, f"Amortissements {asset.asset_account}", "IMMO")
     _ensure_asset_account(db, company_id, asset.expense_account, f"Dotations {asset.expense_account}", "CHARGES")
     _ensure_asset_account(db, company_id, asset.asset_account, f"Immobilisation {asset.asset_account}", "IMMO")
     _ensure_asset_account(db, company_id, "657000", "VNC des immobilisations incorporelles et corporelles cédées", "CHARGES")
 
-    # Check if annual depreciation was already booked on this FY so we don't double-book dot_comp
-    already_amort = (
-        db.query(JournalEntry)
-        .filter(
-            JournalEntry.company_id == company_id,
-            JournalEntry.fiscal_year_id == fiscal_year_id,
-            (JournalEntry.source == "AMORTISSEMENT") | (JournalEntry.piece_ref == f"AMORT-{fy.millesime}"),
+    # Dotation de l'exercice jusqu'à la sortie, ou reprise de l'excédent si l'année entière était déjà passée
+    complement = round(amounts["dotation"] - _booked_depreciation(db, fy, dep, asset.name), 2) if dep else 0.0
+    dotation_entry = None
+    if dep and abs(complement) >= 0.01:
+        amt = abs(complement)
+        charge = {"account_num": asset.expense_account, "line_label": f"Dotation amortissement {asset.name} jusqu'au {disposal_date:%d/%m/%Y}"}
+        amort = {"account_num": dep, "line_label": f"Amortissement cumulé {asset.name}"}
+        up = complement > 0
+        dotation_entry = create_journal_entry(
+            db,
+            company_id,
+            JournalEntryCreate(
+                fiscal_year_id=fy.id,
+                journal_code="OD",
+                ecriture_date=disposal_date,
+                piece_ref=f"CESS-IMM-{asset.id}",
+                piece_date=disposal_date,
+                label=f"Dotation jusqu'à la sortie — {asset.name}"[:250],
+                validate_immediately=False,
+                source="AMORTISSEMENT",
+                lines=[
+                    {**charge, "debit": amt if up else 0.0, "credit": 0.0 if up else amt},
+                    {**amort, "debit": 0.0 if up else amt, "credit": amt if up else 0.0},
+                ],
+            ),
         )
-        .first()
-    )
 
-    lines: List[dict] = []
-    # 1. Dotation complémentaire prorata temporis jusqu'à la date de cession
-    if dot_comp > 0 and dep_acc and not already_amort:
-        lines.append({"account_num": asset.expense_account, "line_label": f"Dotation complémentaire cession {asset.name}", "debit": dot_comp, "credit": 0.0})
-        lines.append({"account_num": dep_acc, "line_label": f"Amort. complémentaire cession {asset.name}", "debit": 0.0, "credit": dot_comp})
-
-    # 2. Sortie d'actif PCG 2025 (ANC 2022-06 : 657000 VNC / 757000 Produit cession)
-    if cumul > 0 and dep_acc:
-        lines.append({"account_num": dep_acc, "line_label": f"Solde amort. {asset.name}", "debit": cumul, "credit": 0.0})
+    # Écriture de sortie PCG 2025 (ANC 2022-06 : 657000 VNC / 757000 Produit cession)
+    lines = []
+    if cumul > 0 and dep:
+        lines.append({"account_num": dep, "line_label": f"Solde amort. {asset.name}", "debit": cumul, "credit": 0.0})
     if vnc > 0:
         lines.append({"account_num": "657000", "line_label": f"VNC immobilisation cédée (ANC 2022-06) {asset.name}", "debit": vnc, "credit": 0.0})
-    lines.append({"account_num": asset.asset_account, "line_label": f"Sortie actif {asset.name}", "debit": 0.0, "credit": acq_val})
-
-    # 3. Reprise obligatoire du solde d'amortissements dérogatoires (145000 -> 787250)
-    if cumul_derog > 0:
+    lines.append({"account_num": asset.asset_account, "line_label": f"Sortie actif {asset.name}", "debit": 0.0, "credit": asset.acquisition_value})
+    derog = amounts["reprise_derogatoire"]
+    if asset.method == "DEROGATOIRE":
+        base_q = (
+            db.query(EntryLine.debit, EntryLine.credit, EntryLine.line_label)
+            .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+            .filter(
+                JournalEntry.company_id == company_id,
+                JournalEntry.fiscal_year_id == fy.id,
+                JournalEntry.source != "CESSION_IMMO",
+                EntryLine.account_num.like("145%"),
+            )
+            .all()
+        )
+        matched = [(d, c) for d, c, lbl in base_q if asset.name in (lbl or "")]
+        if not matched:
+            derog_count = (
+                db.query(FixedAsset)
+                .filter(FixedAsset.company_id == company_id, FixedAsset.method == "DEROGATOIRE")
+                .count()
+            )
+            if derog_count == 1:
+                matched = [(d, c) for d, c, _lbl in base_q]
+        curr_derog = round(sum((c or 0.0) - (d or 0.0) for d, c in matched), 2)
+        derog = round(max(0.0, derog + curr_derog), 2)
+    if derog > 0:
         _ensure_asset_account(db, company_id, "145000", "Amortissements dérogatoires", "PASSIF")
         _ensure_asset_account(db, company_id, "787250", "Reprises sur amortissements dérogatoires", "PRODUITS")
-        lines.append({"account_num": "145000", "line_label": f"Reprise amort. dérog. sortie {asset.name}", "debit": cumul_derog, "credit": 0.0})
-        lines.append({"account_num": "787250", "line_label": f"Reprise amort. dérog. sortie {asset.name}", "debit": 0.0, "credit": cumul_derog})
+        lines.append({"account_num": "145000", "line_label": f"Reprise dérogatoire {asset.name}", "debit": derog, "credit": 0.0})
+        lines.append({"account_num": "787250", "line_label": f"Reprise dérogatoire {asset.name}", "debit": 0.0, "credit": derog})
 
-    # 4. Produit de cession (462000 créance cession / 757000 produit / 445710 TVA collectée)
-    if dtype == "CESSION" and disposal_price > 0:
+    tva = round(disposal_price * rate / 100.0, 2)
+    if disposal_price > 0:
         _ensure_asset_account(db, company_id, "462000", "Créances sur cessions d'immobilisations", "TIERS")
         _ensure_asset_account(db, company_id, "757000", "Produits des cessions d'immobilisations (ANC 2022-06)", "PRODUITS")
-        tva = round(disposal_price * (eff_tva_rate / 100.0), 2)
-        ttc = round(disposal_price + tva, 2)
-        lines.append({"account_num": "462000", "line_label": f"Créance cession {asset.name}", "debit": ttc, "credit": 0.0})
-        lines.append({"account_num": "757000", "line_label": f"Produit cession immo (ANC 2022-06) {asset.name}", "debit": 0.0, "credit": disposal_price, "tva_rate": eff_tva_rate if tva > 0 else None})
+        lines.append({"account_num": "462000", "line_label": f"Créance cession {asset.name}", "debit": round(disposal_price + tva, 2), "credit": 0.0})
+        lines.append({"account_num": "757000", "line_label": f"Produit cession immo (ANC 2022-06) {asset.name}", "debit": 0.0, "credit": round(disposal_price, 2), "tva_rate": rate})
         if tva > 0:
             _ensure_asset_account(db, company_id, "445710", "TVA collectée", "TIERS")
-            lines.append({"account_num": "445710", "line_label": f"TVA {eff_tva_rate:g}% cession {asset.name}", "debit": 0.0, "credit": tva, "tva_rate": eff_tva_rate})
-
-    asset.is_active = False
-    asset.disposal_date = disposal_date
-    asset.disposal_price = disposal_price
-    asset.disposal_type = dtype
+            lines.append({"account_num": "445710", "line_label": f"TVA collectée cession {asset.name}", "debit": 0.0, "credit": tva, "tva_rate": rate})
 
     entry = create_journal_entry(
         db,
@@ -652,14 +694,13 @@ def dispose_fixed_asset(
             ecriture_date=disposal_date,
             piece_ref=f"CESS-IMM-{asset.id}",
             piece_date=disposal_date,
-            label=f"Sortie / {dtype} {asset.name} (PCG 2025)",
-            validate_immediately=True,
-            source="CONTINUOUS",
+            label=f"Sortie / {dtype} {asset.name} (PCG 2025)"[:250],
+            validate_immediately=False,
+            source="CESSION_IMMO",
             lines=lines,
         ),
     )
 
-    company = db.query(Company).filter(Company.id == company_id).first()
     pv_mv = round(disposal_price - vnc, 2)
     q = _qualify_2059a(company.tax_system if company else "IS", (disposal_date - asset.acquisition_date).days, pv_mv, cumul)
 
@@ -674,10 +715,10 @@ def dispose_fixed_asset(
             "disposal_type": dtype,
             "disposal_date": str(disposal_date),
             "disposal_price": disposal_price,
-            "tva_rate": eff_tva_rate,
-            "dotation_complementaire": dot_comp if not already_amort else 0.0,
+            "tva_rate": rate,
+            "dotation_complementaire": complement,
             "cumul_amortissements": cumul,
-            "reprise_derogatoire_145": cumul_derog,
+            "reprise_derogatoire_145": derog,
             "vnc": vnc,
             "plus_moins_value": pv_mv,
             **q,
@@ -687,12 +728,14 @@ def dispose_fixed_asset(
     return {
         "asset_id": asset.id,
         "ecriture_num": entry.ecriture_num,
-        "dotation_complementaire": dot_comp if not already_amort else 0.0,
-        "reprise_derogatoire": cumul_derog,
+        "dotation_ecriture_num": dotation_entry.ecriture_num if dotation_entry else None,
+        "dotation_complementaire": complement,
+        "reprise_derogatoire": derog,
         "cumul_amortissements": cumul,
         "vnc": vnc,
         "disposal_price": disposal_price,
-        "tva_rate": eff_tva_rate,
+        "tva_rate": rate,
+        "tva": tva,
         "plus_moins_value": pv_mv,
         **q,
     }
@@ -715,15 +758,14 @@ def _parse_asset_date(raw) -> Optional[date]:
 
 
 def _parse_asset_float(raw, default: float = 0.0) -> float:
-    if isinstance(raw, (int, float)):
-        return round(float(raw), 2)
     s = re.sub(r"[\s\u00a0€]", "", str(raw or "")).replace(",", ".")
     if not s:
         return default
     try:
-        return round(float(s), 2)
+        value = round(float(s), 2)
     except ValueError:
         return default
+    return value if math.isfinite(value) else default
 
 
 def _norm_col(raw: str) -> str:

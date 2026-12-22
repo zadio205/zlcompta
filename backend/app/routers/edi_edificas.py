@@ -15,10 +15,13 @@ from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy.orm import Session
+from ..actor import current_actor_name
+from ..auth.context import current_user
 from ..database import get_db
 from ..models import Company, EdiConfiguration, EdiSoftwareProfile, EdiTransmission
+from ..schemas import ApiModel
 from ..services.edi.adapters import EdiAdapterTransportError, resolve_edi_adapter
 from ..services.edi.autack import parse_edi_return_interchange
 from ..services.edi.crypto import encrypt_secret
@@ -26,6 +29,7 @@ from ..services.edi.edificas_builder import (
     EdificasBuilderService,
     load_edificas_tva_2027_spec,
 )
+from ..services.edi.transmission_status import transmission_flags, transmission_kind
 from ..services.edi.validator import EdiValidatorService
 from ..services.paf import append_audit_block
 
@@ -35,7 +39,7 @@ _validator = EdiValidatorService()
 _builder = EdificasBuilderService()
 
 
-class EdiConfigUpsertRequest(BaseModel):
+class EdiConfigUpsertRequest(ApiModel):
     company_id: Optional[int] = Field(default=None, description="Null = configuration globale Cabinet")
     partner: str = Field(default="JEDECLARE", description="JEDECLARE | NET_DECLARATION")
     environment: str = Field(default="SANDBOX", description="SANDBOX | PRODUCTION")
@@ -55,13 +59,15 @@ class EdiConfigUpsertRequest(BaseModel):
     test_indicator: Optional[bool] = None
 
 
-class EdiValidateBuildRequest(BaseModel):
+class EdiValidateBuildRequest(ApiModel):
     company_id: int
     fiscal_year_id: int
     flow_type: str = Field(default="TDFC", description="TDFC | TVA")
     millesime: Optional[int] = None
     selected_forms: Optional[List[str]] = None
     period_label: Optional[str] = None
+    period_code: Optional[str] = None
+    exigibilite: str = "DEBITS"
     partner_override: Optional[str] = None
 
 
@@ -69,7 +75,7 @@ class EdiSendRequest(EdiValidateBuildRequest):
     transmission_id: Optional[int] = None
 
 
-class EdiSyncAckRequest(BaseModel):
+class EdiSyncAckRequest(ApiModel):
     simulate_outcome: Optional[str] = Field(
         default=None,
         description="En mode SANDBOX : ACS (Accepté DGFiP) ou ARS (Rejeté DGFiP)",
@@ -137,6 +143,7 @@ def _serialize_config(
             "updated_at": None,
             **sw_dict,
         }
+    me = current_user()  # l'identifiant partenaire n'est montré qu'à l'expert-comptable
     return {
         "id": cfg.id,
         "scope": scope,
@@ -146,7 +153,7 @@ def _serialize_config(
         "endpoint_url": cfg.endpoint_url or (
             "https://ws.jedeclare.com/v2" if cfg.partner == "JEDECLARE" else "https://api.net-declaration.fr/v1"
         ),
-        "login": cfg.login or "",
+        "login": (cfg.login or "") if me is None or me.is_admin else "",
         "has_password": bool(cfg.encrypted_password),
         "sender_siret": cfg.sender_siret or "",
         "partner_number": cfg.partner_number or "",
@@ -184,6 +191,7 @@ def _serialize_edificas_tx(tx: EdiTransmission, include_content: bool = False) -
         "form_code": tx.form_code,
         "period_label": tx.period_label,
         "status": tx.status,
+        **transmission_flags(tx),
         "external_tracking_id": tx.external_tracking_id,
         "interchange_ref": tx.interchange_ref,
         "edi_filename": tx.edi_filename or f"{tx.procedure}_{tx.id}.edi",
@@ -326,7 +334,7 @@ def api_upsert_edi_config(
                 "attestation_tva": prof.attestation_tva if prof else None,
                 "attestation_tdfc": prof.attestation_tdfc if prof else None,
             },
-            actor_name=(x_zl_actor or "Claire Moreau (Expert-Comptable)").strip(),
+            actor_name=current_actor_name(x_zl_actor),
         )
         db.commit()
 
@@ -345,6 +353,8 @@ def api_validate_edificas(req: EdiValidateBuildRequest, db: Session = Depends(ge
             fiscal_year_id=req.fiscal_year_id,
             config=cfg,
             period_label=req.period_label,
+            period_code=req.period_code,
+            exigibilite=req.exigibilite,
         )
     elif flow_u == "TDFC":
         report = _validator.validate_tdfc(
@@ -376,6 +386,8 @@ def api_build_edificas_draft(req: EdiValidateBuildRequest, db: Session = Depends
             fiscal_year_id=req.fiscal_year_id,
             config=cfg,
             period_label=req.period_label,
+            period_code=req.period_code,
+            exigibilite=req.exigibilite,
             validate=True,
         )
     elif flow_u == "TDFC":
@@ -449,7 +461,10 @@ def api_send_edificas(
             raise HTTPException(status_code=404, detail="Brouillon EDI introuvable.")
         # Re-valider avant envoi effectif
         val_rep = (
-            _validator.validate_tva(db, req.company_id, req.fiscal_year_id, config=cfg, period_label=req.period_label)
+            _validator.validate_tva(
+                db, req.company_id, req.fiscal_year_id, config=cfg, period_label=req.period_label,
+                period_code=req.period_code, exigibilite=req.exigibilite,
+            )
             if (tx.flow_type or flow_u) == "TVA"
             else _validator.validate_tdfc(
                 db, req.company_id, req.fiscal_year_id, config=cfg, selected_forms=req.selected_forms, millesime=req.millesime
@@ -470,6 +485,8 @@ def api_send_edificas(
                 fiscal_year_id=req.fiscal_year_id,
                 config=cfg,
                 period_label=req.period_label,
+                period_code=req.period_code,
+                exigibilite=req.exigibilite,
                 validate=True,
             )
         elif flow_u == "TDFC":
@@ -553,8 +570,9 @@ def api_send_edificas(
             "filename": filename,
             "edi_sha256": tx.edi_sha256,
             "status": tx.status,
+            "nature": transmission_kind(tx),
         },
-        actor_name=(x_zl_actor or "Claire Moreau (Expert-Comptable)").strip(),
+        actor_name=current_actor_name(x_zl_actor),
     )
     db.commit()
 
@@ -659,7 +677,7 @@ async def api_verify_edificas_return(
                 "status": parsed["status"],
                 "autack_valid": parsed["autack"].get("valid"),
             },
-            actor_name=(x_zl_actor or "Claire Moreau (Expert-Comptable)").strip(),
+            actor_name=current_actor_name(x_zl_actor),
         )
         db.commit()
         updated_tx = _serialize_edificas_tx(tx, include_content=False)
@@ -721,7 +739,7 @@ def api_sync_edificas_ack(
             "status": tx.status,
             "dgfip_ref": ack.dgfip_ref,
         },
-        actor_name=(x_zl_actor or "Claire Moreau (Expert-Comptable)").strip(),
+        actor_name=current_actor_name(x_zl_actor),
     )
     db.commit()
 

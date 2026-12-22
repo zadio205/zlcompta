@@ -36,6 +36,8 @@ backend/data/logs/
 backend/data/ged/
 backend/data/dossiers/
 backend/data/documents_ia/
+backend/data/tls/
+backend/data/code-premier-demarrage.txt
 .claude/
 
 # Données générées pour l'entraînement IA (volumineuses, régénérables)

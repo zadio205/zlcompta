@@ -13,11 +13,15 @@ from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional
 from fastapi import HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload
+from ..actor import current_actor_name
+from ..database import take_write_lock
 from ..models import Account, AccountRevisionState, EntryLine, FiscalYear, GedDocument, JournalEntry, RevisionCycle
-from ..schemas import JournalEntryCreate
-from .accounting import compute_trial_balance, create_journal_entry
+from ..schemas import CutoffCreateRequest, JournalEntryCreate
+from .accounting import compute_trial_balance, create_journal_entry, release_lettrage
+from .continuous import generate_cutoff_entry
 from .paf import append_audit_block
+from .tva import RATE_LABELS, compute_vat, is_opening, is_vat_settlement
 
 DEFAULT_CYCLES = [
     ("A", "Cycle A — Trésorerie & Banques", "50,51,53,58,59"),
@@ -107,12 +111,12 @@ def _parse_guide_items(c: RevisionCycle) -> List[dict]:
 
 
 def _ensure_cycles(db: Session, company_id: int, fiscal_year_id: int) -> List[RevisionCycle]:
-    existing = (
+    query = (
         db.query(RevisionCycle)
         .filter(RevisionCycle.company_id == company_id, RevisionCycle.fiscal_year_id == fiscal_year_id)
         .order_by(RevisionCycle.cycle_code.asc())
-        .all()
     )
+    existing = query.all()
     if existing:
         by_code = {c.cycle_code: c for c in existing}
         dirty = False
@@ -141,6 +145,11 @@ def _ensure_cycles(db: Session, company_id: int, fiscal_year_id: int) -> List[Re
         if dirty:
             db.commit()
             existing.sort(key=lambda c: c.cycle_code)
+        return existing
+    take_write_lock(db, company_id)  # deux ouvertures simultanées de la page créaient chaque cycle deux fois
+    existing = query.all()
+    if existing:
+        db.commit()
         return existing
     cycles = []
     for code, label, prefixes in DEFAULT_CYCLES:
@@ -455,88 +464,7 @@ def _round_euro_half_up(value: float) -> int:
 
 def is_tva_liquidation_entry(entry: JournalEntry) -> bool:
     """Identifie les écritures d'OD de liquidation TVA (CA3 / CA12) à exclure des cumuls."""
-    src = str(getattr(entry, "source", "") or "").strip().upper()
-    ref = str(getattr(entry, "piece_ref", "") or "").strip().upper()
-    jcode = str(getattr(entry, "journal_code", "") or "").strip().upper()
-    return src == "TVA_CA3" or (jcode == "OD" and ref.startswith(("CA3-", "CA12-")))
-
-
-def _infer_tva_account_rate(acc_num: str, label: str = "") -> Optional[float]:
-    """Déduit le taux d'un compte 4457* / 4456* à partir de son libellé ou de son suffixe."""
-    low = f"{acc_num} {label}".lower()
-    checks = [
-        (["1.75%", "1,75%", "1.75 %", "1,75 %"], 1.75),
-        (["1.05%", "1,05%", "1.05 %", "1,05 %"], 1.05),
-        (["0.9%", "0,9%", "0.90%", "0,90%", "0.9 %", "0,9 %"], 0.9),
-        (["2.1%", "2,1%", "2.1 %", "2,1 %"], 2.1),
-        (["5.5%", "5,5%", "5.5 %", "5,5 %"], 5.5),
-        (["8.5%", "8,5%", "8.5 %", "8,5 %"], 8.5),
-        (["13%", "13 %"], 13.0),
-        (["10%", "10 %"], 10.0),
-        (["20%", "20 %"], 20.0),
-    ]
-    for keys, r in checks:
-        if any(k in low for k in keys):
-            return r
-    code = str(acc_num or "").strip()
-    if code.endswith("55"):
-        return 5.5
-    if code.endswith("85"):
-        return 8.5
-    if code.endswith("21"):
-        return 2.1
-    if code.endswith("13"):
-        return 13.0
-    if code.endswith("10") and len(code) >= 7:
-        return 10.0
-    if code.endswith("20"):
-        return 20.0
-    if any(k in low for k in ["exonér", "exoner", "export", "intracom", "franchise", "0%"]):
-        return 0.0
-    return None
-
-
-def _classify_zero_rate_operation(line: EntryLine, acc_obj: Optional[Account]) -> str:
-    """Ventile les opérations à 0 % : export hors UE (E1), livraisons UE (F2), autres exonérations (E2)."""
-    acc_num = str(line.account_num or "")
-    low = f"{line.account_label or ''} {acc_obj.label if acc_obj else ''} {line.line_label or ''}".lower()
-    if any(k in low for k in ["export", "hors ue", "hors-ue", "hors u.e", "pays tiers"]):
-        return "export_ht"
-    if any(k in low for k in ["intracom", "intra-ue", "intra ue", "livraison ue", "autoliq", "sous-traitan", "283-2"]):
-        return "intracom_ht"
-    if acc_num.endswith("03") and "export" in low:
-        return "export_ht"
-    return "autre_exonere_ht"
-
-
-def _infer_revenue_tva_rate(line: EntryLine, acc_obj: Optional[Account]) -> float:
-    """Détermine le taux de TVA applicable à une ligne de produit (classe 7)."""
-    if line.tva_rate is not None:
-        return round(float(line.tva_rate), 2)
-    if acc_obj is not None and acc_obj.tva_default_rate is not None:
-        return round(float(acc_obj.tva_default_rate), 2)
-    label_low = f"{line.account_label or ''} {acc_obj.label if acc_obj else ''} {line.line_label or ''}".lower()
-    if any(k in label_low for k in ["exonér", "exoner", "export", "intracom", "franchise", "0%", "0 %", "hors champ"]):
-        return 0.0
-    if any(k in label_low for k in ["0,9%", "0.9%", "0,9 %"]):
-        return 0.9
-    if any(k in label_low for k in ["1,05%", "1.05%", "1,05 %"]):
-        return 1.05
-    if any(k in label_low for k in ["1,75%", "1.75%", "1,75 %"]):
-        return 1.75
-    if any(k in label_low for k in ["2,1%", "2.1%", "2,1 %"]):
-        return 2.1
-    if any(k in label_low for k in ["5,5%", "5.5%", "5,5 %"]):
-        return 5.5
-    if any(k in label_low for k in ["8,5%", "8.5%", "8,5 %"]):
-        return 8.5
-    if any(k in label_low for k in ["13%", "13 %"]):
-        return 13.0
-    if "10%" in label_low or "10 %" in label_low:
-        return 10.0
-    return 20.0
-
-
+    return is_vat_settlement(entry)
 def _ensure_account(db: Session, company_id: int, number: str, label: str, acc_class: int = 4, category: str = "TIERS") -> Account:
     acc = db.query(Account).filter(Account.company_id == company_id, Account.number == number).first()
     if not acc:
@@ -553,6 +481,7 @@ def compute_detailed_tva_cadrage(
     bal_n: Optional[List[dict]] = None,
     start_dt: Optional[date] = None,
     end_dt: Optional[date] = None,
+    as_of: Optional[date] = None,
 ) -> dict:
     """
     Cadrage de TVA automatisé multi-taux (Métropole, DOM, Corse, Exonéré 0 %) :
@@ -569,92 +498,33 @@ def compute_detailed_tva_cadrage(
         for a in db.query(Account).filter(Account.company_id == company_id).all()
     }
 
-    # 1. Produits (classe 70* + lignes classe 71..75 explicitement soumises à TVA) ventilés par taux
-    rev_q = (
-        db.query(EntryLine, JournalEntry)
-        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
-        .filter(
-            JournalEntry.company_id == company_id,
-            JournalEntry.fiscal_year_id == fiscal_year_id,
-            EntryLine.account_num.like("7%"),
-        )
-    )
-    if start_dt is not None:
-        rev_q = rev_q.filter(JournalEntry.ecriture_date >= start_dt)
-    if end_dt is not None:
-        rev_q = rev_q.filter(JournalEntry.ecriture_date <= end_dt)
-    rev_rows = rev_q.all()
-
-    canonical_rates = [20.0, 10.0, 5.5, 2.1, 0.0]
-    buckets: dict[float, dict] = {
-        r: {"rate": r, "base_ht": 0.0, "accounts": {}}
-        for r in canonical_rates
-    }
+    # 1. Chiffre d'affaires et TVA théorique par taux : même calcul que la déclaration
+    vat = compute_vat(db, company_id, fiscal_year_id)
+    ca_ht_total = vat["ca_ht"]
+    tva_theorique_total = vat["tva_theorique"]
     zero_rate_breakdown = {"export_ht": 0.0, "intracom_ht": 0.0, "autre_exonere_ht": 0.0}
-
-    for line, entry in rev_rows:
-        if is_tva_liquidation_entry(entry):
-            continue
-        acc_num = str(line.account_num or "")
-        # Exclure comptes non soumis à TVA (reprises 78*, transferts 79*, financiers 76*, exceptionnels 77*, subventions 74*)
-        if not acc_num.startswith("70"):
-            if not (acc_num.startswith(("71", "72", "75")) and line.tva_rate is not None and float(line.tva_rate) > 0):
-                continue
-        acc_obj = accounts_by_num.get(acc_num)
-        rate = _infer_revenue_tva_rate(line, acc_obj)
-        if rate not in buckets:
-            buckets[rate] = {"rate": rate, "base_ht": 0.0, "accounts": {}}
-        delta_ht = round(float(line.credit or 0.0) - float(line.debit or 0.0), 2)
-        buckets[rate]["base_ht"] = round(buckets[rate]["base_ht"] + delta_ht, 2)
-        if abs(rate) < 0.001:
-            z_cat = _classify_zero_rate_operation(line, acc_obj)
-            zero_rate_breakdown[z_cat] = round(zero_rate_breakdown[z_cat] + delta_ht, 2)
-        acc_entry = buckets[rate]["accounts"].setdefault(
-            acc_num,
-            {
-                "account_num": acc_num,
-                "account_label": line.account_label or (acc_obj.label if acc_obj else acc_num),
-                "base_ht": 0.0,
-            },
-        )
-        acc_entry["base_ht"] = round(acc_entry["base_ht"] + delta_ht, 2)
-
-    rate_labels = {
-        20.0: "Taux normal (20,0 %)",
-        13.0: "Taux Corse pétrole (13,0 %)",
-        10.0: "Taux intermédiaire (10,0 %)",
-        8.5: "Taux normal DOM (8,5 %)",
-        5.5: "Taux réduit (5,5 %)",
-        2.1: "Taux super-réduit / DOM (2,1 %)",
-        1.75: "Taux particulier DOM (1,75 %)",
-        1.05: "Taux super-réduit DOM (1,05 %)",
-        0.9: "Taux super-réduit Corse (0,9 %)",
-        0.0: "Exonéré / Export / Intracom (0 %)",
-    }
-
-    by_rate_out = []
-    ca_ht_total = 0.0
-    tva_theorique_total = 0.0
-    for rate in sorted(buckets.keys(), reverse=True):
-        b = buckets[rate]
-        base_ht = round(b["base_ht"], 2)
-        tva_theo = round(base_ht * (rate / 100.0), 2)
-        ca_ht_total = round(ca_ht_total + base_ht, 2)
-        tva_theorique_total = round(tva_theorique_total + tva_theo, 2)
-        acc_list = sorted(b["accounts"].values(), key=lambda x: x["account_num"])
-        by_rate_out.append({
-            "rate": rate,
-            "label": rate_labels.get(rate, f"Taux {rate:g} %"),
-            "base_ht": base_ht,
-            "tva_theorique": tva_theo,
-            "accounts_count": len(acc_list),
-            "accounts": acc_list,
-        })
+    shown_rates = {r["rate"] for r in vat["by_rate"]}
+    by_rate_out = [
+        {
+            "rate": r["rate"],
+            "label": r["label"],
+            "base_ht": r["base_ht"],
+            "tva_theorique": r["tva_theorique"],
+            "accounts_count": len(r["accounts"]),
+            "accounts": r["accounts"],
+        }
+        for r in vat["by_rate"]
+    ]
+    for rate in (20.0, 10.0, 5.5, 2.1, 0.0):
+        if rate not in shown_rates:
+            by_rate_out.append({"rate": rate, "label": RATE_LABELS[rate], "base_ht": 0.0, "tva_theorique": 0.0, "accounts_count": 0, "accounts": []})
+    by_rate_out.sort(key=lambda r: -r["rate"])
 
     # 2. Comptes de TVA (445*) — cumul exercice hors OD CA3/CA12 vs solde restant à liquider
     tva_q = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .options(lazyload(JournalEntry.lines))
         .filter(
             JournalEntry.company_id == company_id,
             JournalEntry.fiscal_year_id == fiscal_year_id,
@@ -666,12 +536,14 @@ def compute_detailed_tva_cadrage(
     if end_dt is not None:
         tva_q = tva_q.filter(JournalEntry.ecriture_date <= end_dt)
     tva_lines = tva_q.all()
-
+    if as_of:
+        # Liquidation d'une période : les factures postérieures restent dans les comptes de TVA
+        tva_lines = [(line, entry) for line, entry in tva_lines if entry.ecriture_date <= as_of]
     ca3_entry_ids = set()
     cumul_excl_ca3: dict[str, float] = {}  # credit - debit hors OD CA3/CA12
     solde_reel: dict[str, dict] = {}
     for line, entry in tva_lines:
-        is_ca3 = is_tva_liquidation_entry(entry)
+        is_ca3 = is_vat_settlement(entry)
         if is_ca3:
             ca3_entry_ids.add(entry.id)
         acc_num = str(line.account_num)
@@ -686,7 +558,7 @@ def compute_detailed_tva_cadrage(
         )
         slot["debit"] = round(slot["debit"] + float(line.debit or 0.0), 2)
         slot["credit"] = round(slot["credit"] + float(line.credit or 0.0), 2)
-        if not is_ca3:
+        if not is_ca3 and not (is_opening(entry) and not acc_num.startswith("44567")):
             cumul_excl_ca3[acc_num] = round(
                 cumul_excl_ca3.get(acc_num, 0.0) + float(line.credit or 0.0) - float(line.debit or 0.0),
                 2,
@@ -884,7 +756,7 @@ def generate_tva_od(
     mode: str = "CA3",
     period_label: Optional[str] = None,
     od_date: Optional[date] = None,
-    actor_name: str = "Claire Moreau (Expert-Comptable)",
+    actor_name: Optional[str] = None,
     period_code: Optional[str] = None,
     round_to_euro: bool = False,
 ) -> dict:
@@ -907,9 +779,16 @@ def generate_tva_od(
         from .revision_pro import resolve_tva_period_bounds
         start_dt, end_dt, resolved_period_label = resolve_tva_period_bounds(fy, period_code)
 
-    cadrage = compute_detailed_tva_cadrage(db, company_id, fiscal_year_id, start_dt=start_dt, end_dt=end_dt)
     target_date = od_date or end_dt or fy.end_date
     mode_u = (mode or "CA3").strip().upper()
+    cadrage = compute_detailed_tva_cadrage(
+        db,
+        company_id,
+        fiscal_year_id,
+        start_dt=start_dt,
+        end_dt=end_dt,
+        as_of=target_date if mode_u == "CA3" else None,
+    )
     p_label = (period_label or resolved_period_label or f"Clôture {fy.millesime}").strip()
 
     if mode_u == "REGULARISATION":
@@ -1161,6 +1040,7 @@ def get_account_workpaper(
     q_all = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .options(lazyload(JournalEntry.lines))
         .filter(
             JournalEntry.company_id == company_id,
             JournalEntry.fiscal_year_id == fiscal_year_id,
@@ -1302,7 +1182,7 @@ def update_account_revision_state(
     note: Optional[str] = None,
     client_question: Optional[str] = None,
     client_answer: Optional[str] = None,
-    reviewed_by: str = "Claire Moreau (EC)",
+    reviewed_by: Optional[str] = None,
     comp_aux_num: Optional[str] = None,
     role: Optional[str] = None,
 ) -> dict:
@@ -1312,6 +1192,7 @@ def update_account_revision_state(
             detail="Le visa Expert-Comptable (VALIDE_EC) est réservé au rôle Expert-Comptable (NP 2300).",
         )
     skey = _state_key(account_num, comp_aux_num)
+    take_write_lock(db, company_id)
     st = (
         db.query(AccountRevisionState)
         .filter(
@@ -1336,7 +1217,7 @@ def update_account_revision_state(
         st.client_question = client_question
     if client_answer is not None:
         st.client_answer = client_answer
-    st.reviewed_by = reviewed_by
+    st.reviewed_by = current_actor_name(reviewed_by)
     st.updated_at = datetime.utcnow()
     if status is not None:
         append_audit_block(
@@ -1405,8 +1286,9 @@ def reclassify_single_line(
     company_id: int,
     line_id: int,
     new_account_num: str,
-    actor_name: str = "Cabinet",
+    actor_name: Optional[str] = None,
 ) -> dict:
+    take_write_lock(db, company_id)
     row = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry)
@@ -1431,6 +1313,8 @@ def reclassify_single_line(
         raise HTTPException(status_code=400, detail="Compte 79x interdit en PCG 2025 (ANC 2022-06).")
     acc = db.query(Account).filter(Account.company_id == company_id, Account.number == target_acc).first()
     old_acc = line.account_num
+    if target_acc != old_acc:
+        release_lettrage(db, company_id, [line])
     line.account_num = target_acc
     line.account_label = acc.label if acc else f"Compte {target_acc}"
     append_audit_block(
@@ -1439,7 +1323,7 @@ def reclassify_single_line(
         event_type="REVISION_RECLASSIFY",
         reference=entry.ecriture_num,
         payload={"line_id": line.id, "from_account": old_acc, "to_account": target_acc},
-        actor_name=actor_name,
+        actor_name=actor_name or current_actor_name(),
     )
     db.commit()
     return {"line_id": line.id, "from_account": old_acc, "to_account": target_acc}

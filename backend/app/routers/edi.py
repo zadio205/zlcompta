@@ -2,7 +2,6 @@ import json
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..millesimes import (
@@ -13,12 +12,13 @@ from ..millesimes import (
     save_millesime_pack,
 )
 from ..models import EdiTransmission
-from ..schemas import EdiGenerateRequest
+from ..schemas import ApiModel, EdiGenerateRequest
 from ..services.edi import (
     compute_liasse_fiscale,
     compute_tva_declaration,
     generate_edi_transmission,
 )
+from ..services.edi.transmission_status import transmission_flags
 from ..services.plaquette_cerfa import (
     build_cerfa_plaquette_pdf,
     get_plaquette_catalog_for_company,
@@ -30,12 +30,12 @@ plaquette_router = APIRouter(prefix="/api/companies/{company_id}/plaquette", tag
 millesimes_router = APIRouter(prefix="/api/millesimes", tags=["Gestionnaire de Millésimes DGFiP"])
 
 
-class PlaquetteSelectionReq(BaseModel):
+class PlaquetteSelectionReq(ApiModel):
     fiscal_year_id: int
     selected_codes: List[str] = []
 
 
-class MillesimeCloneReq(BaseModel):
+class MillesimeCloneReq(ApiModel):
     from_year: int = 2026
     to_year: int = 2027
     label: Optional[str] = None
@@ -44,7 +44,7 @@ class MillesimeCloneReq(BaseModel):
     campaign_open_paiement: Optional[str] = None
 
 
-class MillesimeUpdateReq(BaseModel):
+class MillesimeUpdateReq(ApiModel):
     label: Optional[str] = None
     campaign_open_tdfc: Optional[str] = None
     campaign_open_tva: Optional[str] = None
@@ -114,6 +114,7 @@ def api_plaquette_send_edi(company_id: int, payload: PlaquetteSelectionReq, db: 
         "form_code": tx.form_code,
         "period_label": tx.period_label,
         "status": tx.status,
+        **transmission_flags(tx),
         "interchange_ref": tx.interchange_ref,
         "edifact_payload": tx.edifact_payload,
         "contrl_ack": tx.contrl_ack,
@@ -173,8 +174,14 @@ def get_liasse(company_id: int, fiscal_year_id: int = Query(...), db: Session = 
 
 
 @router.get("/tva")
-def get_tva(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
-    return compute_tva_declaration(db, company_id, fiscal_year_id)
+def get_tva(
+    company_id: int,
+    fiscal_year_id: int = Query(...),
+    period_code: Optional[str] = None,
+    exigibilite: str = "DEBITS",
+    db: Session = Depends(get_db),
+):
+    return compute_tva_declaration(db, company_id, fiscal_year_id, period_code, exigibilite)
 
 
 @router.get("/transmissions")
@@ -194,6 +201,7 @@ def list_transmissions(company_id: int, db: Session = Depends(get_db)):
             "form_code": r.form_code,
             "period_label": r.period_label,
             "status": r.status,
+            **transmission_flags(r),
             "interchange_ref": r.interchange_ref,
             "edifact_payload": r.edifact_payload,
             "contrl_ack": r.contrl_ack,
@@ -215,6 +223,8 @@ def generate_edi(company_id: int, payload: EdiGenerateRequest, db: Session = Dep
         period_label=payload.period_label,
         tax_type=payload.tax_type,
         amount_override=payload.amount_override,
+        period_code=payload.period_code,
+        exigibilite=payload.exigibilite,
     )
     return {
         "id": tx.id,
@@ -223,6 +233,7 @@ def generate_edi(company_id: int, payload: EdiGenerateRequest, db: Session = Dep
         "form_code": tx.form_code,
         "period_label": tx.period_label,
         "status": tx.status,
+        **transmission_flags(tx),
         "interchange_ref": tx.interchange_ref,
         "edifact_payload": tx.edifact_payload,
         "contrl_ack": tx.contrl_ack,

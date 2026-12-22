@@ -1,7 +1,7 @@
 from datetime import date
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, TypeAdapter
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import Account, Journal, JournalEntry
@@ -24,6 +24,7 @@ from ..services.accounting import (
     create_journal_entry,
     delete_open_entry,
     extourne_entry,
+    list_entries_data,
     unlettrage_lines,
     update_open_entry,
     validate_entry,
@@ -127,6 +128,9 @@ def delete_journal(company_id: int, code: str, db: Session = Depends(get_db)):
     return {"deleted": True, "code": jcode}
 
 
+_ROWS_JSON = TypeAdapter(List[dict])
+
+
 @router.get("/entries", response_model=List[JournalEntryOut])
 def list_entries(
     company_id: int,
@@ -134,13 +138,8 @@ def list_entries(
     journal_code: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
-    q = db.query(JournalEntry).filter(
-        JournalEntry.company_id == company_id,
-        JournalEntry.fiscal_year_id == fiscal_year_id,
-    )
-    if journal_code:
-        q = q.filter(JournalEntry.journal_code == journal_code)
-    return q.order_by(JournalEntry.ecriture_date.desc(), JournalEntry.id.desc()).all()
+    # Réponse directe : le contrôle de chaque ligne par le schéma coûterait plus que la lecture elle-même
+    return Response(_ROWS_JSON.dump_json(list_entries_data(db, company_id, fiscal_year_id, journal_code)), media_type="application/json")
 
 
 @router.post("/entries", response_model=JournalEntryOut)
@@ -182,35 +181,35 @@ def post_extourne_entry(company_id: int, entry_id: int, payload: ExtourneReq, db
     return extourne_entry(db, company_id, entry_id, payload.extourne_date, payload.validate_immediately)
 
 
+def _validate_in_order(db: Session, company_id: int, *criteria) -> dict:
+    """Valide par ordre de date : la suite des numéros définitifs suit alors la chronologie."""
+    ids = [
+        entry_id
+        for (entry_id,) in db.query(JournalEntry.id)
+        .filter(JournalEntry.company_id == company_id, *criteria)
+        .order_by(JournalEntry.ecriture_date.asc(), JournalEntry.id.asc())
+    ]
+    validated, errors = 0, []
+    for entry_id in ids:
+        try:
+            validate_entry(db, company_id, entry_id)
+            validated += 1
+        except HTTPException as exc:
+            db.rollback()
+            errors.append({"entry_id": entry_id, "detail": exc.detail})
+    return {"validated_count": validated, "errors": errors}
+
+
 @router.post("/entries/validate-batch")
 def post_validate_batch(company_id: int, payload: ValidateBatchReq, db: Session = Depends(get_db)):
-    validated = 0
-    for eid in payload.entry_ids:
-        entry = (
-            db.query(JournalEntry)
-            .filter(JournalEntry.id == eid, JournalEntry.company_id == company_id, JournalEntry.status != "VALIDE")
-            .first()
-        )
-        if entry:
-            validate_entry(db, company_id, entry.id)
-            validated += 1
-    return {"validated_count": validated}
+    return _validate_in_order(
+        db, company_id, JournalEntry.id.in_(payload.entry_ids), JournalEntry.status != "VALIDE"
+    )
 
 
 @router.post("/entries/validate-all")
 def validate_all_drafts(company_id: int, fiscal_year_id: int = Query(...), db: Session = Depends(get_db)):
-    drafts = (
-        db.query(JournalEntry)
-        .filter(
-            JournalEntry.company_id == company_id,
-            JournalEntry.fiscal_year_id == fiscal_year_id,
-            JournalEntry.status != "VALIDE",
-        )
-        .all()
-    )
-    for d in drafts:
-        validate_entry(db, company_id, d.id)
-    return {"validated_count": len(drafts)}
+    return _validate_in_order(db, company_id, JournalEntry.fiscal_year_id == fiscal_year_id, JournalEntry.status != "VALIDE")
 
 
 @router.post("/lettrage")
@@ -254,4 +253,5 @@ def get_general_ledger(
     account_prefix: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
-    return compute_general_ledger(db, company_id, fiscal_year_id, account_prefix)
+    rows = compute_general_ledger(db, company_id, fiscal_year_id, account_prefix)
+    return Response(_ROWS_JSON.dump_json(rows), media_type="application/json")

@@ -7,6 +7,7 @@ import {
   Calendar,
   CheckCircle2,
   Database,
+  Menu,
   Moon,
   Plug,
   Plus,
@@ -20,13 +21,15 @@ interface TopBarProps {
   selectedCompany: Company | null
   selectedFy: FiscalYear | null
   anomalies: AnomaliesReport | null
+  /** Ouvre le menu sur petit écran, où la barre latérale est masquée. */
+  onOpenMenu: () => void
   onOpenAnomalies: () => void
   onSelectCompany: (company: Company) => void
   onSelectFy: (fy: FiscalYear) => void
   onOpenNewCompany: () => void
-  onOpenBackups: () => void
+  onOpenBackups?: () => void
   onOpenAiAgent: () => void
-  onOpenMcp: () => void
+  onOpenMcp?: () => void
   darkMode: boolean
   onToggleDarkMode: () => void
 }
@@ -36,6 +39,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   selectedCompany,
   selectedFy,
   anomalies,
+  onOpenMenu,
   onOpenAnomalies,
   onSelectCompany,
   onSelectFy,
@@ -47,8 +51,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleDarkMode,
 }) => {
   return (
-    <header className="h-12 px-5 border-b border-[#e6ece0] dark:border-forest-800 bg-white/90 dark:bg-forest-900/90 backdrop-blur-md sticky top-0 z-30 flex items-center justify-between gap-2 overflow-x-auto">
+    <header className="h-12 px-3 md:px-5 border-b border-[#e6ece0] dark:border-forest-800 bg-white/90 dark:bg-forest-900/90 backdrop-blur-md sticky top-0 z-30 flex items-center justify-between gap-2 overflow-x-auto">
       <div className="flex items-center gap-2 min-w-0 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenMenu}
+          aria-label="Ouvrir le menu"
+          className="md:hidden p-2 -ml-1 rounded-lg text-[#14291a] dark:text-pistache-300 hover:bg-pistache-100 dark:hover:bg-forest-700 cursor-pointer"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+
         {/* Company selector */}
         {companies.length > 0 ? (
           <div className="flex items-center gap-1.5 bg-[#f5f8f1] dark:bg-forest-800 border border-[#dfe8d5] dark:border-forest-700 rounded-lg px-2.5 py-1">
@@ -59,7 +72,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 const found = companies.find((c) => c.id === Number(e.target.value))
                 if (found) onSelectCompany(found)
               }}
-              className="bg-transparent text-xs font-semibold text-[#14291a] dark:text-white focus:outline-none cursor-pointer max-w-[190px] truncate"
+              className="bg-transparent text-xs font-semibold text-[#14291a] dark:text-white focus:outline-none cursor-pointer max-w-[118px] md:max-w-[190px] truncate"
             >
               {companies.map((c) => (
                 <option key={c.id} value={c.id} className="text-black">
@@ -79,7 +92,9 @@ export const TopBar: React.FC<TopBarProps> = ({
         {selectedCompany && (
           <div className="flex items-center gap-1.5 bg-[#f5f8f1] dark:bg-forest-800 border border-[#dfe8d5] dark:border-forest-700 rounded-lg px-2.5 py-1">
             <Calendar className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
+            <span className="hidden md:inline text-xs font-medium">Exercice</span>
             <select
+              aria-label="Exercice"
               value={selectedFy?.id ?? ''}
               onChange={(e) => {
                 const fy = selectedCompany.fiscal_years.find((f) => f.id === Number(e.target.value))
@@ -89,7 +104,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             >
               {selectedCompany.fiscal_years.map((fy) => (
                 <option key={fy.id} value={fy.id} className="text-black">
-                  Exercice {fy.millesime} {fy.is_closed ? '🔒 Clôturé' : ''}
+                  {fy.millesime} {fy.is_closed ? '🔒' : ''}
                 </option>
               ))}
             </select>
@@ -151,6 +166,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           Agent IA
         </button>
 
+        {onOpenMcp && (
         <button
           type="button"
           onClick={onOpenMcp}
@@ -160,7 +176,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Plug className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400" />
           Connecteur IA
         </button>
+        )}
 
+        {onOpenBackups && (
         <button
           type="button"
           onClick={onOpenBackups}
@@ -170,6 +188,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Database className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400" />
           Sauvegarde
         </button>
+        )}
 
         <button
           onClick={onOpenNewCompany}

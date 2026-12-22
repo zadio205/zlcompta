@@ -1,13 +1,34 @@
+import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from .database import Base, SessionLocal, engine
-from .routers import accounting, ai_agent, assets_tax_pdf, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite, veille
+from sqlalchemy.exc import StatementError
+from .access import LocalAccessMiddleware, dev_origin_regex
+from .actor import set_current_actor
+from .auth.context import is_server_mode
+from .auth.middleware import ServerAuthMiddleware
+from .auth.service import prepare_first_start
+from .database import (
+    Base,
+    NotANumber,
+    SessionLocal,
+    clear_unreadable_amounts,
+    create_validated_num_index,
+    engine,
+    release_missing_entry_links,
+)
+from .routers import accounting, ai_agent, assets_tax_pdf, auth, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite, veille
 from .seed import seed_database
+from .services.auto_backup import start_auto_backup
+from .services.data_checkup import remove_empty_duplicates
+from .services.ged_ocr import relink_moved_documents
 from .services.storage import migrate_ged_to_dossier_layout
 from .services.veille.scheduler import start_scheduler, stop_scheduler
 
@@ -43,6 +64,11 @@ def _run_lightweight_migrations():
         if cols and "avatar_url" not in cols:
             conn.execute(text("ALTER TABLE local_users ADD COLUMN avatar_url TEXT DEFAULT ''"))
             conn.commit()
+        credential_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(user_credentials)")).fetchall()]
+        if credential_cols and "all_dossiers" not in credential_cols:
+            # Les comptes créés avant les droits par dossier voyaient tout : ils gardent cet accès
+            conn.execute(text("ALTER TABLE user_credentials ADD COLUMN all_dossiers BOOLEAN NOT NULL DEFAULT 1"))
+            conn.commit()
         entry_line_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(entry_lines)")).fetchall()]
         if entry_line_cols:
             conn.execute(text("UPDATE entry_lines SET ecriture_let = '' WHERE ecriture_let IS NULL"))
@@ -50,6 +76,15 @@ def _run_lightweight_migrations():
             conn.execute(text("UPDATE entry_lines SET comp_aux_lib = '' WHERE comp_aux_lib IS NULL"))
             conn.execute(text("UPDATE entry_lines SET idevise = '' WHERE idevise IS NULL"))
             conn.commit()
+        for table, col_name, col_def in (
+            ("journal_entries", "origin_num", "VARCHAR(60) DEFAULT ''"),
+            ("journal_entries", "origin_valid_date", "DATE"),
+            ("bank_transactions", "bank_account", "VARCHAR(20) DEFAULT '512000'"),
+        ):
+            existing = [row[1] for row in conn.execute(text(f"PRAGMA table_info({table})")).fetchall()]
+            if existing and col_name not in existing:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"))
+        conn.commit()
         loan_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(loans)")).fetchall()]
         if loan_cols:
             for col_name, col_def in (
@@ -90,6 +125,22 @@ def _run_lightweight_migrations():
             conn.commit()
 
 
+        if [row[1] for row in conn.execute(text("PRAGMA table_info(bank_connections)")).fetchall()]:
+            # L'ancien secret par défaut est public (dépôt ouvert) : chaque connexion reçoit le sien
+            conn.execute(
+                text(
+                    "UPDATE bank_connections SET webhook_secret = lower(hex(randomblob(32))) "
+                    "WHERE webhook_secret IS NULL OR webhook_secret IN ('', 'zlcompta-local-hmac-secret')"
+                )
+            )
+            conn.commit()
+        create_validated_num_index(conn)
+        release_missing_entry_links(conn)
+        clear_unreadable_amounts(conn)
+    with SessionLocal() as db:
+        remove_empty_duplicates(db)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
@@ -98,8 +149,14 @@ async def lifespan(app: FastAPI):
     try:
         seed_database(db, seed_demo=_should_seed_demo())
         migrate_ged_to_dossier_layout(db)
+        relink_moved_documents(db)
     finally:
         db.close()
+    if is_server_mode():
+        code = prepare_first_start()
+        if code:
+            print(f"\n  PREMIER DÉMARRAGE : code à saisir dans le navigateur : {code}\n", flush=True)
+    start_auto_backup()
     start_scheduler()
     yield
     stop_scheduler()
@@ -112,23 +169,50 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
+@app.exception_handler(RequestValidationError)
+async def refuse_invalid_request(_request: Request, exc: RequestValidationError):
+    # La réponse par défaut reprend la valeur reçue et échoue si c'est NaN, qui n'existe pas en JSON
+    detail = json.loads(json.dumps(jsonable_encoder(exc.errors())), parse_constant=str)
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
+@app.exception_handler(StatementError)
+async def refuse_unreadable_amount(_request: Request, exc: StatementError):
+    if isinstance(exc.orig, NotANumber):
+        return JSONResponse(status_code=400, content={"detail": str(exc.orig)})
+    raise exc
+
+
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    set_current_actor(request.headers.get("X-ZL-Actor"), request.headers.get("X-ZL-Role"))
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
+    if is_server_mode():
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     return response
 
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if is_server_mode():
+    # Interface et API partagent la même adresse : la session remplace le filtre d'accès local.
+    app.add_middleware(ServerAuthMiddleware)
+    # Un grand livre de plusieurs Mo passe à quelques centaines de Ko sur le réseau du cabinet ou en 4G
+    app.add_middleware(GZipMiddleware, minimum_size=2000, compresslevel=4)
+else:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[],
+        allow_origin_regex=dev_origin_regex(),
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    # Ajouté en dernier, donc exécuté en premier
+    app.add_middleware(LocalAccessMiddleware)
 
 
+app.include_router(auth.router)
 app.include_router(companies.router)
 app.include_router(accounting.router)
 app.include_router(statements.router)

@@ -100,6 +100,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
   const [fecFile, setFecFile] = useState<File | null>(null)
   const [fecPreview, setFecPreview] = useState<any>(null)
   const [fecAttachDocs, setFecAttachDocs] = useState(true)
+  const [fecKeepValidated, setFecKeepValidated] = useState(false)
   const [fecDocs, setFecDocs] = useState<File[]>([])
   const [fecBusy, setFecBusy] = useState(false)
   const [fecReport, setFecReport] = useState<any>(null)
@@ -520,6 +521,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
       const res = await api.importFec(company.id, fy.id, fecFile, {
         attachDocuments: fecAttachDocs && fecDocs.length > 0,
         documents: fecDocs,
+        keepValidated: fecKeepValidated,
         thirdPartyMode: fecTpOptions.thirdPartyMode,
         supplierRoots: fecTpOptions.supplierRoots,
         clientRoots: fecTpOptions.clientRoots,
@@ -529,6 +531,8 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
       setFecReport(res)
       setMsg(
         `Import FEC terminé : ${res.imported_entries} écritures (${res.imported_lines} lignes)` +
+          (res.already_present > 0 ? ` • ${res.already_present} déjà présente(s), non reprise(s)` : '') +
+          (res.skipped_entries > res.already_present ? ` • ${res.skipped_entries - res.already_present} écriture(s) refusée(s), voir le rapport` : '') +
           (res.attached_documents_count > 0 ? ` • ${res.attached_documents_count} document(s) rattaché(s) sur PieceRef ✓` : ' ✓')
       )
       setFecFile(null)
@@ -2186,8 +2190,22 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                 </div>
               )}
 
-              {/* Étape 2 : Option documents GED */}
+              {/* Étape 2 : Options de reprise */}
               <div className="pt-2 border-t border-[#e3ecd9] dark:border-forest-700 space-y-2">
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fecKeepValidated}
+                    onChange={(e) => setFecKeepValidated(e.target.checked)}
+                    className="mt-0.5 accent-pistache-600"
+                  />
+                  <span>
+                    <strong className="text-[#14291a] dark:text-white">Garder validées les écritures déjà validées</strong>
+                    <span className="block text-[11px] text-[#5c7361]">
+                      Celles qui portent une date de validation dans le FEC ne seront plus modifiables. Sinon, tout arrive en brouillard.
+                    </span>
+                  </span>
+                </label>
                 <label className="flex items-start gap-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -2296,6 +2314,18 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                     <span> ({fecReport.third_party_analysis.remapped_lines_count} ligne(s) normalisée(s))</span>
                   )}
                 </div>
+                {fecReport.skipped_entries > 0 && (
+                  <div className="text-[11px] text-red-700 dark:text-red-300">
+                    <div className="font-semibold">{fecReport.skipped_entries} écriture(s) non importée(s) :</div>
+                    <ul className="list-disc pl-4 max-h-32 overflow-y-auto">
+                      {fecReport.skipped_details.map((s: any, i: number) => (
+                        <li key={i}>
+                          {s.journal_code} {s.ecriture_num} : {s.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {fecReport.documents_provided > 0 && (
                   <div className="text-[11px] space-y-1">
                     <div className="font-semibold text-pistache-900 dark:text-pistache-200">

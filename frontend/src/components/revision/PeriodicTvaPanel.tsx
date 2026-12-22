@@ -244,6 +244,12 @@ export const PeriodicTvaPanel: React.FC<Props> = ({ company, fy, onNotify }) => 
         </div>
       )}
 
+      {(data?.warnings || []).map((w: string) => (
+        <div key={w} className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 text-xs text-amber-900 dark:text-amber-200">
+          {w}
+        </div>
+      ))}
+
       {exigibilite === 'ENCAISSEMENTS' && (Number(data?.excluded_unpaid_ca || 0) > 0 || enc411) && (
         <div className="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 text-xs text-sky-900 dark:text-sky-200 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">

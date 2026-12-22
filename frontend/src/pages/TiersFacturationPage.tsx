@@ -11,9 +11,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
+import { addDays, dateWithin } from '../utils/fiscalYear'
 import { api, fmtEur } from '../api/client'
 import { Company, FiscalYear } from '../types'
-import { FRENCH_TVA_RATES, parseTvaRate } from '../utils/tvaRates'
+import { FRENCH_TVA_RATES, parseTvaRate, vatRateFor } from '../utils/tvaRates'
 
 interface Props {
   company: Company
@@ -45,7 +46,7 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
   const [docPartyId, setDocPartyId] = useState('')
   const [docDesc, setDocDesc] = useState('Prestation conseil & accompagnement')
   const [docHt, setDocHt] = useState('2500')
-  const [docTvaRate, setDocTvaRate] = useState('20')
+  const [docTvaRate, setDocTvaRate] = useState(String(vatRateFor(company)))
 
   const load = () => {
     Promise.all([api.getCrm(company.id, fy.id), api.getAuxiliaryBalance(company.id, fy.id)])
@@ -139,16 +140,15 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
   const handleCreateDoc = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!docPartyId) return
-    const prefix = docType === 'DEVIS' ? 'DEV' : 'FAC'
-    const num = `${prefix}-${fy.millesime}-${String((data?.documents?.length || 0) + 101).padStart(3, '0')}`
+    const issueDate = dateWithin(fy)
     try {
       const res = await api.createCommercialDoc(company.id, {
         fiscal_year_id: fy.id,
         third_party_id: Number(docPartyId),
         doc_type: docType,
-        doc_number: num,
-        issue_date: `${fy.millesime}-11-15`,
-        due_date: `${fy.millesime}-12-15`,
+        doc_number: '', // numéro suivant de la suite, donné par le serveur
+        issue_date: issueDate,
+        due_date: addDays(issueDate, 30),
         description: docDesc,
         amount_ht: parseFloat(docHt) || 0,
         tva_rate: parseTvaRate(docTvaRate, 20),

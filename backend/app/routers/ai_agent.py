@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..database import get_db
+from ..schemas import ApiModel
 from ..services.ai_agent import (
     AI_PROVIDERS_CATALOG,
     AGENT_TOOL_SPECS,
@@ -21,7 +22,7 @@ from ..services.ocr_engine import get_ocr_engine_status
 router = APIRouter(prefix="/api/ai", tags=["Agent IA Multi-Modules & OCR Gratuit"])
 
 
-class AiConfigUpdateReq(BaseModel):
+class AiConfigUpdateReq(ApiModel):
     provider_type: str
     base_url: str = ""
     api_key: Optional[str] = None
@@ -31,18 +32,18 @@ class AiConfigUpdateReq(BaseModel):
     use_ai_for_ocr: bool = False
 
 
-class AiDiscoverModelsReq(BaseModel):
+class AiDiscoverModelsReq(ApiModel):
     provider_type: str
     base_url: str = ""
     api_key: str = ""
 
 
-class AiChatMessage(BaseModel):
+class AiChatMessage(ApiModel):
     role: str
     content: str
 
 
-class AiChatReq(BaseModel):
+class AiChatReq(ApiModel):
     company_id: Optional[int] = None
     fiscal_year_id: Optional[int] = None
     message: str

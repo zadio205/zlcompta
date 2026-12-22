@@ -41,7 +41,7 @@ export const CrmDashboardTab: React.FC<Props> = ({ company, fy, users, onGoToTab
     <div className="space-y-5">
       {/* Filtres */}
       <div className="rounded-2xl bg-white dark:bg-forest-900 border border-[#e6ece0] dark:border-forest-800 p-4 flex flex-wrap items-center gap-3">
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center gap-2 text-xs min-w-0 max-w-full">
           <span className="font-semibold text-[#5c7361]">Collaborateur :</span>
           <select
             value={responsableId}

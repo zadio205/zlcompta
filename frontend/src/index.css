@@ -52,3 +52,29 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(101, 163, 13, 0.5);
 }
+
+/* Safari sur iPhone agrandit la page dès qu'on touche un champ de moins de 16 px */
+@media (max-width: 767px) and (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio']),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* Téléphone : un tableau trop large défile dans sa carte, il n'est jamais coupé et n'élargit jamais la page */
+@media (max-width: 767px) {
+  main :has(> table) {
+    overflow-x: auto;
+  }
+  main .grid > * {
+    min-width: 0;
+  }
+  main label {
+    min-width: 0;
+  }
+  main select {
+    min-width: 0;
+    max-width: 100%;
+  }
+}

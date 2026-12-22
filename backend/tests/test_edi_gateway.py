@@ -213,7 +213,8 @@ def test_edi_provider_factory_and_partner_adapter_httpx_mock():
     assert partner.download_receipt("TLDC-2026-999").startswith(b"%PDF")
 
 
-def test_edi_gateway_endpoints_lifecycle_and_signed_webhook():
+def test_edi_gateway_endpoints_lifecycle_and_signed_webhook(monkeypatch):
+    monkeypatch.setenv("EDI_WEBHOOK_SECRET", "secret-de-test")
     MockEdiAdapter.reset()
     with TestClient(app) as client:
         companies = client.get("/api/companies").json()
@@ -287,7 +288,7 @@ def test_edi_gateway_endpoints_lifecycle_and_signed_webhook():
             == 401
         )
         # Signature HMAC-SHA256 valide -> 200 et statut mis à jour en base
-        good_sig = compute_edi_webhook_signature(raw_body, "zlcompta-local-edi-webhook-secret")
+        good_sig = compute_edi_webhook_signature(raw_body, "secret-de-test")
         r_wh = client.post(
             "/api/edi/webhook",
             content=raw_body,
@@ -872,11 +873,30 @@ def test_mzc_saisie_extourne_batch_validate_and_ged_workflow():
         )
         assert r_patch.status_code == 200 and r_patch.json()["category"] == "FISCAL"
 
+        # Attach / Detach sur un brouillard (une écriture validée est protégée PAF Art. L.102 B LPF)
+        r_draft = client.post(
+            f"/api/companies/{c1['id']}/entries",
+            json={
+                "fiscal_year_id": fy2025["id"],
+                "journal_code": "OD",
+                "ecriture_date": "2025-11-12",
+                "piece_ref": "OD-GED-TEST",
+                "piece_date": "2025-11-12",
+                "label": "Brouillard test détachement GED",
+                "validate_immediately": False,
+                "lines": [
+                    {"account_num": "606400", "line_label": "Papeterie", "debit": 250.0, "credit": 0.0},
+                    {"account_num": "401000", "line_label": "Fournisseur", "debit": 0.0, "credit": 250.0},
+                ],
+            },
+        )
+        assert r_draft.status_code == 200
+        draft_id = r_draft.json()["id"]
         r_att = client.post(
             f"/api/companies/{c1['id']}/v3/ged/{doc['id']}/attach",
-            json={"entry_id": eid},
+            json={"entry_id": draft_id},
         )
-        assert r_att.status_code == 200 and r_att.json()["status"] == "RATTACHEE" and r_att.json()["linked_entry_id"] == eid
+        assert r_att.status_code == 200 and r_att.json()["status"] == "RATTACHEE" and r_att.json()["linked_entry_id"] == draft_id
 
         r_det = client.post(f"/api/companies/{c1['id']}/v3/ged/{doc['id']}/detach")
         assert r_det.status_code == 200 and r_det.json()["status"] == "A_VALIDER" and r_det.json()["linked_entry_id"] is None

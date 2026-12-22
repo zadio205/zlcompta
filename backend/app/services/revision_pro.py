@@ -9,14 +9,16 @@ Extensions Révision & TVA niveau Pennylane / MyUnisoft :
 from __future__ import annotations
 
 import calendar
+import io
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from ..database import get_or_create, take_write_lock
 from ..millesimes import get_millesime
 from ..models import (
     Account,
@@ -38,12 +40,10 @@ from .revision import (
     LEGAL_FRENCH_TVA_RATES,
     TVA_BLOCKING_THRESHOLD,
     TVA_TOLERANCE_OK,
-    _infer_revenue_tva_rate,
-    _infer_tva_account_rate,
-    _round_euro_half_up,
     compute_detailed_tva_cadrage,
-    is_tva_liquidation_entry,
+    get_revision_dossier,
 )
+from .tva import compute_vat, normal_vat_rate
 
 
 def _ensure_acc(db: Session, company_id: int, number: str, label: str, category: str = "TIERS") -> None:
@@ -92,8 +92,6 @@ def resolve_tva_period_bounds(fy: FiscalYear, period_code: str) -> Tuple[date, d
             d_end = fy_end
         return d_start, d_end, f"Trimestre {q} {target_year} (CA3)"
     raise HTTPException(status_code=400, detail=f"Code période TVA invalide : {period_code}")
-
-
 def compute_periodic_tva_cadrage(
     db: Session,
     company_id: int,
@@ -101,232 +99,48 @@ def compute_periodic_tva_cadrage(
     period_code: str = "ANNUEL",
     exigibilite: str = "DEBITS",
 ) -> dict:
-    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
-    if not fy:
-        raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
+    vat = compute_vat(db, company_id, fiscal_year_id, period_code, exigibilite)
+    normal = normal_vat_rate(vat["company"])
+    by_rate = [
+        r for r in vat["by_rate"]
+        if abs(r["base_ht"]) > 0.01 or abs(r["tva_comptabilisee"]) > 0.01 or r["rate"] == normal
+    ]
 
-    start_dt, end_dt, period_label = resolve_tva_period_bounds(fy, period_code)
-    exig = (exigibilite or "DEBITS").strip().upper()
-    if exig not in ("DEBITS", "ENCAISSEMENTS"):
-        exig = "DEBITS"
-
-    accounts_by_num = {
-        a.number: a
-        for a in db.query(Account).filter(Account.company_id == company_id).all()
-    }
-
-    all_fy_entries = (
-        db.query(JournalEntry)
-        .filter(
-            JournalEntry.company_id == company_id,
-            JournalEntry.fiscal_year_id == fiscal_year_id,
-        )
-        .all()
-    )
-
-    # Index des dates de règlement des lettres clients 411* (CGI art. 269-2-c : fait générateur = encaissement)
-    let_settlement_dates: Dict[str, date] = {}
-    if exig == "ENCAISSEMENTS":
-        for e in all_fy_entries:
-            if is_tva_liquidation_entry(e):
-                continue
-            has_cash = any(
-                str(l.account_num or "").startswith(("512", "53"))
-                for l in e.lines
-            )
-            for l in e.lines:
-                let_code = str(l.ecriture_let or "").strip()
-                if not let_code:
-                    continue
-                if str(l.account_num or "").startswith("411") and (float(l.credit or 0.0) > float(l.debit or 0.0) or has_cash):
-                    prev_d = let_settlement_dates.get(let_code)
-                    cand_d = e.ecriture_date
-                    if prev_d is None or cand_d > prev_d:
-                        let_settlement_dates[let_code] = cand_d
-
-    # Cadrage des encaissements TTC 411 sur la période (Solde 411 début + Ventes TTC - Solde 411 fin)
+    start_dt, end_dt = vat["start_date"], vat["end_date"]
     solde_411_debut = 0.0
     ventes_ttc_periode = 0.0
     solde_411_fin = 0.0
     encaissements_411_credits = 0.0
-    for e in all_fy_entries:
-        if is_tva_liquidation_entry(e):
+    rows_411 = (
+        db.query(EntryLine.debit, EntryLine.credit, JournalEntry.ecriture_date, JournalEntry.journal_code, JournalEntry.source, JournalEntry.piece_ref)
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .filter(
+            JournalEntry.company_id == company_id,
+            JournalEntry.fiscal_year_id == fiscal_year_id,
+            JournalEntry.ecriture_date <= end_dt,
+            EntryLine.account_num.like("411%"),
+        )
+        .all()
+    )
+    for d, c, e_dt, jcode, src, pref in rows_411:
+        if (src or "").upper() == "TVA_CA3" or ((jcode or "").upper() == "OD" and (pref or "").upper().startswith(("CA3-", "CA12-"))):
             continue
-        in_period = start_dt <= e.ecriture_date <= end_dt
-        for l in e.lines:
-            if not str(l.account_num or "").startswith("411"):
-                continue
-            delta_411 = round(float(l.debit or 0.0) - float(l.credit or 0.0), 2)
-            if e.ecriture_date < start_dt:
-                solde_411_debut = round(solde_411_debut + delta_411, 2)
-            if e.ecriture_date <= end_dt:
-                solde_411_fin = round(solde_411_fin + delta_411, 2)
-            if in_period:
-                if e.journal_code == "VE":
-                    ventes_ttc_periode = round(ventes_ttc_periode + delta_411, 2)
-                else:
-                    encaissements_411_credits = round(encaissements_411_credits + (float(l.credit or 0.0) - float(l.debit or 0.0)), 2)
-
-    encaissements_ttc_theoriques = round(solde_411_debut + ventes_ttc_periode - solde_411_fin, 2)
+        delta_411 = round(float(d or 0.0) - float(c or 0.0), 2)
+        if e_dt < start_dt:
+            solde_411_debut = round(solde_411_debut + delta_411, 2)
+        solde_411_fin = round(solde_411_fin + delta_411, 2)
+        if start_dt <= e_dt <= end_dt:
+            if (jcode or "").upper() == "VE":
+                ventes_ttc_periode = round(ventes_ttc_periode + delta_411, 2)
+            else:
+                encaissements_411_credits = round(encaissements_411_credits + (float(c or 0.0) - float(d or 0.0)), 2)
     cadrage_encaissements_411 = {
         "solde_411_debut": solde_411_debut,
         "ventes_ttc_periode": ventes_ttc_periode,
         "solde_411_fin": solde_411_fin,
-        "encaissements_ttc_theoriques": encaissements_ttc_theoriques,
+        "encaissements_ttc_theoriques": round(solde_411_debut + ventes_ttc_periode - solde_411_fin, 2),
         "encaissements_411_credits": encaissements_411_credits,
     }
-
-    rates_buckets: Dict[float, dict] = {
-        20.0: {"rate": 20.0, "label": "Taux normal 20 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        13.0: {"rate": 13.0, "label": "Taux Corse pétrole 13 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        10.0: {"rate": 10.0, "label": "Taux intermédiaire 10 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        8.5: {"rate": 8.5, "label": "Taux normal DOM 8,5 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        5.5: {"rate": 5.5, "label": "Taux réduit 5,5 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        2.1: {"rate": 2.1, "label": "Taux particulier 2,1 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        1.75: {"rate": 1.75, "label": "Taux particulier DOM 1,75 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        1.05: {"rate": 1.05, "label": "Taux super-réduit DOM 1,05 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        0.9: {"rate": 0.9, "label": "Taux super-réduit Corse 0,9 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-        0.0: {"rate": 0.0, "label": "Exonéré / Export / Intra 0 %", "base_ht": 0.0, "tva_theorique": 0.0, "tva_comptabilisee": 0.0},
-    }
-
-    def _ensure_bucket(rate_val: float) -> float:
-        r_val = round(float(rate_val), 2)
-        if r_val not in rates_buckets:
-            rates_buckets[r_val] = {
-                "rate": r_val,
-                "label": f"Taux {r_val:g} %",
-                "base_ht": 0.0,
-                "tva_theorique": 0.0,
-                "tva_comptabilisee": 0.0,
-            }
-        return r_val
-
-    tva_collectee_total = 0.0
-    tva_intracom_4452 = 0.0
-    tva_attente_fae_44587 = 0.0
-    tva_attente_fae_cumul = 0.0
-    tva_ded_abs = 0.0
-    tva_ded_immo = 0.0
-    tva_declaree_4455 = 0.0
-    tva_credit_44567 = 0.0
-    tva_acomptes_44581 = 0.0
-    excluded_unpaid_ca = 0.0
-    retained_entries = 0
-    collected_account_nums: set[str] = set()
-
-    for e in all_fy_entries:
-        is_ca3_liq = is_tva_liquidation_entry(e)
-        in_period = start_dt <= e.ecriture_date <= end_dt
-
-        # En mode DEBITS, seules les écritures de la période sont analysées
-        if exig == "DEBITS":
-            if not in_period:
-                continue
-            if is_ca3_liq:
-                # 44551 déjà déclaré / soldes CA3 restent visibles dans tva_deja_declaree_4455 sans fausser la collectée/déductible
-                for l in e.lines:
-                    if str(l.account_num or "").startswith("4455"):
-                        tva_declaree_4455 = round(tva_declaree_4455 + (float(l.credit or 0.0) - float(l.debit or 0.0)), 2)
-                continue
-        else:
-            # Mode ENCAISSEMENTS (CGI art. 269-2-c) :
-            if is_ca3_liq:
-                if in_period:
-                    for l in e.lines:
-                        if str(l.account_num or "").startswith("4455"):
-                            tva_declaree_4455 = round(tva_declaree_4455 + (float(l.credit or 0.0) - float(l.debit or 0.0)), 2)
-                continue
-
-            if e.journal_code == "VE":
-                has_cash = any(str(l.account_num or "").startswith(("512", "53")) for l in e.lines)
-                c411_lines = [l for l in e.lines if str(l.account_num or "").startswith("411")]
-                enc_date: Optional[date] = None
-                if has_cash:
-                    enc_date = e.ecriture_date
-                elif c411_lines and all(bool(str(l.ecriture_let or "").strip()) for l in c411_lines):
-                    cand_dates: List[date] = []
-                    for l in c411_lines:
-                        let_code = str(l.ecriture_let or "").strip()
-                        d_s = let_settlement_dates.get(let_code) or getattr(l, "date_let", None) or e.ecriture_date
-                        cand_dates.append(d_s)
-                    enc_date = max(cand_dates) if cand_dates else None
-
-                if enc_date is None or not (start_dt <= enc_date <= end_dt):
-                    if in_period:
-                        excluded_unpaid_ca = round(
-                            excluded_unpaid_ca + sum(max(0.0, float(l.credit or 0.0) - float(l.debit or 0.0)) for l in e.lines if str(l.account_num or "").startswith("70")),
-                            2,
-                        )
-                    continue
-            elif not in_period:
-                continue
-
-        retained_entries += 1
-        entry_rev_rates: List[float] = []
-        for l in e.lines:
-            acc = str(l.account_num or "")
-            if acc.startswith("70") or (acc.startswith(("71", "72", "75")) and l.tva_rate is not None and float(l.tva_rate) > 0):
-                acc_obj = accounts_by_num.get(acc)
-                r_rev = _infer_revenue_tva_rate(l, acc_obj)
-                if r_rev not in entry_rev_rates:
-                    entry_rev_rates.append(r_rev)
-
-        for l in e.lines:
-            acc = str(l.account_num or "")
-            acc_obj = accounts_by_num.get(acc)
-            if acc.startswith("70") or (acc.startswith(("71", "72", "75")) and l.tva_rate is not None and float(l.tva_rate) > 0):
-                net_ht = round(float(l.credit or 0.0) - float(l.debit or 0.0), 2)
-                rate = _ensure_bucket(_infer_revenue_tva_rate(l, acc_obj))
-                rates_buckets[rate]["base_ht"] = round(rates_buckets[rate]["base_ht"] + net_ht, 2)
-            elif acc.startswith("4457"):
-                collected_account_nums.add(acc)
-                net_tva = round(float(l.credit or 0.0) - float(l.debit or 0.0), 2)
-                tva_collectee_total = round(tva_collectee_total + net_tva, 2)
-                inferred = (
-                    round(float(l.tva_rate), 2)
-                    if l.tva_rate is not None
-                    else _infer_tva_account_rate(acc, l.account_label or (acc_obj.label if acc_obj else ""))
-                )
-                if inferred is None and len(entry_rev_rates) == 1:
-                    inferred = entry_rev_rates[0]
-                rate = _ensure_bucket(inferred if inferred is not None else 20.0)
-                rates_buckets[rate]["tva_comptabilisee"] = round(rates_buckets[rate]["tva_comptabilisee"] + net_tva, 2)
-            elif acc.startswith("4452"):
-                collected_account_nums.add(acc)
-                tva_intracom_4452 = round(tva_intracom_4452 + (float(l.credit or 0.0) - float(l.debit or 0.0)), 2)
-            elif acc.startswith("44587"):
-                net_fae = round(float(l.credit or 0.0) - float(l.debit or 0.0), 2)
-                tva_attente_fae_44587 = round(tva_attente_fae_44587 + net_fae, 2)
-                tva_attente_fae_cumul = round(tva_attente_fae_cumul + net_fae, 2)
-            elif acc.startswith("44562"):
-                tva_ded_immo = round(tva_ded_immo + (float(l.debit or 0.0) - float(l.credit or 0.0)), 2)
-            elif acc.startswith("44566") or acc.startswith("44564"):
-                tva_ded_abs = round(tva_ded_abs + (float(l.debit or 0.0) - float(l.credit or 0.0)), 2)
-            elif acc.startswith("44567"):
-                tva_credit_44567 = round(tva_credit_44567 + (float(l.debit or 0.0) - float(l.credit or 0.0)), 2)
-            elif acc.startswith("44581"):
-                tva_acomptes_44581 = round(tva_acomptes_44581 + (float(l.debit or 0.0) - float(l.credit or 0.0)), 2)
-            elif acc.startswith("4455"):
-                tva_declaree_4455 = round(tva_declaree_4455 + (float(l.credit or 0.0) - float(l.debit or 0.0)), 2)
-
-    by_rate = []
-    total_base = 0.0
-    total_theo = 0.0
-    for r_key in sorted(rates_buckets.keys(), reverse=True):
-        b = rates_buckets[r_key]
-        theo = round(b["base_ht"] * r_key / 100.0, 2)
-        ecart = round(b["tva_comptabilisee"] - theo, 2)
-        b["tva_theorique"] = theo
-        b["ecart"] = ecart
-        total_base = round(total_base + b["base_ht"], 2)
-        total_theo = round(total_theo + theo, 2)
-        if abs(b["base_ht"]) > 0.01 or abs(b["tva_comptabilisee"]) > 0.01 or r_key == 20.0:
-            by_rate.append(b)
-
-    tva_brute_totale = round(tva_collectee_total + tva_intracom_4452, 2)
-    tva_ded_total = round(tva_ded_abs + tva_ded_immo + max(0.0, tva_credit_44567) + max(0.0, tva_acomptes_44581), 2)
-    tva_nette = round(tva_brute_totale - tva_ded_total, 2)
-    ecart_global = round((tva_collectee_total + tva_attente_fae_cumul) - total_theo, 2)
 
     locks = (
         db.query(TvaPeriodLock)
@@ -337,36 +151,28 @@ def compute_periodic_tva_cadrage(
     active_lock = next((lk for lk in locks if lk.period_code == period_code.upper()), None)
 
     return {
-        "period_code": period_code.upper(),
-        "period_label": period_label,
-        "start_date": start_dt.isoformat(),
-        "end_date": end_dt.isoformat(),
-        "exigibilite": exig,
-        "excluded_unpaid_ca": round(excluded_unpaid_ca, 2),
+        "period_code": vat["period_code"],
+        "period_label": vat["period_label"],
+        "start_date": vat["start_date"].isoformat(),
+        "end_date": vat["end_date"].isoformat(),
+        "exigibilite": vat["exigibilite"],
+        "excluded_unpaid_ca": vat["excluded_unpaid_ca"],
         "cadrage_encaissements_411": cadrage_encaissements_411,
-        "entries_count": retained_entries,
-        "collected_account_nums": sorted(collected_account_nums),
+        "warnings": vat["warnings"],
+        "entries_count": vat["entries_count"],
         "by_rate": by_rate,
         "totals": {
-            "ca_ht": total_base,
-            "tva_theorique": total_theo,
-            "tva_collectee": tva_collectee_total,
-            "tva_intracom_due_4452": tva_intracom_4452,
-            "tva_brute_totale": tva_brute_totale,
-            "tva_attente_fae_44587": tva_attente_fae_44587,
-            "ecart_collectee": ecart_global,
-            "tva_deductible_abs": tva_ded_abs,
-            "tva_deductible_immo": tva_ded_immo,
-            "credit_tva_reporte": tva_credit_44567,
-            "acomptes_ca12_44581": tva_acomptes_44581,
-            "tva_deductible_totale": tva_ded_total,
-            "tva_nette_a_payer": max(0.0, tva_nette),
-            "credit_tva_degage": abs(min(0.0, tva_nette)),
-            "tva_deja_declaree_4455": tva_declaree_4455,
-            "tva_collectee_arrondie_euro": _round_euro_half_up(tva_collectee_total),
-            "tva_deductible_arrondie_euro": _round_euro_half_up(tva_ded_total),
-            "tva_nette_a_payer_arrondie_euro": max(0, _round_euro_half_up(max(0.0, tva_nette))),
-            "credit_tva_arrondi_euro": max(0, _round_euro_half_up(abs(min(0.0, tva_nette)))),
+            "ca_ht": vat["ca_ht"],
+            "tva_theorique": vat["tva_theorique"],
+            "tva_collectee": vat["tva_collectee"],
+            "ecart_collectee": vat["ecart_collectee"],
+            "tva_deductible_abs": vat["tva_deductible_abs"],
+            "tva_deductible_immo": vat["tva_deductible_immo"],
+            "credit_tva_reporte": vat["credit_reporte"],
+            "tva_deductible_totale": vat["tva_deductible_totale"],
+            "tva_nette_a_payer": vat["tva_a_payer"],
+            "credit_tva_degage": vat["credit_tva"],
+            "tva_deja_declaree_4455": vat["tva_deja_declaree_4455"],
         },
         "is_locked": active_lock is not None,
         "active_lock": {
@@ -403,6 +209,7 @@ def lock_tva_period(
     exigibilite: str = "DEBITS",
     actor: str = "Cabinet",
 ) -> dict:
+    take_write_lock(db, company_id)
     existing = (
         db.query(TvaPeriodLock)
         .filter(
@@ -483,13 +290,13 @@ def unlock_tva_period(
 # ---------------------------------------------------------------------------
 
 def get_or_create_revision_settings(db: Session, company_id: int) -> CompanyRevisionSetting:
-    s = db.query(CompanyRevisionSetting).filter(CompanyRevisionSetting.company_id == company_id).first()
-    if not s:
-        s = CompanyRevisionSetting(company_id=company_id, materiality_amount=500.0, materiality_pct_ca=1.0)
-        db.add(s)
-        db.commit()
-        db.refresh(s)
-    return s
+    query = db.query(CompanyRevisionSetting).filter(CompanyRevisionSetting.company_id == company_id)
+    return get_or_create(
+        db,
+        company_id,
+        query,
+        lambda: CompanyRevisionSetting(company_id=company_id, materiality_amount=500.0, materiality_pct_ca=1.0),
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload
+from ..actor import current_actor_name
+from ..auth.context import current_user, require_expert_comptable
 from ..database import get_db
 from ..models import (
     AnalyticAllocation,
@@ -33,8 +34,11 @@ from ..models import (
     SupplierOcrRule,
     ThirdParty,
 )
+from ..schemas import ApiModel
 from ..services.crm_billing import (
     compute_aged_balance,
+    ensure_doc_number_free,
+    next_doc_number,
     convert_quote_to_invoice,
     create_credit_note_from_invoice,
     lookup_siren_insee,
@@ -107,7 +111,7 @@ router = APIRouter(prefix="/api", tags=["ZLCompta v3 — Suite Complète Cabinet
 
 
 # === 1. RÉVISION PAR CYCLES & CADRAGE TVA ===
-class RevisionUpdateReq(BaseModel):
+class RevisionUpdateReq(ApiModel):
     status: Optional[str] = None
     reviewer_comment: Optional[str] = None
     client_question: Optional[str] = None
@@ -129,6 +133,9 @@ def api_patch_cycle(
     x_zl_role: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
+    if payload.status == "VALIDE_EC":
+        require_expert_comptable("Validation du cycle")
+    me = current_user()
     return update_revision_cycle(
         db,
         company_id,
@@ -138,12 +145,12 @@ def api_patch_cycle(
         payload.client_question,
         payload.client_answer,
         payload.guide_items,
-        actor_name=(x_zl_actor or "Cabinet").strip(),
-        role=x_zl_role,
+        actor_name=current_actor_name(x_zl_actor),
+        role=me.role if me else x_zl_role,
     )
 
 
-class TvaOdGenerateReq(BaseModel):
+class TvaOdGenerateReq(ApiModel):
     fiscal_year_id: int
     mode: str = "CA3"  # CA3 | REGULARISATION
     period_label: Optional[str] = None
@@ -164,7 +171,7 @@ def api_generate_tva_od(
     x_zl_actor: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    actor = current_actor_name(x_zl_actor)
     return generate_tva_od(
         db=db,
         company_id=company_id,
@@ -178,18 +185,18 @@ def api_generate_tva_od(
     )
 
 
-class RevisionSettingsReq(BaseModel):
+class RevisionSettingsReq(ApiModel):
     materiality_amount: float = 500.0
     materiality_pct_ca: float = 1.0
 
 
-class TvaLockReq(BaseModel):
+class TvaLockReq(ApiModel):
     fiscal_year_id: int
     period_code: str
     exigibilite: str = "DEBITS"
 
 
-class CutoffProrataReq(BaseModel):
+class CutoffProrataReq(ApiModel):
     fiscal_year_id: int
     cutoff_type: str  # CCA | PCA | FNP | FAE
     base_account: str
@@ -203,7 +210,7 @@ class CutoffProrataReq(BaseModel):
     comp_aux_lib: Optional[str] = None
 
 
-class DoubtfulReceivableReq(BaseModel):
+class DoubtfulReceivableReq(ApiModel):
     fiscal_year_id: int
     client_name: str
     amount_ttc: float
@@ -214,7 +221,7 @@ class DoubtfulReceivableReq(BaseModel):
     client_account: str = "411000"
 
 
-class StockVariationReq(BaseModel):
+class StockVariationReq(ApiModel):
     fiscal_year_id: int
     stock_account: str
     initial_stock: float = 0.0
@@ -412,7 +419,7 @@ def api_company_anomalies(company_id: int, fiscal_year_id: int = Query(...), db:
 
 
 # === 2. IMPORT FEC, OD PAIE, LETTRAGE AUTO & RÉIMPUTATION ===
-class PayrollOdReq(BaseModel):
+class PayrollOdReq(ApiModel):
     fiscal_year_id: int
     period_label: str
     od_date: date
@@ -422,7 +429,7 @@ class PayrollOdReq(BaseModel):
     pas_impot_source: float = 0.0
 
 
-class ReclassifyReq(BaseModel):
+class ReclassifyReq(ApiModel):
     fiscal_year_id: int
     from_account: str
     to_account: str
@@ -440,6 +447,7 @@ async def api_import_fec(
     client_roots: str = Form("01,C,CLI,CLT"),
     target_supplier_prefix: str = Form(""),
     target_client_prefix: str = Form(""),
+    keep_validated: bool = Form(False),
     db: Session = Depends(get_db),
 ):
     raw_bytes = await file.read()
@@ -462,6 +470,7 @@ async def api_import_fec(
         client_roots=client_roots,
         target_supplier_prefix=target_supplier_prefix,
         target_client_prefix=target_client_prefix,
+        keep_validated=keep_validated,
     )
 
 
@@ -491,7 +500,7 @@ def api_mass_reclassify(company_id: int, payload: ReclassifyReq, db: Session = D
 
 
 # === 3. OCR FACTURES + VISIONNEUSE PDF + GED ===
-class SupplierOcrRuleReq(BaseModel):
+class SupplierOcrRuleReq(ApiModel):
     siren: str
     supplier_name: str = ""
     default_account_num: str
@@ -499,7 +508,7 @@ class SupplierOcrRuleReq(BaseModel):
     default_tva_rate: float = 20.0
 
 
-class GedBatchBookItem(BaseModel):
+class GedBatchBookItem(ApiModel):
     doc_id: int
     account_num: Optional[str] = None
     journal_code: Optional[str] = "AC"
@@ -514,28 +523,28 @@ class GedBatchBookItem(BaseModel):
     memorize_rule: bool = True
 
 
-class GedBatchBookReq(BaseModel):
+class GedBatchBookReq(ApiModel):
     fiscal_year_id: int
     items: List[GedBatchBookItem]
 
 
-class GedUpdateReq(BaseModel):
+class GedUpdateReq(ApiModel):
     category: Optional[str] = None
     folder: Optional[str] = None
     status: Optional[str] = None
     ocr_data: Optional[dict] = None
 
 
-class GedAttachReq(BaseModel):
+class GedAttachReq(ApiModel):
     entry_id: int
 
 
-class GedDuplicateDecisionReq(BaseModel):
+class GedDuplicateDecisionReq(ApiModel):
     decision: str
     detach_if_linked: bool = False
 
 
-class GedFixDirectionsReq(BaseModel):
+class GedFixDirectionsReq(ApiModel):
     doc_ids: Optional[List[int]] = None
 
 
@@ -718,7 +727,7 @@ def api_fix_ged_directions(
     x_zl_role: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    actor = current_actor_name(x_zl_actor)
     role = (x_zl_role or "EXPERT_COMPTABLE").strip()
     return audit_and_fix_ged_directions(
         db,
@@ -1078,7 +1087,7 @@ def api_book_ged_batch(
     x_zl_role: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    actor = (x_zl_actor or "Claire Moreau (Expert-Comptable)").strip()
+    actor = current_actor_name(x_zl_actor)
     role = (x_zl_role or "EXPERT_COMPTABLE").strip()
     return book_ged_documents_batch(
         db=db,
@@ -1207,7 +1216,7 @@ def api_ged_preview_page(company_id: int, doc_id: int, page_num: int, db: Sessio
 
 
 # === 4. EMPRUNTS / ICNE & ANALYTIQUE / BUDGETS ===
-class LoanCreateReq(BaseModel):
+class LoanCreateReq(ApiModel):
     name: str
     lender: str
     principal: float
@@ -1225,7 +1234,7 @@ class LoanCreateReq(BaseModel):
     custom_schedule: Optional[List[dict]] = None
 
 
-class LoanUpdateReq(BaseModel):
+class LoanUpdateReq(ApiModel):
     name: Optional[str] = None
     lender: Optional[str] = None
     principal: Optional[float] = None
@@ -1244,7 +1253,7 @@ class LoanUpdateReq(BaseModel):
     clear_custom_schedule: bool = False
 
 
-class LeasingCreateReq(BaseModel):
+class LeasingCreateReq(ApiModel):
     name: str
     lessor: str = "Crédit-Bailleur"
     contract_type: str = "MOBILIER"
@@ -1265,7 +1274,7 @@ class LeasingCreateReq(BaseModel):
     custom_schedule: Optional[List[dict]] = None
 
 
-class LeasingUpdateReq(BaseModel):
+class LeasingUpdateReq(ApiModel):
     name: Optional[str] = None
     lessor: Optional[str] = None
     contract_type: Optional[str] = None
@@ -1287,13 +1296,13 @@ class LeasingUpdateReq(BaseModel):
     clear_custom_schedule: bool = False
 
 
-class FecSuggestionsApplyReq(BaseModel):
+class FecSuggestionsApplyReq(ApiModel):
     assets: List[dict] = []
     loans: List[dict] = []
     leasings: List[dict] = []
 
 
-class AnalyticAllocReq(BaseModel):
+class AnalyticAllocReq(ApiModel):
     fiscal_year_id: int
     axis_name: str
     tag_code: str
@@ -1301,7 +1310,7 @@ class AnalyticAllocReq(BaseModel):
     amount: float
 
 
-class BudgetCreateReq(BaseModel):
+class BudgetCreateReq(ApiModel):
     fiscal_year_id: int
     account_num: str
     label: str
@@ -1412,7 +1421,7 @@ def api_add_budget(company_id: int, payload: BudgetCreateReq, db: Session = Depe
 
 
 # === 5. CRM TIERS, FICHE CLIENT 360°, DEVIS -> FACTURE -> AVOIR & BALANCE ÂGÉE ===
-class ThirdPartyReq(BaseModel):
+class ThirdPartyReq(ApiModel):
     party_type: str = "CLIENT"
     code_aux: str
     name: str
@@ -1436,7 +1445,7 @@ class ThirdPartyReq(BaseModel):
     kyc_risk_level: str = "FAIBLE"
 
 
-class ThirdPartyUpdateReq(BaseModel):
+class ThirdPartyUpdateReq(ApiModel):
     party_type: Optional[str] = None
     code_aux: Optional[str] = None
     name: Optional[str] = None
@@ -1488,11 +1497,11 @@ def _serialize_party(p: ThirdParty) -> dict:
     }
 
 
-class CommercialDocReq(BaseModel):
+class CommercialDocReq(ApiModel):
     fiscal_year_id: int
     third_party_id: int
     doc_type: str = "DEVIS"
-    doc_number: str
+    doc_number: str = ""  # vide : numéro suivant de la suite
     issue_date: date
     due_date: date
     description: str
@@ -1594,7 +1603,11 @@ def api_get_third_party_detail(
     q_mov = (
         db.query(EntryLine, JournalEntry)
         .join(JournalEntry)
-        .filter(JournalEntry.company_id == company_id)
+        .options(lazyload(JournalEntry.lines))
+        .filter(
+            JournalEntry.company_id == company_id,
+            EntryLine.account_num.like("401%") | EntryLine.account_num.like("411%"),
+        )
     )
     if fiscal_year_id is not None:
         q_mov = q_mov.filter(JournalEntry.fiscal_year_id == fiscal_year_id)
@@ -1701,7 +1714,12 @@ def api_delete_party(company_id: int, party_id: int, db: Session = Depends(get_d
 def api_create_doc(company_id: int, payload: CommercialDocReq, db: Session = Depends(get_db)):
     tva = round(payload.amount_ht * (payload.tva_rate / 100.0), 2)
     ttc = round(payload.amount_ht + tva, 2)
-    d = CommercialDoc(company_id=company_id, amount_tva=tva, amount_ttc=ttc, **payload.model_dump())
+    if payload.doc_type not in ("DEVIS", "FACTURE"):
+        raise HTTPException(status_code=400, detail="Type de document inconnu : DEVIS ou FACTURE.")
+    data = payload.model_dump()
+    data["doc_number"] = payload.doc_number.strip() or next_doc_number(db, company_id, payload.doc_type, payload.issue_date)
+    ensure_doc_number_free(db, company_id, payload.doc_type, data["doc_number"])
+    d = CommercialDoc(company_id=company_id, amount_tva=tva, amount_ttc=ttc, **data)
     db.add(d)
     db.commit()
     db.refresh(d)
@@ -1729,7 +1747,7 @@ def api_remind_doc(company_id: int, doc_id: int, db: Session = Depends(get_db)):
 
 
 # === 6. NDF / IK, MULTI-DEVISES (476/477), CONSOLIDATION & LAB / KYC ===
-class ExpenseReq(BaseModel):
+class ExpenseReq(ApiModel):
     fiscal_year_id: int
     employee_name: str
     report_date: date
@@ -1742,7 +1760,7 @@ class ExpenseReq(BaseModel):
     tva_recoverable: float = 0.0
 
 
-class FxOpReq(BaseModel):
+class FxOpReq(ApiModel):
     fiscal_year_id: int
     op_type: str = "CREANCE_CLIENT"
     reference: str
@@ -1753,7 +1771,7 @@ class FxOpReq(BaseModel):
     closing_rate: float
 
 
-class LabUpdateReq(BaseModel):
+class LabUpdateReq(ApiModel):
     beneficial_owner: str
     rbe_verified: bool = True
     pep_exposed: bool = False
@@ -1940,17 +1958,26 @@ def api_lab_pdf(company_id: int, db: Session = Depends(get_db)):
     if not company:
         raise HTTPException(status_code=404, detail="Dossier introuvable.")
     lab = get_or_create_lab(db, company_id)
+    evaluated = lab.vigilance_level != "A_EVALUER"
+
+    def finding(value: str) -> str:
+        return value if evaluated else "À évaluer"
+
     pdf = build_table_pdf(
         title="FICHE DE VIGILANCE LAB / KYC (NORME OEC)",
-        subtitle=f"Niveau de vigilance : {lab.vigilance_level} • Score de risque : {lab.risk_score} / 100",
+        subtitle=(
+            f"Niveau de vigilance : {lab.vigilance_level} • Score de risque : {lab.risk_score} / 100"
+            if evaluated
+            else "Questionnaire à remplir par le cabinet"
+        ),
         company_header=f"{company.name} • SIREN {company.siren} • APE {company.ape_code}",
         headers=["Critère LAB / TRACFIN", "Constatation"],
         rows=[
-            ["Bénéficiaire(s) effectif(s) (RBE)", lab.beneficial_owner],
+            ["Bénéficiaire(s) effectif(s) (RBE)", lab.beneficial_owner or "À renseigner"],
             ["Vérification Registre RBE", "Vérifié ✓" if lab.rbe_verified else "Non vérifié"],
-            ["Personne Politiquement Exposée (PPE)", "OUI (Alerte)" if lab.pep_exposed else "Non"],
-            ["Exposition pays à risque GAFI", "OUI (Alerte)" if lab.high_risk_country else "Non"],
-            ["Activité à fort volume d'espèces", "OUI" if lab.cash_intensive else "Non"],
+            ["Personne Politiquement Exposée (PPE)", finding("OUI (Alerte)" if lab.pep_exposed else "Non")],
+            ["Exposition pays à risque GAFI", finding("OUI (Alerte)" if lab.high_risk_country else "Non")],
+            ["Activité à fort volume d'espèces", finding("OUI" if lab.cash_intensive else "Non")],
             ["Observations du Cabinet", lab.notes],
         ],
     )
@@ -1958,7 +1985,7 @@ def api_lab_pdf(company_id: int, db: Session = Depends(get_db)):
 
 
 # === ENDPOINTS INTERACTIFS RÉVISION COMPTE PAR COMPTE, EMPRUNTS & CONSOLIDATION ===
-class AccountRevisionReq(BaseModel):
+class AccountRevisionReq(ApiModel):
     status: Optional[str] = None
     note: Optional[str] = None
     client_question: Optional[str] = None
@@ -1966,11 +1993,11 @@ class AccountRevisionReq(BaseModel):
     reviewed_by: Optional[str] = None
 
 
-class ReclassifyLineReq(BaseModel):
+class ReclassifyLineReq(ApiModel):
     new_account_num: str
 
 
-class RevisionOdReq(BaseModel):
+class RevisionOdReq(ApiModel):
     fiscal_year_id: int
     od_type: str  # CCA, PCA, FNP, FAE, PROVISION, RECLASSEMENT
     account_num: str
@@ -2004,7 +2031,9 @@ def api_patch_account_revision(
     x_zl_role: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    actor = (payload.reviewed_by or x_zl_actor or "Claire Moreau (EC)").strip()
+    if payload.status == "VALIDE_EC":
+        require_expert_comptable("Validation du compte")
+    me = current_user()
     return update_account_revision_state(
         db,
         company_id,
@@ -2014,7 +2043,7 @@ def api_patch_account_revision(
         note=payload.note,
         client_question=payload.client_question,
         client_answer=payload.client_answer,
-        reviewed_by=actor,
+        reviewed_by=me.full_name if me else (payload.reviewed_by or x_zl_actor or ""),
         comp_aux_num=comp_aux_num,
         role=x_zl_role,
     )

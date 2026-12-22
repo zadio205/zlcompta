@@ -210,7 +210,7 @@ def test_m2_journals_crud_ecriture_num_guards_404000_extourne_and_ged_detach():
         docs_after = client.get(f"/api/companies/{cid}/v3/ged").json()
         d_after = next(d for d in docs_after if d["id"] == doc_id)
         assert d_after["linked_entry_id"] is None
-        assert d_after["status"] == "A_VALIDER"
+        assert d_after["status"] == "A_TRAITER"
 
         # Recréer une écriture dans PAIE : son EcritureNum ne doit pas réutiliser num1 ni num2
         e3 = client.post(
@@ -561,13 +561,23 @@ def test_m4_statements_caf_13_14_fec_sanitize_and_closing_rules():
         pc_ok = client.get(f"/api/companies/{cid}/fiscal-years/{fy_id}/pre-close").json()
         assert pc_ok["can_close"] is True
 
-        # Clôture directe (affectation de la perte -> 119000 D / 129000 C)
+        # Clôture puis affectation explicite du résultat (perte -> 119000 D / 129000 C)
+        from datetime import date as _date
+        from app.services.closing import allocate_result
         db = SessionLocal()
         try:
-            closed_res = close_fiscal_year_and_open_next(db, cid, fy_id, reserve_legale_pct=5.0, dividendes_amount=0.0)
+            closed_res = close_fiscal_year_and_open_next(db, cid, fy_id)
             next_fy_id = closed_res["next_fiscal_year_id"]
+            allocate_result(
+                db,
+                cid,
+                fy_id,
+                assembly_date=_date.fromisoformat(closed_res["next_start_date"]),
+                reserve_legale_pct=5.0,
+                dividendes_amount=0.0,
+            )
             next_entries = db.query(JournalEntry).filter(JournalEntry.fiscal_year_id == next_fy_id).all()
-            aff_entry = next((e for e in next_entries if e.piece_ref.startswith("AGO-")), None)
+            aff_entry = next((e for e in next_entries if e.piece_ref.startswith(("AFF-", "AGO-"))), None)
             assert aff_entry is not None
             aff_accs = {l.account_num: (l.debit, l.credit) for l in aff_entry.lines}
             assert aff_accs["119000"][0] == 2500.0
@@ -575,7 +585,7 @@ def test_m4_statements_caf_13_14_fec_sanitize_and_closing_rules():
         finally:
             db.close()
 
-        # Doublon EcritureNum détecté en erreur DGFiP
+        # Doublon EcritureNum : bloqué par la contrainte unique sur les écritures validées, et détecté par generate_fec
         comp2, fy2 = _create_company(client, "SAS M4 Doublon FEC", "72345605")
         c2id, fy2_id = comp2["id"], fy2["id"]
         for ref in ("D1", "D2"):
@@ -587,7 +597,7 @@ def test_m4_statements_caf_13_14_fec_sanitize_and_closing_rules():
                     "ecriture_date": f"{fy2['millesime']}-01-10",
                     "piece_ref": ref,
                     "label": ref,
-                    "validate_immediately": True,
+                    "validate_immediately": False,
                     "lines": [
                         {"account_num": "606000", "line_label": ref, "debit": 10.0, "credit": 0.0},
                         {"account_num": "512000", "line_label": ref, "debit": 0.0, "credit": 10.0},

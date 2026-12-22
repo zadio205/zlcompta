@@ -11,11 +11,11 @@ from datetime import date
 from typing import Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..database import get_db
+from ..auth.context import current_user
 from ..models import Company, FacturXInvoice, FiscalYear, FixedAsset, LocalUser, TaxFormAdjustment
-from ..schemas import FacturXImportXMLRequest, FixedAssetUpdate
+from ..schemas import ApiModel, FacturXImportXMLRequest, FixedAssetUpdate
 from ..services.accounting import compute_financial_statements, compute_general_ledger, compute_trial_balance
 from ..services.assets import (
     derive_depreciation_account,
@@ -25,25 +25,25 @@ from ..services.assets import (
     import_assets_from_tabular_file,
     is_non_depreciable_account,
 )
+from ..services.closing import allocate_result, check_pre_closing, close_fiscal_year_and_open_next
 from ..services.continuous import run_auto_depreciation
-from ..services.closing import check_pre_closing, close_fiscal_year_and_open_next
 from ..services.edi import compute_liasse_fiscale, compute_tva_declaration
 from ..services.facturx import import_facturx_xml
 from ..services.pdf_engine import _eur, build_facturx_hybrid_pdf, build_table_pdf, extract_facturx_from_pdf
-from ..services.tax_forms import compute_all_tax_forms
+from ..services.tax_forms import compute_all_tax_forms, get_or_create_adjustment
 
 router = APIRouter(prefix="/api", tags=["ZLCompta v2 — PDF, Immo, Fiscalité Complète, Clôture & Rôles"])
 
 
-class AssetDisposalRequest(BaseModel):
+class AssetDisposalRequest(ApiModel):
     fiscal_year_id: int
     disposal_date: date
     disposal_price: float = 0.0
     disposal_type: str = "CESSION"
-    tva_rate: float = 20.0
+    tva_rate: Optional[float] = None  # None : taux normal du dossier
 
 
-class TaxAdjustmentUpdate(BaseModel):
+class TaxAdjustmentUpdate(ApiModel):
     reintegrations_fiscales: float = 0.0
     deductions_fiscales: float = 0.0
     deficits_anterieurs: float = 0.0
@@ -58,20 +58,21 @@ class TaxAdjustmentUpdate(BaseModel):
     cadeaux_clients: float = 0.0
 
 
-class CloseYearRequest(BaseModel):
-    reserve_legale_pct: float = 5.0
+class AllocateResultRequest(ApiModel):
+    assembly_date: date
     dividendes_amount: float = 0.0
+    reserve_legale_pct: float = 5.0
 
 
 # --- Rôles Locaux & Paramètres de Profil (avec photo de profil) ---
-class LocalUserUpdateRequest(BaseModel):
+class LocalUserUpdateRequest(ApiModel):
     full_name: Optional[str] = None
     role: Optional[str] = None
     email: Optional[str] = None
     avatar_url: Optional[str] = None
 
 
-class LocalUserCreateRequest(BaseModel):
+class LocalUserCreateRequest(ApiModel):
     full_name: str
     role: str = "COLLABORATEUR"
     email: str = ""
@@ -100,6 +101,16 @@ def update_local_user(user_id: int, payload: LocalUserUpdateRequest, db: Session
     u = db.query(LocalUser).filter(LocalUser.id == user_id).first()
     if not u:
         raise HTTPException(status_code=404, detail="Profil utilisateur introuvable.")
+    me = current_user()
+    if me is not None:
+        if not me.is_admin:
+            if me.id != u.id:
+                raise HTTPException(status_code=403, detail="Vous ne pouvez modifier que votre propre profil.")
+            # Le nom et le rôle signent la piste d'audit : seul l'expert-comptable les change.
+            payload = payload.model_copy(update={"full_name": None, "role": None})
+        else:
+            # Le rôle se change dans « Comptes du cabinet », qui vérifie qu'il reste un expert-comptable actif.
+            payload = payload.model_copy(update={"role": None})
     if payload.full_name is not None:
         clean_name = payload.full_name.strip()
         if not clean_name:
@@ -267,14 +278,7 @@ def asset_delete(
 @router.post("/companies/{company_id}/assets/{asset_id}/dispose")
 def asset_dispose(company_id: int, asset_id: int, payload: AssetDisposalRequest, db: Session = Depends(get_db)):
     return dispose_fixed_asset(
-        db,
-        company_id,
-        asset_id,
-        payload.fiscal_year_id,
-        payload.disposal_date,
-        payload.disposal_price,
-        payload.disposal_type,
-        tva_rate=payload.tva_rate,
+        db, company_id, asset_id, payload.fiscal_year_id, payload.disposal_date, payload.disposal_price, payload.disposal_type, payload.tva_rate
     )
 
 
@@ -371,14 +375,7 @@ def get_tax_forms(company_id: int, fiscal_year_id: int = Query(...), db: Session
 
 @router.put("/companies/{company_id}/tax-forms/adjustments")
 def update_tax_adjustments(company_id: int, fiscal_year_id: int = Query(...), payload: TaxAdjustmentUpdate = ..., db: Session = Depends(get_db)):
-    adj = (
-        db.query(TaxFormAdjustment)
-        .filter(TaxFormAdjustment.company_id == company_id, TaxFormAdjustment.fiscal_year_id == fiscal_year_id)
-        .first()
-    )
-    if not adj:
-        adj = TaxFormAdjustment(company_id=company_id, fiscal_year_id=fiscal_year_id)
-        db.add(adj)
+    adj = get_or_create_adjustment(db, company_id, fiscal_year_id)
     for k, v in payload.model_dump().items():
         setattr(adj, k, v)
     db.commit()
@@ -534,8 +531,7 @@ def get_pre_close(company_id: int, fiscal_year_id: int, db: Session = Depends(ge
 def post_close_year(
     company_id: int,
     fiscal_year_id: int,
-    payload: CloseYearRequest,
-    x_zl_actor: str = Header(default="Claire Moreau (EC)", alias="X-ZL-Actor"),
+    x_zl_actor: Optional[str] = Header(default=None, alias="X-ZL-Actor"),
     x_zl_role: str = Header(default="EXPERT_COMPTABLE", alias="X-ZL-Role"),
     db: Session = Depends(get_db),
 ):
@@ -543,8 +539,25 @@ def post_close_year(
         db,
         company_id,
         fiscal_year_id,
-        reserve_legale_pct=payload.reserve_legale_pct,
-        dividendes_amount=payload.dividendes_amount,
         actor_name=x_zl_actor,
+        actor_role=x_zl_role,
+    )
+
+
+@router.post("/companies/{company_id}/fiscal-years/{fiscal_year_id}/allocate-result")
+def post_allocate_result(
+    company_id: int,
+    fiscal_year_id: int,
+    payload: AllocateResultRequest,
+    x_zl_role: str = Header(default="EXPERT_COMPTABLE", alias="X-ZL-Role"),
+    db: Session = Depends(get_db),
+):
+    return allocate_result(
+        db,
+        company_id,
+        fiscal_year_id,
+        assembly_date=payload.assembly_date,
+        dividendes_amount=payload.dividendes_amount,
+        reserve_legale_pct=payload.reserve_legale_pct,
         actor_role=x_zl_role,
     )

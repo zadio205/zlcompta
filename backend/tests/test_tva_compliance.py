@@ -132,7 +132,7 @@ def test_tva_post_ca3_liquidation_not_zeroed_across_engines():
             assert per["totals"]["tva_deja_declaree_4455"] == 100.0
             assert per["totals"]["ecart_collectee"] == 0.0
 
-            decl = compute_tva_declaration(db, co.id, fy.id)
+            decl = compute_tva_declaration(db, co.id, fy.id, period_code="ANNUEL")
             assert decl["tva_collectee"] == 200.0
             assert decl["tva_deductible"] == 100.0
             assert decl["tva_a_payer"] == 100.0
@@ -368,12 +368,12 @@ def test_edificas_dom_corse_export_arithmetic_and_forensic():
             db.commit()
 
             # 1. EDIFICAS DOM + Export + Arithmétique
-            edi = EdificasBuilderService().build_tva_edi(db, co.id, fy.id)
+            edi = EdificasBuilderService().build_tva_edi(db, co.id, fy.id, period_code="ANNUEL")
             pedi_dict = edi["zones_ca3"]
             assert pedi_dict["FM"] == 1000.0  # DOM 8.5% Base
             assert pedi_dict["GM"] == 85.0    # DOM 8.5% TVA
-            assert pedi_dict["DA"] == 500.0   # Export hors UE
-            assert pedi_dict["GH"] == 85.0 + 20.0 + 6.0  # 100 * 5.5% = 5.50 -> arrondi euro DGFiP = 6 €
+            assert pedi_dict["DB"] == 500.0   # Export / exonéré 0% (zone E2 unifiée)
+            assert pedi_dict["GH"] == 85.0 + 25.50  # Total général TVA brute collectée
             assert edi["validation_report"]["is_valid"] is True
             assert edi["syntax_check"]["valid"] is True
 

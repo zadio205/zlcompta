@@ -21,7 +21,6 @@ import pytest
 _TMP_DIR = tempfile.mkdtemp(prefix="zl_palier2_test_")
 os.environ["ZLCOMPTA_DATA_DIR"] = _TMP_DIR
 os.environ["ZLCOMPTA_VEILLE_AUTO"] = "0"
-os.environ["ZLCOMPTA_SEED_DEMO"] = "0"
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
@@ -244,11 +243,21 @@ def test_revision_workflow_suspense_pack_and_closing_precheck():
     try:
         co, fy = _create_test_dossier(db, "0000002")
 
-        # 1. Facture client ancienne (> 1 an) non soldée -> créances douteuses
+        # 1. Facture client ancienne (> 1 an) non soldée -> créances douteuses (rattachée à l'exercice 2024)
+        fy_2024 = FiscalYear(
+            company_id=co.id,
+            label="Exercice 2024",
+            millesime=2024,
+            start_date=date(2024, 1, 1),
+            end_date=date(2024, 12, 31),
+            pcg_version="PCG 2014",
+        )
+        db.add(fy_2024)
+        db.flush()
         create_journal_entry(
             db, co.id,
             JournalEntryCreate(
-                fiscal_year_id=fy.id,
+                fiscal_year_id=fy_2024.id,
                 journal_code="VE",
                 ecriture_date=date(2024, 6, 1),
                 piece_ref="FV-OLD-01",

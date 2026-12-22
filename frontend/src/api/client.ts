@@ -1,12 +1,22 @@
+import type { AuthStatus, DataCheckupReport, ServerAccount } from '../types'
+
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
   ((import.meta as any).env?.PROD ? '/api' : 'http://127.0.0.1:8000/api')
 
-let currentActor = { name: 'Claire Moreau (Expert-Comptable)', role: 'EXPERT_COMPTABLE' }
+/** Émis quand le serveur du cabinet demande de se reconnecter. */
+export const AUTH_REQUIRED_EVENT = 'zl-auth-required'
+
+let currentActor = { name: '', role: '' }
 
 export function setApiActor(name: string, role: string) {
-  currentActor = { name, role }
+  // Un en-tête HTTP n'accepte que le latin-1 : les autres caractères sont remplacés
+  currentActor = { name: name.replace(/[^\x20-\xff]/g, '?'), role }
 }
+
+/** Nombre d'enregistrements faits depuis l'ouverture : les écrans calculés s'en servent pour savoir s'ils sont à jour. */
+let writes = 0
+export const writesCount = () => writes
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const isFormData = options?.body instanceof FormData
@@ -19,8 +29,12 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers })
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }))
+    if (err.code === 'auth_required' || err.code === 'password_change_required') {
+      window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT))
+    }
     throw new Error(err.detail || `Erreur HTTP ${res.status}`)
   }
+  if (options?.method && options.method !== 'GET') writes += 1
   return res.json()
 }
 
@@ -74,6 +88,23 @@ export const api = {
     }),
   rejectAiWorkflowProposal: (proposalId: number) =>
     request<any>(`/ai/workflows/proposals/${proposalId}/reject`, { method: 'POST' }),
+
+  // Mode serveur cabinet : connexion et comptes
+  getAuthStatus: () => request<AuthStatus>('/auth/status'),
+  setupServer: (data: { code: string; username: string; full_name: string; email: string; password: string }) =>
+    request<any>('/auth/setup', { method: 'POST', body: JSON.stringify(data) }),
+  login: (username: string, password: string) =>
+    request<any>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
+  logout: () => request<any>('/auth/logout', { method: 'POST' }),
+  changePassword: (current_password: string, new_password: string) =>
+    request<any>('/auth/password', { method: 'POST', body: JSON.stringify({ current_password, new_password }) }),
+  listAccountsServer: () => request<ServerAccount[]>('/auth/users'),
+  createAccountServer: (data: { username: string; full_name: string; email: string; role: string; all_dossiers: boolean; company_ids: number[] }) =>
+    request<any>('/auth/users', { method: 'POST', body: JSON.stringify(data) }),
+  updateAccountServer: (userId: number, data: { role?: string; is_active?: boolean; all_dossiers?: boolean; company_ids?: number[] }) =>
+    request<any>(`/auth/users/${userId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  resetAccountPasswordServer: (userId: number) =>
+    request<any>(`/auth/users/${userId}/reset-password`, { method: 'POST' }),
   // Serveur MCP (connecteur assistants IA)
   getMcpInfo: () => request<any>('/mcp/info'),
   listMcpTokens: () => request<any[]>('/mcp/tokens'),
@@ -185,8 +216,10 @@ export const api = {
     request<any>(`/companies/${companyId}/fec/validate?fiscal_year_id=${fyId}`),
   getPreClose: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/fiscal-years/${fyId}/pre-close`),
-  closeFiscalYear: (companyId: number, fyId: number, data: any) =>
-    request<any>(`/companies/${companyId}/fiscal-years/${fyId}/close`, { method: 'POST', body: JSON.stringify(data) }),
+  closeFiscalYear: (companyId: number, fyId: number) =>
+    request<any>(`/companies/${companyId}/fiscal-years/${fyId}/close`, { method: 'POST' }),
+  allocateResult: (companyId: number, fyId: number, data: { assembly_date: string; dividendes_amount: number }) =>
+    request<any>(`/companies/${companyId}/fiscal-years/${fyId}/allocate-result`, { method: 'POST', body: JSON.stringify(data) }),
 
   // Assets & 5 PDFs
   getAssetsFull: (companyId: number, fyId: number) =>
@@ -261,11 +294,11 @@ export const api = {
     request<any>(`/companies/${companyId}/banking/connections/${connId}/sync`, { method: 'POST' }),
   unreconcileBankTx: (companyId: number, txId: number) =>
     request<any>(`/companies/${companyId}/banking/transactions/${txId}/unreconcile`, { method: 'POST' }),
-  importBankStatement: (companyId: number, formatType: string, file: File, connectionId?: number) => {
+  importBankStatement: (companyId: number, formatType: string, file: File, bankAccount = '512000', connectionId?: number) => {
     const fd = new FormData()
     fd.append('file', file)
     const connQ = connectionId ? `&connection_id=${connectionId}` : ''
-    return request<any>(`/companies/${companyId}/banking/import-statement?format_type=${formatType}${connQ}`, {
+    return request<any>(`/companies/${companyId}/banking/import-statement?format_type=${formatType}&bank_account=${encodeURIComponent(bankAccount)}${connQ}`, {
       method: 'POST',
       body: fd,
     })
@@ -290,8 +323,11 @@ export const api = {
   },
 
   // EDI & Full Tax Forms
-  getTva: (companyId: number, fyId: number) =>
-    request<any>(`/companies/${companyId}/edi/tva?fiscal_year_id=${fyId}`),
+  getTva: (companyId: number, fyId: number, periodCode = '', exigibilite = 'DEBITS') =>
+    request<any>(
+      `/companies/${companyId}/edi/tva?fiscal_year_id=${fyId}&exigibilite=${exigibilite}` +
+        (periodCode ? `&period_code=${encodeURIComponent(periodCode)}` : '')
+    ),
   getTaxForms: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/tax-forms?fiscal_year_id=${fyId}`),
   updateTaxAdjustments: (companyId: number, fyId: number, data: any) =>
@@ -621,6 +657,7 @@ export const api = {
     documents?: File[]
     attachDocuments?: boolean
     reuseExistingCompany?: boolean
+    keepValidated?: boolean
     thirdPartyMode?: 'AUTO_NORMALIZE' | 'COLLECTIVE_ONLY' | 'KEEP_RAW'
     supplierRoots?: string
     clientRoots?: string
@@ -642,6 +679,7 @@ export const api = {
     fd.append('fec_file', params.fecFile)
     fd.append('attach_documents', String(params.attachDocuments ?? true))
     fd.append('reuse_existing_company', String(params.reuseExistingCompany ?? false))
+    fd.append('keep_validated', String(params.keepValidated ?? false))
     if (params.thirdPartyMode) fd.append('third_party_mode', params.thirdPartyMode)
     if (params.supplierRoots !== undefined) fd.append('supplier_roots', params.supplierRoots)
     if (params.clientRoots !== undefined) fd.append('client_roots', params.clientRoots)
@@ -675,12 +713,14 @@ export const api = {
       clientRoots?: string
       targetSupplierPrefix?: string
       targetClientPrefix?: string
+      keepValidated?: boolean
     }
   ) => {
     const fd = new FormData()
     fd.append('file', file)
     const attach = Boolean(options?.attachDocuments && options?.documents && options.documents.length > 0)
     fd.append('attach_documents', String(attach))
+    fd.append('keep_validated', String(options?.keepValidated ?? false))
     if (options?.thirdPartyMode) fd.append('third_party_mode', options.thirdPartyMode)
     if (options?.supplierRoots !== undefined) fd.append('supplier_roots', options.supplierRoots)
     if (options?.clientRoots !== undefined) fd.append('client_roots', options.clientRoots)
@@ -1090,6 +1130,9 @@ export const api = {
   getSystemInfo: () => request<any>('/system/info'),
   getDossiersStorage: () => request<any>('/system/dossiers/storage'),
   migrateDossiersStorage: () => request<any>('/system/dossiers/migrate-storage', { method: 'POST' }),
+  getDataCheckup: () => request<DataCheckupReport>('/system/data-checkup'),
+  cleanDataCheckup: () =>
+    request<DataCheckupReport & { safety_backup: string }>('/system/data-checkup/clean', { method: 'POST' }),
   seedDemoCompanies: () => request<any>('/system/seed-demo', { method: 'POST' }),
   createLocalBackup: () => request<any>('/system/backup/create-local', { method: 'POST' }),
   getBackupDownloadUrl: (format: 'zip' | 'db' = 'zip') => `${API_BASE}/system/backup/download?format=${format}`,
@@ -1429,12 +1472,13 @@ export const api = {
   getOcrStatus: () => request<any>('/ai/ocr-status'),
 }
 
+const EUR = new Intl.NumberFormat('fr-FR', {
+  style: 'currency',
+  currency: 'EUR',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+
 export function fmtEur(val: number | undefined | null): string {
-  const n = val ?? 0
-  return new Intl.NumberFormat('fr-FR', {
-    style: 'currency',
-    currency: 'EUR',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(n)
+  return EUR.format(val || 0) // -0 s'affiche 0
 }

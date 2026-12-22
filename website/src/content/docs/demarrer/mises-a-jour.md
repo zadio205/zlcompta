@@ -3,7 +3,7 @@ title: "Mettre à jour en 1 clic"
 description: "Comment ZLCompta détecte, vérifie et installe une nouvelle version sur macOS et Windows."
 since: v0.0.1
 sidebar:
-  order: 4
+  order: 5
 ---
 
 Une fois installée (**Applications** sur macOS ou `%LOCALAPPDATA%\Programs\ZLCompta` sur Windows), ZLCompta vérifie automatiquement au démarrage s'il existe une nouvelle version sur GitHub Releases.
@@ -16,7 +16,7 @@ Une fois installée (**Applications** sur macOS ou `%LOCALAPPDATA%\Programs\ZLCo
 ## Ce qui se passe pendant la mise à jour
 
 1. L'application télécharge la nouvelle version correspondant à votre système (`.dmg` sur macOS, `*-Windows-x64-Setup.exe` sur Windows).
-2. Elle vérifie l'empreinte **SHA-256** du fichier publié avec la version.
+2. Elle vérifie l'empreinte **SHA-256** du fichier publié avec la version. Si cette empreinte est absente ou différente, rien n'est installé.
 3. Elle remplace l'application (en mode silencieux via Inno Setup sur Windows) **sans toucher à vos données**, puis redémarre automatiquement.
 
 :::note
