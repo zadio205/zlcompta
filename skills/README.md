@@ -7,6 +7,16 @@ le [connecteur IA](../docs/MCP.md). Le skill décrit la méthode, ZLCompta fait 
 |---|---|---|
 | [`zlcompta-lettrage`](zlcompta-lettrage/SKILL.md) | Lettrer 401, 411 et 471 sans forcer les cas douteux | saisie |
 | [`zlcompta-pointage`](zlcompta-pointage/SKILL.md) | Pointer le 512 avec le relevé et prouver l'écart | révision (+ saisie pour les frais oubliés) |
+| [`zlcompta-suspens-471`](zlcompta-suspens-471/SKILL.md) | Apurer le compte d'attente, preuve à l'appui | saisie, révision |
+| [`zlcompta-pieces-manquantes`](zlcompta-pieces-manquantes/SKILL.md) | Lister les justificatifs absents et préparer la demande au client | lecture (+ saisie pour rattacher, révision pour la question) |
+| [`zlcompta-saisie-factures`](zlcompta-saisie-factures/SKILL.md) | Saisir en brouillard les factures de la GED, sans doublon | saisie |
+| [`zlcompta-relances`](zlcompta-relances/SKILL.md) | Balance âgée et relances clients | lecture (+ révision pour la note) |
+| [`zlcompta-controle-tva`](zlcompta-controle-tva/SKILL.md) | Taux, cadrage et TVA déductible à risque | lecture (+ révision pour la note) |
+| [`zlcompta-revision-cycle`](zlcompta-revision-cycle/SKILL.md) | Réviser un cycle et documenter les conclusions | révision |
+| [`zlcompta-inventaire`](zlcompta-inventaire/SKILL.md) | CCA, FNP, FAE, PCA et extournes | saisie |
+| [`zlcompta-controle-cloture`](zlcompta-controle-cloture/SKILL.md) | Dire si le dossier est prêt à clôturer, sans rien modifier | lecture |
+
+Pas de skill pour les immobilisations, les emprunts, la liasse, l'EDI, le FEC et la paie : le connecteur n'a pas encore d'outil pour ces missions.
 
 ## Installer
 

@@ -149,3 +149,26 @@ def test_pointage_refused_on_closed_year(mcp):
         with SessionLocal() as db:
             db.get(FiscalYear, s.fid).is_closed = False
             db.commit()
+
+
+def test_saisie_factures_attaches_document_once(mcp):
+    s = mcp
+    r = s.api.post(f"/api/companies/{s.cid}/v3/ged/upload", params={"fiscal_year_id": s.fid}, files={"file": ("facture.txt", b"FACTURE ACH-003", "text/plain")})
+    assert r.status_code == 200, r.text
+    piece = _ok(s.call("lister_pieces", company_id=s.cid))["pieces"][0]["piece_id"]
+    first, other = _line(s, "ACH-003")["entry_id"], _line(s, "ACH-004")["entry_id"]
+    assert _ok(s.call("rattacher_piece", company_id=s.cid, piece_id=piece, ecriture_id=first))["statut"] == "RATTACHEE"
+    ok, err = s.call("rattacher_piece", company_id=s.cid, piece_id=piece, ecriture_id=other)
+    assert not ok and "justifie déjà" in err
+    assert _ok(s.call("detail_ecriture", company_id=s.cid, ecriture_id=first))["pieces_ged"][0]["piece_id"] == piece
+    assert _line(s, "ACH-003")["ged_doc_id"] == piece
+
+
+def test_inventaire_accrual_and_reversal_cancel_out(mcp):
+    s = mcp
+    next_year = next(f["id"] for c in s.api.get("/api/companies").json() if c["id"] == s.cid for f in c["fiscal_years"] if f["millesime"] == 2026)
+    for fid, day, debit, credit in ((s.fid, "2025-12-31", "486000", "616000"), (next_year, "2026-01-01", "616000", "486000")):
+        _ok(s.call("saisir_ecriture", company_id=s.cid, fiscal_year_id=fid, journal="OD", date_ecriture=day, piece_ref="CCA", libelle="CCA", lignes=[
+            {"compte": debit, "libelle": "CCA", "debit": 1611.78}, {"compte": credit, "libelle": "CCA", "credit": 1611.78}]))
+    solde = [_ok(s.call("balance_generale", company_id=s.cid, fiscal_year_id=fid, compte_prefixe="486"))["lignes"][0]["solde_net"] for fid in (s.fid, next_year)]
+    assert solde == [1611.78, -1611.78]

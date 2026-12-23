@@ -98,12 +98,13 @@ publique, servie **à la racine d'un sous-domaine** (ex. `https://mcp.moncabinet
 | révision | `pointer_lignes` | Pointer / dépointer des lignes |
 | révision | `ajouter_note_dossier` | Note interne sur le dossier |
 | saisie | `saisir_ecriture` | Écriture en brouillard, contrôle partie double, mode simulation |
+| saisie | `rattacher_piece` | Rattache une pièce GED à l'écriture qu'elle justifie |
 | saisie | `lettrer`, `delettrer` | Lettrage / délettrage |
 | saisie | `rapprocher_operation_bancaire` | Comptabilise une opération bancaire importée (journal BQ) |
 
 Deux *prompts* sont fournis : `reviser_compte` et `apurer_471`.
 
-Des modes d'emploi par mission (lettrage, pointage bancaire…) sont fournis dans [`skills/`](https://github.com/zadio205/zlcompta/tree/main/skills).
+Des modes d'emploi par mission (lettrage, pointage bancaire, suspens 471, TVA, révision, clôture…) sont fournis dans [`skills/`](https://github.com/zadio205/zlcompta/tree/main/skills).
 
 ## 5. Connecter chaque assistant
 

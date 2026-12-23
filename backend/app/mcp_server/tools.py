@@ -786,6 +786,31 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
 
         return _run("saisir_ecriture", SCOPE_SAISIE, company_id, args, fn)
 
+    @mcp.tool(title="Rattacher une pièce à une écriture", annotations=WRITE)
+    def rattacher_piece(company_id: int, piece_id: int, ecriture_id: int) -> dict:
+        """Rattache une pièce de la GED (lister_pieces) à l'écriture qu'elle justifie : elle n'est plus à traiter.
+        Refusé si la pièce justifie déjà une autre écriture ou si l'exercice est clôturé."""
+        args = {"company_id": company_id, "piece_id": piece_id, "ecriture_id": ecriture_id}
+
+        def fn(db: Session, p: Principal):
+            doc = db.query(GedDocument).filter(GedDocument.id == piece_id, GedDocument.company_id == company_id).first()
+            if not doc:
+                raise ToolError(f"Pièce {piece_id} introuvable dans ce dossier.")
+            entry = db.query(JournalEntry).filter(JournalEntry.id == ecriture_id, JournalEntry.company_id == company_id).first()
+            if not entry:
+                raise ToolError(f"Écriture {ecriture_id} introuvable dans ce dossier.")
+            if doc.linked_entry_id and doc.linked_entry_id != entry.id:
+                raise ToolError(f"La pièce {piece_id} justifie déjà l'écriture {doc.linked_entry_id} : détachez-la d'abord dans ZLCompta.")
+            if _fy(db, company_id, entry.fiscal_year_id).is_closed:
+                raise ToolError("Exercice clôturé : rattachement interdit.")
+            doc.linked_entry_id = entry.id
+            doc.status = "RATTACHEE"
+            h = _audit(db, p, company_id, "MCP_RATTACHEMENT_PIECE", entry.ecriture_num,
+                       {"piece_id": doc.id, "fichier": doc.filename, "ecriture_id": entry.id})
+            return {"piece_id": doc.id, "fichier": doc.filename, "ecriture_id": entry.id, "numero": entry.ecriture_num, "statut": doc.status, "audit_hash": h}
+
+        return _run("rattacher_piece", SCOPE_SAISIE, company_id, args, fn)
+
     @mcp.tool(title="Lettrer des lignes", annotations=WRITE)
     def lettrer(company_id: int, ligne_ids: list[int], code_lettrage: Optional[str] = None) -> dict:
         """Lettre des lignes d'un même compte dont le total débit = total crédit (facture ↔ règlement, 471 ↔ affectation).
