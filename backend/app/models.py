@@ -103,6 +103,9 @@ class Company(Base):
     director_phone = Column(String(40), default="")
     associates_json = Column(Text, default="[]")
     sie_name = Column(String(160), default="")
+    sie_id = Column(String(10), default="", nullable=False, server_default="")  # service dans `cerfa_forms/sie.json`, stable quand son code change
+    tax_file_number = Column(String(15), default="", nullable=False, server_default="")  # numéro de dossier au SIE, et sa clé
+    tax_file_key = Column(String(3), default="", nullable=False, server_default="")
     mission_type = Column(String(60), default="PRESENTATION")  # PRESENTATION, EXAMEN_LIMITE, AUDIT, SOCIAL_JURIDIQUE
     mission_fee_annual = Column(FiniteFloat, default=0.0)
     kyc_status = Column(String(30), default="A_COMPLETER")  # A_COMPLETER, EN_COURS, VALIDE

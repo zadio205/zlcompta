@@ -220,7 +220,17 @@ def _v7_official_liasse_zones(conn) -> None:
             conn.exec_driver_sql("UPDATE liasse_zone_overrides SET zone_code = ? WHERE id = ?", (f"{OLD_ZONE_PREFIX}{zone}", row_id))
 
 
-_STEPS = (_v1_former_updates, _v2_unique_references, _v3_signed_audit_trail, _v4_encrypted_bank_secrets, _v5_archives_and_ai_consent, _v6_rights_and_reduced_rate, _v7_official_liasse_zones)
+def _v8_tax_office(conn) -> None:
+    """Service des impôts choisi dans l'annuaire de la DGFiP, et numéro du dossier dans ce service."""
+    _add_columns(
+        conn, "companies",
+        ("sie_id", "VARCHAR(10) NOT NULL DEFAULT ''"),
+        ("tax_file_number", "VARCHAR(15) NOT NULL DEFAULT ''"),
+        ("tax_file_key", "VARCHAR(3) NOT NULL DEFAULT ''"),
+    )
+
+
+_STEPS = (_v1_former_updates, _v2_unique_references, _v3_signed_audit_trail, _v4_encrypted_bank_secrets, _v5_archives_and_ai_consent, _v6_rights_and_reduced_rate, _v7_official_liasse_zones, _v8_tax_office)
 SCHEMA_VERSION = len(_STEPS)
 
 

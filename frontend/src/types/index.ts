@@ -61,12 +61,31 @@ export interface Company {
   associates_json?: string
   associates?: CompanyAssociate[]
   sie_name?: string
+  sie_id?: string
+  tax_file_number?: string
+  tax_file_key?: string
   mission_type?: string
   mission_fee_annual?: number
   kyc_status?: string
   internal_notes?: string
   archived_at?: string | null
   fiscal_years: FiscalYear[]
+}
+
+export interface TaxOffice {
+  id: string
+  code: string
+  name: string
+  address: string[]
+  email: string
+  phone: string
+  closes_on: string
+}
+
+export interface TaxOfficeDirectory {
+  updated: string
+  suggested: string[]
+  offices: TaxOffice[]
 }
 
 export interface Account {
@@ -163,6 +182,7 @@ export interface EdiTransmission {
   rejection_reasons?: { code?: string; message?: string; field?: string }[]
   pivot_json?: any
   interchange_ref?: string
+  has_file?: boolean
   edifact_payload?: string
   contrl_ack?: string
   autack_signature?: string

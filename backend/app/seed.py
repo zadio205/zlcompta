@@ -115,7 +115,8 @@ def seed_demo_companies(db: Session) -> list[dict]:
         iban="FR7630004008120001024589652",
         bic="BNPAFRPPXXX",
         rcs_city="Lyon",
-        sie_name="SIE Lyon Presqu'île",
+        sie_name="SIE LYON 1",
+        sie_id="0000009227",
         director_name="Sophie Laurent",
         associates_json=json.dumps(
             [

@@ -170,7 +170,7 @@ def _check_company(db: Session, company: Company, clean: bool) -> List[dict]:
             company.iban = ""
             if company.bic == _OLD_BIC:
                 company.bic = ""
-    if company.sie_name == _OLD_SIE and not (company.postal_code or "").startswith("75"):
+    if company.sie_name == _OLD_SIE and not company.sie_id and not (company.postal_code or "").startswith("75"):
         add("SIE", "Service des impôts de Paris 8e affecté à un dossier hors de Paris")
         if clean:
             company.sie_name = ""

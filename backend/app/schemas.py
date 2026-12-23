@@ -77,6 +77,9 @@ class CompanyUpdate(ApiModel):
     director_phone: Optional[str] = None
     associates: Optional[List[dict]] = None
     sie_name: Optional[str] = None
+    sie_id: Optional[str] = None
+    tax_file_number: Optional[str] = Field(default=None, max_length=15)
+    tax_file_key: Optional[str] = Field(default=None, max_length=3)
     mission_type: Optional[str] = None
     mission_fee_annual: Optional[float] = None
     kyc_status: Optional[str] = None
@@ -126,6 +129,9 @@ class CompanyOut(ApiModel):
     director_phone: str = ""
     associates_json: str = "[]"
     sie_name: str = ""
+    sie_id: str = ""
+    tax_file_number: str = ""
+    tax_file_key: str = ""
     mission_type: str = "PRESENTATION"
     mission_fee_annual: float = 0.0
     kyc_status: str = "A_COMPLETER"

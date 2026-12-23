@@ -1,4 +1,4 @@
-import type { AuthStatus, DataCheckupReport, EntriesPage, JournalEntry, ServerAccount, UsualAccounts } from '../types'
+import type { AuthStatus, DataCheckupReport, EntriesPage, JournalEntry, ServerAccount, TaxOfficeDirectory, UsualAccounts } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
@@ -348,6 +348,8 @@ export const api = {
       `/companies/${companyId}/edi/tva?fiscal_year_id=${fyId}&exigibilite=${exigibilite}` +
         (periodCode ? `&period_code=${encodeURIComponent(periodCode)}` : '')
     ),
+  getTvaPdfUrl: (companyId: number, fyId: number, periodCode: string, exigibilite: string) =>
+    `${API_BASE}/companies/${companyId}/edi/tva/pdf?${new URLSearchParams({ fiscal_year_id: String(fyId), period_code: periodCode, exigibilite })}`,
   getTaxForms: (companyId: number, fyId: number) =>
     request<any>(`/companies/${companyId}/tax-forms?fiscal_year_id=${fyId}`),
   updateTaxAdjustments: (companyId: number, fyId: number, data: any) =>
@@ -883,6 +885,9 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/analytics/allocations`, { method: 'POST', body: JSON.stringify(data) }),
   addBudget: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/v3/analytics/budgets`, { method: 'POST', body: JSON.stringify(data) }),
+
+  getTaxOffices: (companyId: number, postalCode: string) =>
+    request<TaxOfficeDirectory>(`/companies/${companyId}/tax-offices?postal_code=${encodeURIComponent(postalCode)}`),
 
   inseeLookup: async (q: string) => {
     const clean = (q || '').trim()
