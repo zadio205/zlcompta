@@ -1,4 +1,5 @@
 """Deux demandes simultanées (double-clic) ne passent pas deux fois la même écriture calculée par le logiciel."""
+import json
 import threading
 
 import pytest
@@ -7,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import FiscalYear, FixedAsset, JournalEntry
+from app.models import AiWorkflowProposal, FiscalYear, FixedAsset, JournalEntry
 from app.services import assets, continuous, imports_mass, loans_analytics, nfe_fx_conso_lab, revision, revision_pro
 
 from helpers import add_accounts, new_company, post_entry
@@ -188,3 +189,56 @@ def test_a_repeatable_booking_is_never_blocked(client, dossier, monkeypatch, nam
     with SessionLocal() as db:
         years = [y.millesime for y in db.query(FiscalYear).filter_by(company_id=cid)]
         assert len(years) == len(set(years))
+
+
+def test_a_double_click_applies_an_ai_proposal_once(client, dossier, monkeypatch):
+    cid, fy = dossier
+    with SessionLocal() as db:
+        cutoff = [{"cutoff_type": "FNP", "base_account": "616000", "label": label, "cutoff_ht": 100.0} for label in ("Assurance", "Loyer")]
+        prop = AiWorkflowProposal(company_id=cid, fiscal_year_id=fy, workflow_type="REVISION_PREP", title="Révision", items_json=json.dumps({"cutoff": cutoff}))
+        db.add(prop)
+        db.commit()
+        url = f"/api/ai/workflows/proposals/{prop.id}"
+    _meet_before_booking(monkeypatch, revision_pro)
+    answers = _together(*[lambda: client.post(f"{url}/apply", json={})] * 2)
+    assert sorted(r.status_code for r in answers) == [200, 400], [r.text[:200] for r in answers]
+    assert _entries(cid) == 4  # deux charges à payer et leurs extournes
+    assert client.post(f"{url}/reject").status_code == 400
+
+
+CUTOFF = {"cutoff_type": "FNP", "base_account": "616000", "label": "Assurance", "total_amount_ht": 100.0}
+
+
+def test_a_refused_reversal_leaves_no_cutoff_entry(client, dossier):
+    cid, fy = dossier
+    with SessionLocal() as db:
+        year = db.get(FiscalYear, fy)
+        following = FiscalYear(
+            company_id=cid, label="Suivant", millesime=year.millesime + 1, is_closed=True, pcg_version=year.pcg_version,
+            start_date=year.start_date.replace(year=year.start_date.year + 1), end_date=year.end_date.replace(year=year.end_date.year + 1))
+        db.add(following)
+        db.commit()
+    res = client.post(f"/api/companies/{cid}/v3/revision/cutoff-prorata", json={"fiscal_year_id": fy, **CUTOFF})
+    assert res.status_code == 400 and "clôturé" in res.json()["detail"]
+    assert _entries(cid) == 0
+
+
+@pytest.mark.parametrize("name", ["régularisation avec extourne", "créance douteuse", "stock"])
+def test_two_linked_entries_are_booked_together_or_not_at_all(client, dossier, monkeypatch, name):
+    module, path, per_request, body = REPEATABLE[name]
+    cid, fy = dossier
+    real, calls = module.create_journal_entry, []
+
+    def second_refused(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise HTTPException(status_code=400, detail="refus")
+        return real(*args, **kwargs)
+
+    ask = lambda: client.post(f"/api/companies/{cid}/{path}", json={"fiscal_year_id": fy, **body})
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "create_journal_entry", second_refused)
+        assert ask().status_code == 400
+    assert _entries(cid) == 0
+    assert ask().status_code == 200
+    assert _entries(cid) == per_request
