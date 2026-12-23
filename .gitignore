@@ -40,5 +40,5 @@ backend/data/tls/
 backend/data/code-premier-demarrage.txt
 .claude/
 
-# Données générées pour l'entraînement IA (volumineuses, régénérables)
-entrainement-ia/sortie/
+# Entraînement de l'IA : reste sur le poste, jamais publié
+entrainement-ia/
