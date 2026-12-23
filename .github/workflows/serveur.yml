@@ -44,7 +44,8 @@ jobs:
           set -euo pipefail
           cd backend/data
           for f in dossiers/1/ged/facture.pdf documents_ia/note.pdf ged/a.pdf backups/s.zip logs/a.log tls/serveur.key \
-                   zlcompta.db zlcompta.db-wal .edi_master.key millesimes/fuite.key edi/client.edi nouveau_dossier/client.txt; do
+                   zlcompta.db zlcompta.db-wal .edi_master.key millesimes/fuite.key millesimes/2029.json \
+                   millesimes/2026/note-client.json millesimes/2026/schemas/client.json edi/client.edi nouveau_dossier/client.txt; do
             mkdir -p "$(dirname "$f")"; echo DONNEE-CLIENT > "$f"
           done
       - run: docker compose up -d --build

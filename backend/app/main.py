@@ -18,7 +18,7 @@ from .actor import set_current_actor
 from .auth.context import is_server_mode
 from .auth.middleware import ServerAuthMiddleware
 from .auth.service import prepare_first_start
-from .database import NotANumber, SessionLocal
+from .database import NotANumber, SessionLocal, upkeep
 from .limits import BodyLimitMiddleware
 from .migrations import SCHEMA_VERSION, open_database
 from .routers import accounting, ai_agent, assets_tax_pdf, auth, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, system, v3_suite, veille
@@ -60,8 +60,9 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         seed_database(db, seed_demo=_should_seed_demo())
-        migrate_ged_to_dossier_layout(db)
-        relink_moved_documents(db)
+        with upkeep(db):  # un dossier archivé ne doit pas empêcher le démarrage
+            migrate_ged_to_dossier_layout(db)
+            relink_moved_documents(db)
     finally:
         db.close()
     if is_server_mode():

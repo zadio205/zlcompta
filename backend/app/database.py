@@ -242,6 +242,23 @@ def create_validated_num_index(conn) -> bool:
     )
 
 
+@contextmanager
+def upkeep(db):
+    """
+    Entretien fait par le logiciel, permis même dans un dossier archivé, qui doit rester lisible : réglages par défaut créés
+    à l'ouverture d'un écran, emplacement des pièces, fiches en double vides. Jamais pour une demande de l'utilisateur ou d'une IA.
+
+    Ce qui attendait déjà d'être enregistré passe d'abord par les contrôles habituels.
+    """
+    db.flush()
+    db.info["upkeep"] = True
+    try:
+        yield
+        db.flush()
+    finally:
+        db.info.pop("upkeep", None)
+
+
 def get_or_create(db, company_id: int, query, build):
     """Première ligne de `query`, sinon celle de `build()`, sans doublon si deux demandes arrivent ensemble."""
     row = query.first()
@@ -250,7 +267,8 @@ def get_or_create(db, company_id: int, query, build):
         row = query.first()
         if row is None:
             row = build()
-            db.add(row)
+            with upkeep(db):
+                db.add(row)
         db.commit()
     return row
 

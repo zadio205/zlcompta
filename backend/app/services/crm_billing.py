@@ -318,13 +318,13 @@ def _country_code(country: Optional[str]) -> str:
 
 
 def convert_quote_to_invoice(db: Session, company_id: int, doc_id: int, tva_exemption_reason: str = "") -> dict:
+    take_write_lock(db, company_id)  # avant de lire le statut : un double clic facturerait deux fois
     quote = db.query(CommercialDoc).filter(CommercialDoc.id == doc_id, CommercialDoc.company_id == company_id).first()
     if not quote or quote.doc_type != "DEVIS":
         raise HTTPException(status_code=404, detail="Devis introuvable.")
     if quote.status == "CONVERTI":
         raise HTTPException(status_code=400, detail=f"Le devis {quote.doc_number} est déjà facturé.")
     party = db.query(ThirdParty).filter(ThirdParty.id == quote.third_party_id).first()
-    take_write_lock(db, company_id)
     issue_date, fy = _issue_slot(db, company_id, "FACTURE", quote)
     inv_num = next_doc_number(db, company_id, "FACTURE", issue_date)
     due = issue_date + timedelta(days=party.payment_terms_days if party else 30)
@@ -380,6 +380,7 @@ def convert_quote_to_invoice(db: Session, company_id: int, doc_id: int, tva_exem
 
 def create_credit_note_from_invoice(db: Session, company_id: int, doc_id: int) -> dict:
     """Avoir total d'une facture : numéro de sa propre suite, écriture inverse au journal des ventes, lettrage des deux."""
+    take_write_lock(db, company_id)  # avant de chercher un avoir existant : un double clic en ferait deux
     inv = db.query(CommercialDoc).filter(CommercialDoc.id == doc_id, CommercialDoc.company_id == company_id).first()
     if not inv or inv.doc_type != "FACTURE":
         raise HTTPException(status_code=404, detail="Facture introuvable.")
@@ -391,7 +392,6 @@ def create_credit_note_from_invoice(db: Session, company_id: int, doc_id: int) -
     ):
         raise HTTPException(status_code=400, detail=f"La facture {inv.doc_number} a déjà un avoir.")
     party = db.query(ThirdParty).filter(ThirdParty.id == inv.third_party_id).first()
-    take_write_lock(db, company_id)
     issue_date, fy = _issue_slot(db, company_id, "AVOIR", inv)
     av_num = next_doc_number(db, company_id, "AVOIR", issue_date)
 

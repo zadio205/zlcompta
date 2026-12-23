@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from ..actor import current_actor_name
 from ..database import get_db
 from ..models import Company, EdiTransmission, FiscalYear, LiasseZoneOverride
+from ..services.dossier_lifecycle import refuse_if_archived
 from ..services.edi import (
     EdiDeclarationPivot,
     EdiWebhookPayload,
@@ -287,6 +288,7 @@ def api_edi_submit(req: EdiSubmitRequest, db: Session = Depends(get_db)):
     company = db.query(Company).filter(Company.id == req.company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Dossier introuvable.")
+    refuse_if_archived(db, req.company_id)
 
     meta: Dict[str, Any] = {}
     if req.simulate_outcome:

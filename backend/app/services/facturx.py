@@ -270,6 +270,8 @@ def _checked_request(db: Session, company: Company, req: FacturXCreateRequest) -
 
 
 def create_facturx_invoice(db: Session, company_id: int, req: FacturXCreateRequest) -> FacturXInvoice:
+    # Un double clic ne doit pas enregistrer la facture deux fois : verrou gardé jusqu'à l'enregistrement final
+    take_write_lock(db, company_id)
     company = db.query(Company).filter(Company.id == company_id).first()
     req = _checked_request(db, company, req)
     amount_tva = vat_amount(req.amount_ht, req.tva_rate)
@@ -298,6 +300,7 @@ def create_facturx_invoice(db: Session, company_id: int, req: FacturXCreateReque
                 tva_rate=req.tva_rate,
                 validate_immediately=True,
             ),
+            commit=False,
         )
         entry.source = "FACTURX"
         linked_entry_id = entry.id
