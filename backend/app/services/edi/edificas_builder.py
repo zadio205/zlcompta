@@ -2,7 +2,8 @@
 Moteur de génération EDIFACT / EDIFICAS 2027 (`EdificasBuilderService`)
 conforme aux cahiers des charges officiels DGFiP / EDIFICAS :
 - EDI-TVA 2027 Volume V v26.00 (ET27V05, 01/12/2026) & Formulaire 3310-CA3 2027 V4 (02/12/2026) / 3517-S-CA12 V4 / T-IDENTIF
-- EDI-TDFC 2027 (3e épreuve 12/2026) : 2065, 2050-2059, 2033-A/G, 2035, 2072
+- EDI-TDFC : cahier des charges DGFiP 2026 (volume IV, dictionnaires 2024 à 2026), voir `tdfc_format.py`.
+  L'enveloppe entre l'entreprise et le partenaire EDI relève du volume V d'EDIFICAS, non vérifié faute d'accès.
 - Syntaxe stricte ISO 9735 version 3 :
   * Jeu de caractères UNOL:3 (ISO-8859-15 / Latin-9)
   * Chaîne de service obligatoire : UNA:+,? ' (marque décimale = virgule ',')
@@ -19,15 +20,15 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from ...millesimes import get_millesime
 from ...models import Company, EdiConfiguration, EdiSoftwareProfile, FiscalYear
 from ..liasse import LiasseBuilderService
 from ..tva import compute_vat, default_period_code
+from . import tdfc_format as tdfc
 from .validator import EdiValidatorService
 
 
@@ -58,8 +59,8 @@ def _edifact_escape(val: Any, max_len: int = 70) -> str:
     # Assurer la compatibilité ISO-8859-15 (remplacer caractères hors Latin-9 tels que ’ ou —)
     s = s.replace("\u2019", "'").replace("\u2018", "'").replace("\u2014", "-").replace("\u2013", "-").replace("\u2022", "-")
     s = s.encode("iso-8859-15", errors="replace").decode("iso-8859-15")
-    s = s.replace("?", "??").replace("+", "?+").replace(":", "?:").replace("'", "?'")
-    return s[:max_len]
+    s = s[:max_len].strip()  # couper avant d'échapper, pour ne jamais séparer un caractère de son « ? »
+    return s.replace("?", "??").replace("+", "?+").replace(":", "?:").replace("'", "?'")
 
 
 def _digits_only(raw: Optional[str]) -> str:
@@ -207,6 +208,9 @@ def validate_edifact_syntax(content: str) -> dict:
             if len(unh_parts) > 1 and len(unt_parts) > 2 and unh_parts[1] != unt_parts[2]:
                 errors.append(f"Référence message UNH ({unh_parts[1]}) != UNT ({unt_parts[2]}).")
 
+    if any(s.startswith("BGM+IDF:") for s in segs):
+        errors.extend(tdfc.check_tdfc_segments(segs))
+
     has_aum = any(s.startswith("RFF+AUM:") for s in segs)
     has_aun = any(s.startswith("RFF+AUN:") for s in segs)
     has_auo = any(s.startswith("RFF+AUO:") for s in segs)
@@ -262,7 +266,7 @@ class EdificasBuilderService:
         decl_ym: str,
         amount_due: float = 0.0,
     ) -> Tuple[int, List[str]]:
-        """Construit le bloc officiel T-IDENTIF (TVA) ou F-IDENTIF (TDFC)."""
+        """Construit le bloc officiel T-IDENTIF (TVA)."""
         out: List[str] = []
         siren = _digits_only(company.siren)
         denom = _edifact_escape(company.name, 35)
@@ -360,7 +364,7 @@ class EdificasBuilderService:
                 },
             )
 
-        pivot, _report, company, fy = self._liasse_builder.build_from_company_db(
+        pivot, report, company, fy = self._liasse_builder.build_from_company_db(
             db=db,
             company_id=company_id,
             fiscal_year_id=fiscal_year_id,
@@ -369,92 +373,58 @@ class EdificasBuilderService:
             strict=False,
         )
 
-        # Enrichir le Réel Normal avec les annexes 2054-SD..2059-G-SD si elles font partie de la sélection
-        extra_annexes: Dict[str, Dict[str, object]] = {}
-        if pivot.regime == "REEL_NORMAL":
-            rn_annex_codes = [
-                "2054-SD", "2055-SD", "2056-SD", "2057-SD",
-                "2058-B-SD", "2058-C-SD", "2059-A-SD", "2059-E-SD", "2059-F-SD", "2059-G-SD",
-            ]
-            wanted = set(selected_forms) if selected_forms else set(rn_annex_codes)
-            needed = [c for c in rn_annex_codes if c in wanted and c not in pivot.forms]
-            if needed:
-                from ..plaquette_cerfa import _compute_form_data_map
+        edition = int(pivot.metadata["form_edition"])
+        content, rof = tdfc.prepare(pivot, report["form_edition"], company, config, selected_forms)
+        warnings: List[str] = content.warnings
 
-                forms_data_map, _ = _compute_form_data_map(db, company, fy)
-                for fc in needed:
-                    fdata = forms_data_map.get(fc)
-                    if not fdata:
-                        continue
-                    zmap: Dict[str, object] = {}
-                    for r in fdata.get("rows", []):
-                        rc = str(r.get("code", "")).strip()
-                        if not rc:
-                            continue
-                        if isinstance(r.get("value"), (int, float)):
-                            zmap[rc] = round(float(r["value"]), 2)
-                        elif r.get("cols"):
-                            zmap[rc] = str(r["cols"][0])
-                    if zmap:
-                        extra_annexes[fc] = zmap
-
-        all_forms: Dict[str, Dict[str, object]] = {**pivot.forms, **extra_annexes}
-        m_cfg = get_millesime(pivot.millesime)
-        reg_by_code = {f["code"]: f for f in m_cfg.get("forms_registry", [])}
         sw = _resolve_software_profile(db, company_id)
-
         now = datetime.now(timezone.utc)
-        interchange_ref = f"TDFC{pivot.millesime}{now.strftime('%m%d%H%M%S')}"
-        sender_siret = _digits_only(config.sender_siret if config else "") or _digits_only(company.siret) or "00000000000000"
+        interchange_ref = f"TD{now.strftime('%y%m%d%H%M%S')}"  # 14 caractères au plus (UNB 0020)
+        company_siret = _digits_only(company.siret)
+        sender_siret = _digits_only(config.sender_siret if config else "") or company_siret or "00000000000000"
         partner_code = (config.partner if config else "JEDECLARE").upper()
         partner_id = "JEDECLARE" if partner_code == "JEDECLARE" else "NETDEC"
         partner_num = _edifact_escape((config.partner_number if config and config.partner_number else "9999998"), 35)
-        rof = (
-            (getattr(company, "rof_is", None) or (config.default_rof_tdfc if config else None) or pivot.declarant.rof or "IS1")
-        ).strip()
 
-        yy = str(pivot.millesime)[-2:]
-        group_code = f"TD{yy}01"
-        agreement_id = f"TDT-PED-IN-TD{yy}01"
+        # L'année des codes est celle de la campagne, pas celle de l'exercice
+        group_code = f"TD{edition % 100:02d}01"
+        agreement_id = f"TDT-PED-IN-{group_code}"
         is_test = bool(sw["test_indicator"]) or (config is None or config.environment != "PRODUCTION")
 
         msg_segments: List[str] = [
             f"UNH+00001+INFENT:D:00B:UN:{group_code}'",
-            f"BGM+DF:71:211+{interchange_ref}'",
+            f"BGM+IDF:71:211+INFENT{interchange_ref}'",
             f"DTM+242:{now.strftime('%Y%m%d')}:102'",
             f"RFF+AUM:{_edifact_escape(sw['editor_name'], 35)}'",
             f"RFF+AUN:{_edifact_escape(sw['software_name'], 35)}::{_edifact_escape(sw['software_version'], 10)}:{_edifact_escape(sw['software_revision'], 10)}'",
             f"RFF+AUO:{_edifact_escape(sw['attestation_tdfc'], 35)}'",
-            f"NAD+FR+{sender_siret}:100:107++{_edifact_escape('CABINET ZLCOMPTA', 35)}+{_edifact_escape(company.address or '', 35)}+{_edifact_escape(company.city or '', 35)}++{_edifact_escape(company.postal_code or '', 9)}+FR'",
+        ]
+        if sender_siret == company_siret:
+            msg_segments.append(
+                f"NAD+FR+{sender_siret}:100:107++ENTREPRISE:{_edifact_escape(company.name, 35)}::::3+{tdfc.street(company.address)}"
+                f"+{_edifact_escape(company.city or '', 35)}++{_edifact_escape(company.postal_code or '', 9)}'"
+            )
+        else:
+            warnings.append("Émetteur (NAD+FR) non transmis : ZLCompta n'a pas l'adresse du cabinet.")
+        msg_segments += [
+            # Adresse du partenaire EDI : à ajouter par lui quand il transmet le message à la DGFiP
             f"NAD+MS+{partner_num}:100:268++{_edifact_escape(partner_code, 35)}'",
             "NAD+MR+++DGI_EDI_TDFC'",
         ]
 
-        seq = 1
-        seq, id_segs = self._build_identif_block(
-            seq=seq,
-            identif_form="F-IDENTIF",
-            company=company,
-            period_start_ymd=pivot.period_start.strftime("%Y%m%d"),
-            period_end_ymd=pivot.period_end.strftime("%Y%m%d"),
-            rof=rof,
-            decl_ym=pivot.period_end.strftime("%Y%m"),
+        previous = (
+            db.query(FiscalYear)
+            .filter(FiscalYear.company_id == company.id, FiscalYear.end_date < fy.start_date)
+            .order_by(FiscalYear.end_date.desc())
+            .first()
         )
-        msg_segments.extend(id_segs)
-
-        for form_code, zones in all_forms.items():
-            fmeta = reg_by_code.get(form_code, {})
-            edifact_form = (fmeta.get("edifact_code") or form_code).strip()
-            for zcode, zval in zones.items():
-                if isinstance(zval, (int, float)):
-                    amt = _fmt_edifact_amount(float(zval), integer_only=True)
-                    seq, blk = self._build_group_4_entry(seq, edifact_form, str(zcode), "MOA", [f"MOA+ZZZ:{amt}'"])
-                    msg_segments.extend(blk)
-                else:
-                    txt = _edifact_escape(str(zval), 70)
-                    if txt:
-                        seq, blk = self._build_group_4_entry(seq, edifact_form, str(zcode), "FTX", [f"FTX+ZZZ+++{txt}'"])
-                        msg_segments.extend(blk)
+        entries = tdfc.identification(pivot, rof, (previous.start_date, previous.end_date) if previous else None)
+        for seq, entry in enumerate([*entries, *content.entries], start=1):
+            msg_segments += [
+                f"SEQ++{seq}'",
+                f"IND++{tdfc.ind_key(entry.form, edition, entry.code, entry.segment, entry.data_index)}'",
+                *entry.value.split("\n"),
+            ]
 
         edi_content, ung_block = self._assemble_interchange(
             sender_siret=sender_siret,
@@ -467,11 +437,12 @@ class EdificasBuilderService:
             test_indicator=is_test,
         )
         syntax_check = validate_edifact_syntax(edi_content)
+        syntax_check["warnings"].extend(warnings)
         edi_bytes = edi_content.encode("iso-8859-15", errors="replace")
         edi_sha256 = hashlib.sha256(edi_bytes).hexdigest()
         filename = f"TDFC_{_digits_only(company.siren)}_{pivot.millesime}_{now.strftime('%Y%m%d_%H%M%S')}.edi"
 
-        forms_included = list(all_forms.keys())
+        forms_included = content.forms
         summary_str = ", ".join(forms_included[:4])
         if len(forms_included) > 4:
             summary_str += f" (+{len(forms_included) - 4})"
@@ -489,7 +460,9 @@ class EdificasBuilderService:
             "segment_count": syntax_check["segment_count"],
             "millesime": pivot.millesime,
             "form_type": pivot.form_type,
+            "form_edition": edition,
             "forms_included": forms_included,
+            "warnings": warnings,
             "form_code_summary": summary_str[:60],
             "period_label": f"{pivot.period_start.isoformat()} -> {pivot.period_end.isoformat()}",
             "validation_report": validation_report,

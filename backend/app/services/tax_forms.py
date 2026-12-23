@@ -10,7 +10,7 @@ Moteur de Calcul du Catalogue Complet des Formulaires Fiscaux DGFiP (Millésimes
 from sqlalchemy.orm import Session
 from ..database import get_or_create
 from ..models import Company, FiscalYear, TaxFormAdjustment
-from .accounting import compute_financial_statements
+from .accounting import compute_financial_statements, compute_liasse_balance
 from ..millesimes import get_millesime
 from .assets import get_assets_full_overview
 from .tax_rules import corporate_tax, cvae, reduced_rate_cap, social_contribution, sponsorship_reduction, year_share
@@ -83,7 +83,11 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int, *, 
 
     # 1. 2058-A & 2058-B : Résultat fiscal
     benef_compta = cr["resultat_net"]
-    wr_total_reint = round(max(0.0, benef_compta) + cr["impot_sur_benefices"] + adj.reintegrations_fiscales, 2)
+    # À l'IR, la rémunération de l'exploitant passée en charge est réintégrée (2058-A ligne WB, 2033-B case 316)
+    owner_pay = 0.0 if (company.tax_system or "IS").upper() == "IS" or company.tax_regime == "SCI" else sum(
+        r["debit"] - r["credit"] for r in compute_liasse_balance(db, company_id, fiscal_year_id) if str(r["account_num"]).startswith("644")
+    )
+    wr_total_reint = round(max(0.0, benef_compta) + cr["impot_sur_benefices"] + owner_pay + adj.reintegrations_fiscales, 2)
     xh_total_ded = round(max(0.0, -benef_compta) + adj.deductions_fiscales, 2)
     xi_avant_deficits = round(wr_total_reint - xh_total_ded, 2)
     plafond_def = round(1_000_000.0 + 0.5 * max(0.0, xi_avant_deficits - 1_000_000.0), 2)

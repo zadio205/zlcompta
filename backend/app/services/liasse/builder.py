@@ -18,7 +18,7 @@ from ...cerfa_editions import cerfa_number, edition_for_year, edition_info, natu
 from ...millesimes import get_millesime, load_modular_schemas
 from ...models import Company, EntryLine, FiscalYear, JournalEntry, OLD_ZONE_PREFIX, LiasseZoneOverride, TaxFormAdjustment
 from ..accounting import compute_liasse_balance
-from ..cabinet import company_legal_context
+from ..cabinet import company_legal_context, tax_regime_flags
 from ...millesime_schemas import schema_for_edition
 from ..edi.schemas import EdiDeclarant, EdiDeclarationPivot, EdiFormPayload, ZoneValue
 from ..liasse_engine import evaluate_liasse_from_millesime, get_zone_breakdown, validate_selected_forms_or_raise
@@ -168,6 +168,7 @@ class LiasseBuilderService:
         }
         if company_ctx:
             c_ctx.update(company_ctx)
+        c_ctx.update(tax_regime_flags(reg, ts))  # le régime demandé prime sur celui du dossier
 
         edition = form_edition or edition_info(natural_edition(period_end or date(millesime, 12, 31), ts))
         modular_schema = schema_for_edition(modular_schema, edition["edition"])
@@ -252,6 +253,11 @@ class LiasseBuilderService:
             "anc_2022_06_active": bool(m_cfg.get("anc_2022_06_active", True)),
             "form_edition": edition["edition"],
             "validation_passed": len(relevant_blocking) == 0,
+            # Colonne « Net » de l'actif : sans code sur l'imprimé, mais attendue par le fichier EDI
+            "net_values": {
+                fc: {z: v for z, v in eval_result["values"].get(fc, {}).items() if z.endswith("_NET")}
+                for fc in target_codes if str(modular_schema[fc].get("layout", "")).upper() == "BILAN_3_COLS"
+            },
             **(metadata or {}),
         }
 

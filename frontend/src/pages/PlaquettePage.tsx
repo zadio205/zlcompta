@@ -444,6 +444,11 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
               <div className="text-[11px] text-[#5c7361] dark:text-slate-300">
                 {ediReceipt.form_code}. Le dépôt se fait par votre partenaire EDI.
               </div>
+              {ediReceipt.warnings?.length > 0 && (
+                <ul className="mt-1.5 list-disc pl-4 text-[11px] text-amber-800 dark:text-amber-300">
+                  {ediReceipt.warnings.map((w: string) => <li key={w}>{w}</li>)}
+                </ul>
+              )}
             </div>
           </div>
           <button

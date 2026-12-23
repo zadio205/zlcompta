@@ -283,7 +283,7 @@ def test_account_by_account_revision_and_official_dgfip_millesimes():
             json={"fiscal_year_id": fy2025["id"], "procedure": "EDI-TDFC"},
         )
         assert gen_tdfc.status_code == 200
-        assert "RFF+ROF:IS1" in gen_tdfc.json()["edifact_payload"]
+        assert "RFF+ZZZ:IS1" in gen_tdfc.json()["edifact_payload"]
 
         # 3. Interactive Account-by-Account Revision Workbench
         wp = client.get(f"/api/companies/{c1['id']}/v3/revision/accounts/512000?fiscal_year_id={fy2025['id']}").json()
@@ -429,10 +429,10 @@ def test_plaquette_cerfa_selective_and_annual_millesime_update():
         tx = r_edi.json()
         assert tx["procedure"] == "EDI-TDFC" and tx["status"] == "GENERE_NON_TRANSMIS"
         assert tx["transmission_kind"] == "NON_TRANSMIS" and not tx["contrl_ack"]
-        assert "RFF+ROF:IS1" in tx["edifact_payload"]
-        assert "GIS+2065      :TDFC:2025" in tx["edifact_payload"]
-        assert "GIS+2050      :TDFC:2025" in tx["edifact_payload"]
-        assert "GIS+2051      :TDFC:2025" in tx["edifact_payload"]
+        assert "RFF+ZZZ:IS1" in tx["edifact_payload"]
+        assert "IND++2065      26" in tx["edifact_payload"]
+        assert "IND++2050      26" in tx["edifact_payload"]
+        assert "IND++2051      26" in tx["edifact_payload"]
 
         # 4. Annual Millesime Update Manager (Clone 2026 -> 2032, Edit, Export, Import)
         r_clone = client.post("/api/millesimes/clone", json={"from_year": 2026, "to_year": 2032})

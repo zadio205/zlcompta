@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from ...models import Company, EdiConfiguration, FiscalYear
 from ..liasse import LiasseBuilderService
 from ..tva import compute_vat, default_period_code
+from . import tdfc_format as tdfc
 
 
 def _digits_only(raw: Optional[str]) -> str:
@@ -284,6 +285,22 @@ class EdiValidatorService:
             "ok": len(pivot.forms) > 0,
             "detail": f"{len(pivot.forms)} formulaire(s) inclus : {', '.join(pivot.forms.keys())}",
         })
+
+        # 4. Ce que le fichier EDI ne porte pas, ou porte sous réserve
+        content, _rof = tdfc.prepare(pivot, report["form_edition"], company, config, selected_forms)
+        checks += [
+            {
+                "code": f"TDFC-EDI-{n:02d}",
+                "form": "EDI",
+                "zone": "",
+                "label": "Fichier EDI-TDFC : à compléter ou à vérifier",
+                "blocking": False,
+                "severity": "WARNING",
+                "ok": False,
+                "detail": warning,
+            }
+            for n, warning in enumerate(content.warnings, start=1)
+        ]
 
         return self._format_report(
             flow_type="TDFC",

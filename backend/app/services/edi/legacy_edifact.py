@@ -1,19 +1,20 @@
 """
 Moteur EDI DGFiP / EDIFICAS — Norme EDIFACT D00B
 Gère :
-- EDI-TDFC : Liasses fiscales 2050-2059 (Réel Normal) et 2033-A..G (Réel Simplifié) -> message INFENT DF
+- EDI-TDFC : liasse fiscale -> message INFENT DF, construit par `edificas_builder`
 - EDI-TVA : Déclarations CA3 / CA12 -> message INFENT TVA
 - EDI-PAIEMENT : Télérèglement IS, TVA, CVAE, Taxe sur les Salaires -> message INFENT / PAYMUL simplifié DGFiP
 - Simulateur d'accusés de réception EDIFACT : CONTRL (syntaxe) et AUTACK (signature/scellement)
 """
 import hashlib
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 from fastapi import HTTPException
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from ...cerfa_editions import edition_for_year
 from ...millesimes import get_millesime
-from ...models import Company, EdiTransmission, FiscalYear, TaxFormAdjustment
+from ...models import Company, EdiConfiguration, EdiTransmission, FiscalYear, TaxFormAdjustment
 from ..accounting import compute_liasse_balance
 from ..liasse_engine import evaluate_liasse_from_millesime, validate_selected_forms_or_raise
 from ..cabinet import company_legal_context
@@ -282,39 +283,19 @@ def compute_tva_declaration(
     }
 
 
-def _build_edifact_tdfc(company: Company, fy: FiscalYear, liasse: dict, ref: str) -> str:
-    now = datetime.utcnow()
-    dt = now.strftime("%y%m%d:%H%M")
-    segments = [
-        "UNA:+.? '",
-        f"UNB+UNOC:3+{company.siren}:14+DGFIP-TDFC:14+{dt}+{ref}++TDFC-{fy.millesime}'",
-        f"UNH+1+INFENT:D:00B:UN:EDF{str(fy.millesime)[-2:]}1'",
-        f"BGM+DF+{ref}+9'",
-        f"DTM+137:{now.strftime('%Y%m%d')}:102'",
-        f"DTM+194:{fy.start_date.strftime('%Y%m%d')}:102'",
-        f"DTM+206:{fy.end_date.strftime('%Y%m%d')}:102'",
-        f"NAD+DT+{company.siren}::107++{company.name.upper()[:35]}+{company.address[:35]}+{company.city}++{company.postal_code}+FR'",
-        f"RFF+ROF:{getattr(company, 'rof_is', 'IS1')}'",
-        f"RFF+API:{company.ape_code}'",
-        f"RFF+REG:{company.tax_regime}'",
-        f"RFF+PCG:{fy.pcg_version}'",
-    ]
-    for tbl in liasse["tables"]:
-        raw_code = str(tbl.get("form", "")).replace("-", "")
-        norm_form = (raw_code + "          ")[:10]
-        segments.append(f"GIS+{norm_form}:TDFC:{fy.millesime}'")
-        zones = tbl.get("zones")
-        if zones:
-            for zcode, zval in zones.items():
-                if isinstance(zval, (int, float)):
-                    segments.append(f"MOA+{zcode}:{int(round(zval))}:EUR'")
-        else:
-            for c in tbl["codes"]:
-                segments.append(f"MOA+{c['code']}:{int(round(c['value']))}:EUR'")
-    seg_count = len(segments) - 1  # excl UNA, UNB
-    segments.append(f"UNT+{seg_count}+1'")
-    segments.append(f"UNZ+1+{ref}'")
-    return "\n".join(segments)
+def build_tdfc_file(db: Session, company_id: int, fiscal_year_id: int, selected_forms: Optional[List[str]] = None) -> dict:
+    """Fichier EDI-TDFC au format DGFiP, le même que celui de l'écran de télétransmission."""
+    from .edificas_builder import EdificasBuilderService  # import tardif : ce module dépend de la liasse
+
+    config = (
+        db.query(EdiConfiguration)
+        .filter(or_(EdiConfiguration.company_id == company_id, EdiConfiguration.company_id.is_(None)), EdiConfiguration.is_active)
+        .order_by(EdiConfiguration.company_id.is_(None), EdiConfiguration.updated_at.desc())
+        .first()
+    )
+    return EdificasBuilderService().build_tdfc_edi(
+        db, company_id, fiscal_year_id, config=config, selected_forms=selected_forms, validate=False
+    )
 
 
 def _build_edifact_tva(company: Company, fy: FiscalYear, tva: dict, period_label: str, ref: str) -> str:
@@ -387,7 +368,8 @@ def generate_edi_transmission(
     if procedure == "EDI-TDFC":
         liasse = compute_liasse_fiscale(db, company_id, fiscal_year_id)
         validate_selected_forms_or_raise({"blocking_errors": liasse.get("blocking_errors", [])})
-        payload = _build_edifact_tdfc(company, fy, liasse, ref)
+        built = build_tdfc_file(db, company_id, fiscal_year_id)
+        payload, ref = built["content"], built["interchange_ref"]
         form_code = "2050-2059" if company.tax_regime == "REEL_NORMAL" else "2033-A..G"
         amount_due = liasse["is_computation"]["total_is"]
     elif procedure == "EDI-TVA":

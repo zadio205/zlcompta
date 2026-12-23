@@ -21,7 +21,7 @@ from functools import lru_cache
 from typing import Dict, List, Optional
 
 # À augmenter dès qu'une case change : les tableaux enregistrés par une version antérieure ne sont alors plus utilisés
-SCHEMA_REVISION = 2
+SCHEMA_REVISION = 3
 
 
 def _rule(side: str, prefixes: tuple, ex=(), clamp=False, per=False, measure: Optional[str] = None) -> dict:
@@ -85,6 +85,20 @@ def _asset_total(brut: str, amort: str, label: str, bruts: List[str], amorts: Li
         _f(amort, f"{label} — amortissements et provisions", " + ".join(amorts), column="AMORT_PROV", row=brut, is_total=True),
         _f(f"{brut}_NET", f"{label} (net)", f"{brut} - {amort}", column="NET", row=brut, is_total=True),
     ]
+
+
+# Une même liasse sert à l'IS et à l'IR, au réel simplifié et au réel normal : quelques cases ne concernent que l'un d'eux
+_IR = ("IR", "1 à l'impôt sur le revenu, 0 à l'IS (calcul interne)", "COMPANY.regime_ir")
+_RN = ("RN", "1 au réel normal, 0 au réel simplifié (calcul interne)", "COMPANY.regime_normal")
+
+
+def _flag(regime: tuple) -> dict:
+    return _n(regime[0], regime[1], source=regime[2], internal=True)
+
+
+def _owner_pay() -> dict:
+    """Rémunération de l'exploitant passée en charge : à l'IR elle est réintégrée (notices 2032 et 2033)."""
+    return _n("REM_EXP", "Rémunération du travail de l'exploitant, compte 644 (calcul interne)", _d("644"), internal=True)
 
 
 def _check(code: str, label: str, expression: str, blocking: bool = True) -> dict:
@@ -329,7 +343,9 @@ def _simplified_forms() -> Dict[str, dict]:
                 _f("310", "2 — Bénéfice ou perte", "270 + 280 + 290 - 294 - 300 - 306", is_total=True),
                 _f("312", "Bénéfice comptable", "max(0, 310)"),
                 _f("314", "Déficit comptable", "max(0, -310)"),
-                _n("316", "Réintégrations — Rémunérations et avantages personnels non déductibles"),
+                _flag(_IR),
+                _owner_pay(),
+                _f("316", "Réintégrations — Rémunérations et avantages personnels non déductibles", "REM_EXP * IR"),
                 _n("318", "Réintégrations — Amortissements excédentaires et non déductibles"),
                 _n("322", "Réintégrations — Provisions non déductibles"),
                 _f("324", "Réintégrations — Impôts et taxes non déductibles (dont IS)", "306"),
@@ -385,7 +401,8 @@ def _simplified_forms() -> Dict[str, dict]:
                 _n("982", "Déficits restant à reporter au titre de l'exercice précédent", source="ADJ.deficits_anterieurs"),
                 _f("983", "Déficits imputés", "2033-B-SD:360"),
                 _f("984", "Déficits reportables", "max(0, 982 - 983)"),
-                _f("860", "Déficits de l'exercice", "2033-B-SD:372"),
+                _flag(_IR),
+                _f("860", "Déficits de l'exercice (IS seulement)", "2033-B-SD:372 * (1 - IR)"),
                 _f("870", "Total des déficits restant à reporter", "984 + 860", is_total=True),
                 _n("374", "Montant de la TVA collectée", _c("44571", measure="INCREASE")),
                 _n("378", "Montant de la TVA déductible sur biens et services (sauf immobilisations)", _d("44566", measure="INCREASE")),
@@ -411,7 +428,7 @@ def _simplified_forms() -> Dict[str, dict]:
             "summary_prefix": "Valeur ajoutée",
             "fields": _added_value(
                 {
-                    "headcount": "376", "sales": "108", "royalties": "118", "gains": "119", "t1": "106", "other": "115", "own_work": "143",
+                    "headcount": "376", "sales": "108", "royalties": "118", "gains": "119", "rebilled": "105", "transfers": "116", "t1": "106", "other": "115", "own_work": "143",
                     "grants": "113", "stock_up": "111", "bad_debts": "153", "t2": "144", "purchases": "121", "stock_down": "145",
                     "services": "125", "rents": "310", "taxes": "133", "other_charges": "148", "own_work_charges": "128",
                     "depreciation": "135", "losses": "150", "t3": "152", "va": "137", "va_cvae": "117",
@@ -454,26 +471,31 @@ def _added_value(z: Dict[str, str]) -> List[dict]:
         _n(z["sales"], "Ventes de produits fabriqués, prestations de services et marchandises", _c("70")),
         _n(z["royalties"], "Redevances pour concessions, brevets, licences et assimilées", _c("751")),
         _n(z["gains"], "Plus-values de cession rattachées à une activité normale et courante"),
-        _f(z["t1"], "Total 1 — Chiffre d'affaires de référence CVAE", f"{z['sales']} + {z['royalties']} + {z['gains']}", is_total=True),
-        _n(z["other"], "Autres produits de gestion courante", _c("75", ex=("751", "755", "757"))),
+        _n(z["rebilled"], "Refacturations de frais inscrites au compte de transfert de charges", edition_max=2025),
+        _f(z["t1"], "Total 1 — Chiffre d'affaires de référence CVAE", f"{z['sales']} + {z['royalties']} + {z['gains']} + {z['rebilled']}", is_total=True),
+        _n("AUTRES_75", "Autres produits de gestion courante hors cessions (calcul interne)", _c("75", ex=("751", "755", "757")), internal=True),
+        _n("CESSIONS", "Résultat des cessions courantes, comptes 757 et 657 (calcul interne)", _c("757", "657"), internal=True),
+        _f(z["other"], "Autres produits de gestion courante, plus-values de cession comprises", "AUTRES_75 + max(0, CESSIONS)"),
         _n(z["own_work"], "Production immobilisée", _c("72")),
         _n(z["grants"], "Subventions d'exploitation reçues", _c("74")),
         _n("STOCK_VAR", "Variation des stocks (calcul interne)", _c("603", "71"), internal=True),
         _f(z["stock_up"], "Variation positive des stocks", "max(0, STOCK_VAR)"),
+        _n(z["transfers"], "Transferts de charges déductibles de la valeur ajoutée", edition_max=2025),
         _n(z["bad_debts"], "Rentrées sur créances amorties"),
         _f(
             z["t2"], "Total 2 — Autres produits à retenir",
-            f"{z['other']} + {z['own_work']} + {z['grants']} + {z['stock_up']} + {z['bad_debts']}", is_total=True,
+            f"{z['other']} + {z['own_work']} + {z['grants']} + {z['stock_up']} + {z['transfers']} + {z['bad_debts']}", is_total=True,
         ),
         _n(z["purchases"], "Achats", _d("60", ex=("603",))),
         _f(z["stock_down"], "Variation négative des stocks", "max(0, -STOCK_VAR)"),
         _n(z["services"], "Services extérieurs, à l'exception des loyers et des redevances", _d("61", "62", ex=("612", "613"))),
-        _n(z["rents"], "Loyers et redevances (hors crédit-bail et locations de plus de 6 mois à isoler)", _d("613", "651")),
+        # Un loyer de plus de six mois n'est pas déductible, et la balance ne dit pas la durée des baux
+        _n(z["rents"], "Loyers et redevances de six mois au plus (à saisir : les autres ne sont pas déductibles)"),
         _n(z["taxes"], "Taxes déductibles de la valeur ajoutée"),
-        _n(z["other_charges"], "Autres charges de gestion courante", _d("65", ex=("651", "655", "657"))),
+        _n(z["other_charges"], "Autres charges de gestion courante", _d("65", ex=("655", "657"))),
         _n(z["own_work_charges"], "Charges déductibles afférentes à la production immobilisée"),
         _n(z["depreciation"], "Fraction déductible des amortissements des biens donnés en location de plus de 6 mois"),
-        _n(z["losses"], "Moins-values de cession d'immobilisations"),
+        _f(z["losses"], "Moins-values de cession d'immobilisations", "max(0, -CESSIONS)"),
         _f(
             z["t3"], "Total 3 — Charges à retenir",
             " + ".join(z[k] for k in ("purchases", "stock_down", "services", "rents", "taxes", "other_charges", "own_work_charges", "depreciation", "losses")),
@@ -747,13 +769,13 @@ def _normal_forms() -> Dict[str, dict]:
             "summary_zone": "GG",
             "summary_prefix": "Résultat d'exploitation",
             "fields": [
-                _n("FA", "Ventes de marchandises — France"),
+                _f("FA", "Ventes de marchandises — France", "FC - FB"),
                 _n("FB", "Ventes de marchandises — Export et livraisons intracommunautaires"),
                 _n("FC", "Ventes de marchandises — Total", _c("707", "7097")),
-                _n("FD", "Production vendue de biens — France"),
+                _f("FD", "Production vendue de biens — France", "FF - FE"),
                 _n("FE", "Production vendue de biens — Export et livraisons intracommunautaires"),
                 _n("FF", "Production vendue de biens — Total", _c("701", "702", "703", "7091", "7092", "7093")),
-                _n("FG", "Production vendue de services — France"),
+                _f("FG", "Production vendue de services — France", "FI - FH"),
                 _n("FH", "Production vendue de services — Export et livraisons intracommunautaires"),
                 _n("FI", "Production vendue de services — Total", _c("70", ex=("701", "702", "703", "707", "7091", "7092", "7093", "7097"))),
                 _f("FJ", "Chiffre d'affaires net — France", "FA + FD + FG"),
@@ -920,7 +942,9 @@ def _normal_forms() -> Dict[str, dict]:
             "summary_prefix": "Résultat fiscal",
             "fields": [
                 _f("WA", "Bénéfice comptable de l'exercice", f"max(0, {charge}:HN)"),
-                _n("WB", "Rémunération du travail de l'exploitant ou des associés (IR)"),
+                _flag(_IR),
+                _owner_pay(),
+                _f("WB", "Rémunération du travail de l'exploitant ou des associés (IR)", "REM_EXP * IR"),
                 _n("WD", "Avantages personnels non déductibles"),
                 _n("WE", "Amortissements excédentaires et non déductibles"),
                 _n("WF", "Autres charges et dépenses somptuaires"),
@@ -983,7 +1007,8 @@ def _normal_forms() -> Dict[str, dict]:
                 _n("K4", "Déficits restant à reporter au titre de l'exercice précédent", source="ADJ.deficits_anterieurs"),
                 _f("K5", "Déficits imputés (total lignes XB et XL du 2058-A)", "2058-A-SD:XB + 2058-A-SD:XL"),
                 _f("K6", "Déficits reportables (K4 - K5)", "max(0, K4 - K5)"),
-                _f("YJ", "Déficit de l'exercice (2058-A ligne XO)", "2058-A-SD:XO"),
+                _flag(_IR),
+                _f("YJ", "Déficit de l'exercice (2058-A ligne XO, IS seulement)", "2058-A-SD:XO * (1 - IR)"),
                 _f("YK", "Total des déficits restant à reporter (K6 + YJ)", "K6 + YJ", is_total=True),
                 _n("ZT", "Indemnités pour congés à payer — montant déductible"),
                 _n("YN", "Provisions et charges à payer non déductibles — dotations de l'exercice"),
@@ -1033,7 +1058,7 @@ def _normal_forms() -> Dict[str, dict]:
             "summary_prefix": "Valeur ajoutée",
             "fields": _added_value(
                 {
-                    "headcount": "YP", "sales": "OA", "royalties": "OK", "gains": "OL", "t1": "OX", "other": "OH", "own_work": "OE",
+                    "headcount": "YP", "sales": "OA", "royalties": "OK", "gains": "OL", "rebilled": "OT", "transfers": "OI", "t1": "OX", "other": "OH", "own_work": "OE",
                     "grants": "OF", "stock_up": "OD", "bad_debts": "XT", "t2": "OM", "purchases": "ON", "stock_down": "OQ",
                     "services": "OR", "rents": "OS", "taxes": "OZ", "other_charges": "OW", "own_work_charges": "OU",
                     "depreciation": "O9", "losses": "OY", "t3": "OJ", "va": "OG", "va_cvae": "SA",
@@ -1061,7 +1086,8 @@ def _income_tax_forms() -> Dict[str, dict]:
                 _n("CHG_TOT", "Charges hors impôt et participation (calcul interne)", _d("6", ex=("69",)), internal=True),
                 _n("REINT_TMP", "Réintégrations (calcul interne)", source="ADJ.reintegrations_fiscales", internal=True),
                 _n("DED_TMP", "Déductions (calcul interne)", source="ADJ.deductions_fiscales", internal=True),
-                _f("RES_TMP", "Résultat fiscal (calcul interne)", "PROD_TOT - CHG_TOT + REINT_TMP - DED_TMP", internal=True),
+                _owner_pay(),
+                _f("RES_TMP", "Résultat fiscal (calcul interne)", "PROD_TOT - CHG_TOT + REM_EXP + REINT_TMP - DED_TMP", internal=True),
                 _f("310", "1. Résultat fiscal — bénéfice (report de 370 du 2033-B ou XN du 2058-A)", "max(0, RES_TMP)"),
                 _f("312", "1. Résultat fiscal — déficit (report de 372 du 2033-B ou XO du 2058-A)", "max(0, -RES_TMP)"),
                 _n("L2A", "2a. Revenus mobiliers exonérés de l'impôt sur le revenu (à saisir)"),
@@ -1131,7 +1157,9 @@ def _corporate_tax_forms() -> Dict[str, dict]:
             "summary_prefix": "Rémunérations",
             "fields": [
                 _n("H1", "Montant global brut des distributions (dividendes)", source="ADJ.dividendes"),
-                _n("H2", "Rémunérations du personnel et des dirigeants", _d("641", "644")),
+                _flag(_RN),
+                _n("SAL_BRUT", "Salaires bruts (calcul interne)", _d("641"), internal=True),
+                _f("H2", "Montant brut des salaires (cadre J, réel simplifié seulement)", "SAL_BRUT * (1 - RN)"),
                 _n("I1", "Frais de réception et de restaurant (2067-SD)", source="ADJ.frais_reception"),
                 _n("I2", "Cadeaux de toute nature (2067-SD)", source="ADJ.cadeaux_clients"),
                 _t("J1", "Nom et adresse de l'expert-comptable", "COMPANY.accountant_name"),
@@ -1144,8 +1172,12 @@ def _corporate_tax_forms() -> Dict[str, dict]:
 # ---------------------------------------------------------------------------
 # Bénéfices non commerciaux (2035)
 # ---------------------------------------------------------------------------
+_PROVISION_CHARGES = ("6815", "6816", "6817", "686", "6872", "6873", "6874", "6875", "6876")
+
+
 def _professional_forms() -> Dict[str, dict]:
     disposals = ("757", "775", "657", "675")
+    # Seuls les amortissements vont ligne 41 (notice, renvoi 20) : une provision n'est pas une dépense payée
     return {
         "2035-SD": {
             "layout": "STANDARD",
@@ -1157,7 +1189,7 @@ def _professional_forms() -> Dict[str, dict]:
                 _t("SIREN", "Numéro SIREN", "COMPANY.siren"),
                 _n("IMMO_BRUT", "Immobilisations — prix d'achat", _d("2", ex=("28", "29"))),
                 _n("AMORT_CUM", "Amortissements cumulés", _c("28")),
-                _n("AMORT_EXO", "Amortissements de l'année", _d("681")),
+                _n("AMORT_EXO", "Amortissements de l'année", _d("68", ex=_PROVISION_CHARGES)),
                 _f("RES_BNC", "Résultat fiscal (bénéfice + / déficit -)", "2035-B-SD:CP - 2035-B-SD:CR", is_total=True),
             ],
             "validation_rules": [
@@ -1171,11 +1203,11 @@ def _professional_forms() -> Dict[str, dict]:
             "summary_prefix": "Recettes",
             "fields": [
                 _n("AA", "Recettes encaissées y compris les remboursements de frais (ligne 1)", _c("70", ex=("709",))),
-                _n("AB", "Débours payés pour le compte des clients (ligne 2)", _d("467", clamp=True)),
+                _n("AB", "Débours payés pour le compte des clients, s'ils sont compris dans la ligne 1 (ligne 2, à saisir)"),
                 _n("AC", "Honoraires rétrocédés (ligne 3)", _d("709", clamp=True)),
                 _f("AD", "Montant net des recettes (ligne 4)", "AA - AB - AC"),
-                _n("AE", "Produits financiers (ligne 5)", _c("76", "786")),
-                _n("AF", "Gains divers (ligne 6)", _c("71", "72", "73", "74", "75", "77", "78", "79", ex=("757", "775", "786"))),
+                _n("AE", "Produits financiers (ligne 5)", _c("76")),
+                _n("AF", "Gains divers (ligne 6)", _c("71", "72", "73", "74", "75", "77", "79", ex=("757", "775"))),
                 _f("AG", "Total des recettes (ligne 7)", "AD + AE + AF", is_total=True),
                 _n("BA", "Achats (ligne 8)", _d("60", ex=("606",))),
                 _n("BB", "Salaires nets et avantages en nature (ligne 9)", _d("641")),
@@ -1186,11 +1218,14 @@ def _professional_forms() -> Dict[str, dict]:
                 _n("BV", "Contribution sociale généralisée déductible (ligne 14)"),
                 _n("BF", "Loyer et charges locatives (ligne 15)", _d("613", "614", ex=("6135",))),
                 _n("BG", "Location de matériel et de mobilier (ligne 16)", _d("612", "6135")),
-                _n("BH", "Total travaux, fournitures et services extérieurs (lignes 17 à 22)", _d("606", "611", "615", "616", "617", "621", "622")),
-                _n("BJ", "Total transport et déplacements (lignes 23 et 24)", _d("624", "625")),
+                _n("BH", "Total travaux, fournitures et services extérieurs (lignes 17 à 22)", _d("606", "611", "615", "616", "617", "621", "622", ex=("6064",))),
+                _n("BJ", "Total transport et déplacements (lignes 23 et 24)", _d("624", "625", ex=("6257",))),
                 _n("BK", "Charges sociales personnelles (ligne 25)", _d("646")),
-                _n("BM", "Total frais divers de gestion (lignes 26 à 30)", _d("61", "62", ex=("611", "612", "613", "614", "615", "616", "617", "621", "622", "624", "625", "627"))),
-                _n("BN", "Frais financiers (ligne 31)", _d("627", "66", "686")),
+                _n(
+                    "BM", "Total frais divers de gestion (lignes 26 à 30)",
+                    _d("61", "62", ex=("611", "612", "613", "614", "615", "616", "617", "621", "622", "624", "625", "627")), _d("6064", "6257"),
+                ),
+                _n("BN", "Frais financiers (ligne 31)", _d("627", "66")),
                 _n("BP", "Pertes diverses (ligne 32)", _d("65", "67", ex=("657", "675"))),
                 _f("BR", "Total des dépenses professionnelles (ligne 33)", "BA + BB + BC + BD + JY + BS + BV + BF + BG + BH + BJ + BK + BM + BN + BP", is_total=True),
                 _n("DA", "Montant des immobilisations", _d("2", ex=("28", "29"))),
@@ -1216,7 +1251,7 @@ def _professional_forms() -> Dict[str, dict]:
                 _f("CE", "Total (lignes 34 à 37)", "CA + CB + CC + CD", is_total=True),
                 _f("CF", "Insuffisance (ligne 39)", "max(0, 2035-A-SD:BR - 2035-A-SD:AG)"),
                 _n("CG", "Frais d'établissement (ligne 40)"),
-                _n("CH", "Dotation aux amortissements (ligne 41)", _d("68", ex=("686",))),
+                _n("CH", "Dotation aux amortissements (ligne 41)", _d("68", ex=_PROVISION_CHARGES)),
                 _n("CK", "Moins-values à court terme (ligne 42)", _d(*disposals, clamp=True)),
                 _n("CL", "Divers à déduire (ligne 43)", source="ADJ.deductions_fiscales"),
                 _n("CM", "Déficit de société civile de moyens (ligne 44)"),
@@ -1298,18 +1333,18 @@ def _property_forms() -> Dict[str, dict]:
                 _n("AR3", "Ligne 3 — Recettes brutes diverses, subventions, indemnités d'assurance", _c("74", "758", "77", ex=("775",))),
                 _n("AR4", "Ligne 4 — Recettes des biens dont la société se réserve la jouissance"),
                 _f("AR5", "Ligne 5 — Total des recettes", "AR1 + AR2 + AR3 + AR4", is_total=True),
-                _n("AR6", "Ligne 6 — Frais d'administration et de gestion", _d("622", "626", "627")),
+                _n("AR6", "Ligne 6 — Frais d'administration et de gestion", _d("621", "622", "64")),
                 _n("AR7", "Ligne 7 — Autres frais de gestion (20 € par local)", source="ADJ.forfait_gestion_sci"),
                 _n("AR8", "Ligne 8 — Primes d'assurance", _d("616")),
                 _n("AR9", "Ligne 9 — Dépenses de réparation, d'entretien et d'amélioration", _d("615")),
-                _n("AR10", "Ligne 10 — Charges récupérables non récupérées au départ du locataire", _d("606", "614")),
+                _n("AR10", "Ligne 10 — Charges récupérables non récupérées au départ du locataire", _d("606")),
                 _n("AR11", "Ligne 11 — Indemnités d'éviction, frais de relogement"),
                 _n("AR12", "Ligne 12 — Impositions", _d("635")),
-                _n("AR13", "Ligne 13 — Provisions pour charges de copropriété payées"),
+                _n("AR13", "Ligne 13 — Provisions pour charges de copropriété payées", _d("614")),
                 _n("AR14", "Ligne 14 — Régularisation des provisions pour charges de copropriété"),
                 _n("AR15", "Ligne 15 — Déduction spécifique"),
                 _f("AR16", "Ligne 16 — Total des déductions, frais et charges", "AR6 + AR7 + AR8 + AR9 + AR10 + AR11 + AR12 + AR13 - AR14 + AR15", is_total=True),
-                _n("AR17", "Ligne 17 — Intérêts des emprunts", _d("661")),
+                _n("AR17", "Ligne 17 — Intérêts des emprunts et frais d'emprunt", _d("661", "6272")),
                 _f("AR18", "Ligne 18 — Revenu ou déficit de l'immeuble (5 - 16 - 17)", "AR5 - AR16 - AR17"),
                 _n("AR19", "Ligne 19 — Réintégration du supplément de déduction"),
                 _n("AR20", "Ligne 20 — Rémunérations et avantages en nature attribués aux associés"),

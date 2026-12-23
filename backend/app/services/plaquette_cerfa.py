@@ -6,7 +6,6 @@ Moteur Officiel Plaquette Comptable, Formulaires CERFA DGFiP & Télétransmissio
 """
 import hashlib
 import io
-import uuid
 from datetime import datetime
 from itertools import groupby
 from typing import Dict, List, Optional
@@ -679,7 +678,7 @@ def send_selected_forms_edi_tdfc(
     fiscal_year_id: int,
     selected_codes: Optional[List[str]] = None,
 ) -> EdiTransmission:
-    """Génère et transmet un flux EDIFACT D00B EDI-TDFC contenant exactement les formulaires sélectionnés."""
+    """Génère, sans l'envoyer, un fichier EDI-TDFC contenant les formulaires sélectionnés qui ont des codes officiels."""
     company = db.query(Company).filter(Company.id == company_id).first()
     fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
     if not company or not fy:
@@ -701,49 +700,20 @@ def send_selected_forms_edi_tdfc(
     # Exécution bloquante des validation_rules DGFiP avant toute émission EDIFACT
     validate_selected_forms_or_raise(cat, [f["code"] for f in edi_forms])
 
-    ref = f"ZL{fy.millesime}{uuid.uuid4().hex[:8].upper()}"
-    now = datetime.utcnow()
-    dt = now.strftime("%y%m%d:%H%M")
-    segments = [
-        "UNA:+.? '",
-        f"UNB+UNOC:3+{company.siren}:14+DGFIP-TDFC:14+{dt}+{ref}++TDFC-{fy.millesime}'",
-        f"UNH+1+INFENT:D:00B:UN:EDF{str(fy.millesime)[-2:]}1'",
-        f"BGM+DF+{ref}+9'",
-        f"DTM+137:{now.strftime('%Y%m%d')}:102'",
-        f"DTM+194:{fy.start_date.strftime('%Y%m%d')}:102'",
-        f"DTM+206:{fy.end_date.strftime('%Y%m%d')}:102'",
-        f"NAD+DT+{company.siren}::107++{company.name.upper()[:35]}+{company.address[:35]}+{company.city}++{company.postal_code}+FR'",
-        f"RFF+ROF:{getattr(company, 'rof_is', 'IS1')}'",
-        f"RFF+API:{company.ape_code}'",
-        f"RFF+REG:{company.tax_regime}'",
-        f"RFF+PCG:{fy.pcg_version}'",
-    ]
-    for f in edi_forms:
-        norm_form = (f["edifact_code"] or f["code"].replace("-", "") + "          ")[:10]
-        segments.append(f"GIS+{norm_form}:TDFC:{fy.millesime}'")
-        zones = f.get("zones")
-        if zones:
-            for zcode, zval in zones.items():
-                if isinstance(zval, (int, float)):
-                    segments.append(f"MOA+{zcode}:{int(round(zval))}:EUR'")
-        else:
-            for r in f["rows"]:
-                val = r.get("value")
-                if isinstance(val, (int, float)):
-                    segments.append(f"MOA+{r['code']}:{int(round(val))}:EUR'")
+    from .edi.legacy_edifact import build_tdfc_file  # import tardif : `edi` dépend de la liasse
 
-    seg_count = len(segments) - 1
-    segments.append(f"UNT+{seg_count}+1'")
-    segments.append(f"UNZ+1+{ref}'")
-    payload = "\n".join(segments)
+    built = build_tdfc_file(db, company_id, fiscal_year_id, [f["code"] for f in edi_forms])
+    ref, payload, sent = built["interchange_ref"], built["content"], built["forms_included"]
+    if not sent:
+        raise HTTPException(status_code=400, detail="Aucun fichier généré. " + " ".join(built["warnings"]))
 
-    form_codes_summary = ", ".join(f["code"] for f in edi_forms[:4]) + (f" (+{len(edi_forms)-4})" if len(edi_forms) > 4 else "")
+    form_codes_summary = ", ".join(sent[:4]) + (f" (+{len(sent) - 4})" if len(sent) > 4 else "")
     tx = EdiTransmission(
         company_id=company_id,
         fiscal_year_id=fiscal_year_id,
         millesime=fy.millesime,
         procedure="EDI-TDFC",
-        form_code=f"{len(edi_forms)} formulaires : {form_codes_summary}"[:60],
+        form_code=f"{len(sent)} formulaires : {form_codes_summary}"[:60],
         period_label=fy.label,
         status=STATUS_GENERATED,  # aucun envoi : le fichier reste sur ce poste
         interchange_ref=ref,
@@ -759,7 +729,8 @@ def send_selected_forms_edi_tdfc(
         company_id,
         "EDI_TDFC_GENERATION",
         ref,
-        {"ref": ref, "forms": [f["code"] for f in edi_forms], "sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(), "status": STATUS_GENERATED},
+        {"ref": ref, "forms": sent, "sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(), "status": STATUS_GENERATED},
     )
     db.commit()
+    tx.edi_warnings = built["warnings"]  # pour l'écran, non enregistré
     return tx

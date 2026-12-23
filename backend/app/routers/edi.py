@@ -120,6 +120,7 @@ def api_plaquette_send_edi(company_id: int, payload: PlaquetteSelectionReq, db: 
         "status": tx.status,
         **transmission_flags(tx),
         "interchange_ref": tx.interchange_ref,
+        "warnings": getattr(tx, "edi_warnings", []),
         "edifact_payload": tx.edifact_payload,
         "contrl_ack": tx.contrl_ack,
         "autack_signature": tx.autack_signature,
