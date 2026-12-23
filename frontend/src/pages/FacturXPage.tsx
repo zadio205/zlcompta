@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
-import { FileCode2, Upload, Plus, CheckCircle2, Download } from 'lucide-react'
+import { FileText, Upload, Plus, CheckCircle2, Download } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
+import { PdfPreview } from '../components/PdfPreview'
 import { Company, FacturXInvoice, FiscalYear } from '../types'
 import { mayValidate } from '../utils/rights'
 import { FRENCH_TVA_RATES, parseTvaRate } from '../utils/tvaRates'
@@ -29,6 +30,7 @@ const NO_MENTIONS = {
 export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
   const [invoices, setInvoices] = useState<FacturXInvoice[]>([])
   const [selected, setSelected] = useState<FacturXInvoice | null>(null)
+  const [showXml, setShowXml] = useState(false)
   const [mode, setMode] = useState<'CREATE' | 'IMPORT'>('CREATE')
   const [direction, setDirection] = useState<'SORTANTE' | 'ENTRANTE'>('SORTANTE')
   const [invNum, setInvNum] = useState('')
@@ -49,7 +51,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
   const load = () => {
     api.listFacturX(company.id).then((list) => {
       setInvoices(list)
-      if (list.length > 0 && !selected) setSelected(list[0])
+      setSelected((current) => list.find((inv: FacturXInvoice) => inv.id === current?.id) || list[0] || null)
     })
   }
 
@@ -420,7 +422,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
         </form>
       )}
 
-      {/* List & XML Inspector */}
+      {/* Liste et aperçu de la facture */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 shadow-xs space-y-2.5">
           <h2 className="text-sm font-bold">Factures Factur-X ({invoices.length})</h2>
@@ -466,8 +468,8 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
         <div className="lg:col-span-2 bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 shadow-xs space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold flex items-center gap-1.5">
-              <FileCode2 className="w-4 h-4 text-pistache-600" />
-              Factur-X Hybride PDF/A-3 & Payload XML EN 16931
+              <FileText className="w-4 h-4 text-pistache-600" />
+              {selected ? `Facture ${selected.invoice_number}` : 'Aperçu de la facture'}
             </h2>
             <div className="flex items-center gap-2">
               <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-pistache-100 dark:bg-pistache-500/20 text-pistache-900 dark:text-pistache-200 cursor-pointer hover:bg-pistache-200">
@@ -491,6 +493,15 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
                 />
               </label>
               {selected && (
+                <button
+                  type="button"
+                  onClick={() => setShowXml(!showXml)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#f5f8f1] dark:bg-forest-800 border border-[#dce6d2] dark:border-forest-700 cursor-pointer"
+                >
+                  {showXml ? 'Voir le PDF' : 'Voir le XML'}
+                </button>
+              )}
+              {selected && (
                 <a
                   href={api.getFacturXPdfUrl(company.id, selected.id)}
                   download
@@ -501,12 +512,19 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
               )}
             </div>
           </div>
-          {selected ? (
+          {!selected ? (
+            <div className="text-xs text-[#5c7361] py-10 text-center">Sélectionnez une facture pour l'afficher.</div>
+          ) : showXml ? (
             <pre className="num text-[11px] bg-[#14291a] text-pistache-200 p-4 rounded-xl overflow-x-auto max-h-96 leading-relaxed">
               {selected.xml_payload}
             </pre>
           ) : (
-            <div className="text-xs text-[#5c7361] py-10 text-center">Sélectionnez une facture pour inspecter son XML Factur-X.</div>
+            <PdfPreview
+              url={api.getFacturXPdfUrl(company.id, selected.id)}
+              title={`Facture ${selected.invoice_number}`}
+              loadingLabel="Préparation de la facture…"
+              errorLabel="Cette facture n'a pas pu être affichée en PDF."
+            />
           )}
         </div>
       </div>
