@@ -177,7 +177,8 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
     setBusy(true)
     setErrMsg('')
     try {
-      const res = await api.validateEntriesBatch(company.id, ids)
+      const versions = Object.fromEntries(page.entries.filter((e) => ids.includes(e.id)).map((e) => [e.id, e.version]))
+      const res = await api.validateEntriesBatch(company.id, ids, versions)
       setMsg(`${res.validated_count} écriture(s) validée(s) et scellée(s).` +
           (res.errors?.length ? ` ${res.errors.length} refusée(s) : ${res.errors[0].detail}` : ''))
       await loadAll()
@@ -193,12 +194,17 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
     setBusy(true)
     setErrMsg('')
     try {
-      await api.deleteEntry(company.id, deleteTarget.id)
+      await api.deleteEntry(company.id, deleteTarget.id, deleteTarget.version)
       setMsg(`Écriture ${deleteTarget.ecriture_num} supprimée ✓`)
       setDeleteTarget(null)
       await loadAll()
     } catch (err: any) {
       setErrMsg(err.message)
+      if (err.status === 409) {
+        // Montrer d'abord ce que le collègue a enregistré
+        setDeleteTarget(null)
+        await loadAll()
+      }
     } finally {
       setBusy(false)
     }
@@ -648,7 +654,7 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
       {/* Mode 3: Éditeur d'écriture libre & Extourne */}
       {editorState && (
         <EcritureEditorModal
-          key={`${editorState.entry?.id ?? ''}-${editorState.duplicateFrom?.id ?? ''}`}
+          key={`${editorState.entry?.id ?? ''}-${editorState.duplicateFrom?.id ?? ''}-${editorState.entry?.version ?? ''}`}
           company={company}
           fy={fy}
           accounts={accounts}
@@ -662,6 +668,10 @@ export const SaisiePage: React.FC<Props> = ({ company, fy }) => {
           onDelete={(entry) => {
             setEditorState(null)
             setDeleteTarget(entry)
+          }}
+          onReopen={(entry) => {
+            setEditorState({ entry })
+            void loadAll()
           }}
         />
       )}

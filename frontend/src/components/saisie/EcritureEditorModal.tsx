@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import {
   X,
   Plus,
@@ -55,6 +55,8 @@ interface Props {
   onSaved: () => Promise<void> | void
   onDuplicate: (entry: JournalEntry) => void
   onDelete: (entry: JournalEntry) => void
+  /** Rouvre l'écriture telle qu'un collègue vient de l'enregistrer. */
+  onReopen: (entry: JournalEntry) => void
 }
 
 export const EcritureEditorModal: React.FC<Props> = ({
@@ -69,6 +71,7 @@ export const EcritureEditorModal: React.FC<Props> = ({
   onSaved,
   onDuplicate,
   onDelete,
+  onReopen,
 }) => {
   const source = entry || duplicateFrom
   const isEditing = Boolean(entry)
@@ -110,6 +113,9 @@ export const EcritureEditorModal: React.FC<Props> = ({
   const [previewDoc, setPreviewDoc] = useState<any | null>(null)
   const [busy, setBusy] = useState(false)
   const [errMsg, setErrMsg] = useState('')
+  // Version sur laquelle porte la saisie : celle lue à l'ouverture, puis celle de notre dernier enregistrement
+  const version = useRef(entry?.version || '')
+  const [outdated, setOutdated] = useState(false)
 
   const attachedDocs = useMemo(
     () => (entry ? gedDocs.filter((d) => d.linked_entry_id === entry.id) : []),
@@ -163,6 +169,7 @@ export const EcritureEditorModal: React.FC<Props> = ({
   const handleSave = async (validateImmediately: boolean) => {
     if (readOnly || busy) return
     setErrMsg('')
+    setOutdated(false)
     if (ecritureDate < fy.start_date || ecritureDate > fy.end_date) {
       setErrMsg(`La date doit être comprise dans l’exercice (${fy.start_date} → ${fy.end_date}).`)
       return
@@ -213,9 +220,10 @@ export const EcritureEditorModal: React.FC<Props> = ({
         lines: cleanLines,
       }
       if (isEditing && entry) {
-        await api.updateEntry(company.id, entry.id, payload)
+        const saved = await api.updateEntry(company.id, entry.id, { ...payload, expected_version: version.current })
+        version.current = saved.version
         if (validateImmediately) {
-          await api.validateEntry(company.id, entry.id)
+          await api.validateEntry(company.id, entry.id, version.current)
         }
       } else {
         await api.createEntry(company.id, payload)
@@ -224,6 +232,20 @@ export const EcritureEditorModal: React.FC<Props> = ({
       onClose()
     } catch (err: any) {
       setErrMsg(err.message || 'Erreur lors de l’enregistrement.')
+      setOutdated(err.status === 409)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleReopen = async () => {
+    if (!entry) return
+    setBusy(true)
+    try {
+      onReopen(await api.getEntry(company.id, entry.id))
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erreur lors de la lecture de l’écriture.')
+      setOutdated(false)
     } finally {
       setBusy(false)
     }
@@ -327,7 +349,20 @@ export const EcritureEditorModal: React.FC<Props> = ({
           {errMsg && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-red-800 font-semibold flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{errMsg}</span>
+              <span className="flex-1">
+                {errMsg}
+                {outdated && ' Votre saisie reste affichée ici : notez-la si besoin, puis ouvrez la version actuelle.'}
+              </span>
+              {outdated && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleReopen()}
+                  className="shrink-0 px-2.5 py-1.5 rounded-lg border border-red-300 bg-white hover:bg-red-100 cursor-pointer disabled:opacity-50"
+                >
+                  Ouvrir la version actuelle
+                </button>
+              )}
             </div>
           )}
 

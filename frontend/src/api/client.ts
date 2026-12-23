@@ -1,4 +1,4 @@
-import type { AuthStatus, DataCheckupReport, EntriesPage, ServerAccount, UsualAccounts } from '../types'
+import type { AuthStatus, DataCheckupReport, EntriesPage, JournalEntry, ServerAccount, UsualAccounts } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
@@ -32,7 +32,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     if (err.code === 'auth_required' || err.code === 'password_change_required') {
       window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT))
     }
-    throw new Error(err.detail || `Erreur HTTP ${res.status}`)
+    throw Object.assign(new Error(err.detail || `Erreur HTTP ${res.status}`), { status: res.status })
   }
   if (options?.method && options.method !== 'GET') writes += 1
   return res.json()
@@ -178,21 +178,22 @@ export const api = {
     request<UsualAccounts>(`/companies/${companyId}/entries/usual-accounts?fiscal_year_id=${fyId}`),
   createEntry: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/entries`, { method: 'POST', body: JSON.stringify(data) }),
+  getEntry: (companyId: number, entryId: number) => request<JournalEntry>(`/companies/${companyId}/entries/${entryId}`),
   updateEntry: (companyId: number, entryId: number, data: any) =>
     request<any>(`/companies/${companyId}/entries/${entryId}`, { method: 'PUT', body: JSON.stringify(data) }),
-  deleteEntry: (companyId: number, entryId: number) =>
-    request<any>(`/companies/${companyId}/entries/${entryId}`, { method: 'DELETE' }),
-  validateEntry: (companyId: number, entryId: number) =>
-    request<any>(`/companies/${companyId}/entries/${entryId}/validate`, { method: 'POST' }),
+  deleteEntry: (companyId: number, entryId: number, version = '') =>
+    request<any>(`/companies/${companyId}/entries/${entryId}?expected_version=${version}`, { method: 'DELETE' }),
+  validateEntry: (companyId: number, entryId: number, version = '') =>
+    request<any>(`/companies/${companyId}/entries/${entryId}/validate?expected_version=${version}`, { method: 'POST' }),
   extourneEntry: (companyId: number, entryId: number, extourneDate: string, validateImmediately = false) =>
     request<any>(`/companies/${companyId}/entries/${entryId}/extourne`, {
       method: 'POST',
       body: JSON.stringify({ extourne_date: extourneDate, validate_immediately: validateImmediately }),
     }),
-  validateEntriesBatch: (companyId: number, entryIds: number[]) =>
+  validateEntriesBatch: (companyId: number, entryIds: number[], versions: Record<number, string>) =>
     request<any>(`/companies/${companyId}/entries/validate-batch`, {
       method: 'POST',
-      body: JSON.stringify({ entry_ids: entryIds }),
+      body: JSON.stringify({ entry_ids: entryIds, versions }),
     }),
   applyLettrage: (companyId: number, lineIds: number[], letterCode?: string) =>
     request<any>(`/companies/${companyId}/lettrage`, {
