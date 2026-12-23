@@ -1311,7 +1311,7 @@ def book_bank_transaction(
     if inv_line_to_letter is not None:
         bank_cp_line = next((ln for ln in entry.lines if ln.account_num == acc), None)
         if bank_cp_line is not None and abs((inv_line_to_letter.debit + bank_cp_line.debit) - (inv_line_to_letter.credit + bank_cp_line.credit)) <= 0.009:
-            let_res = apply_lettrage(db, company_id, [inv_line_to_letter.id, bank_cp_line.id])
+            let_res = apply_lettrage(db, company_id, [inv_line_to_letter.id, bank_cp_line.id], commit=False)
             letter_code = let_res.get("letter_code")
 
     if doc_obj and doc_obj.status != "PAYE":
