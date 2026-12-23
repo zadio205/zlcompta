@@ -21,6 +21,16 @@ def _parse_ym(month_str: str) -> int:
         return 0
 
 
+def _refuse_booked_installment(db: Session, company_id: int, piece_ref: str, installment_num: int) -> None:
+    existing = (
+        db.query(JournalEntry.ecriture_num)
+        .filter(JournalEntry.company_id == company_id, JournalEntry.piece_ref == piece_ref)
+        .first()
+    )
+    if existing:
+        raise ValueError(f"L'échéance {installment_num} est déjà comptabilisée (écriture {existing[0]}).")
+
+
 def _installment_date(row: dict, day: int) -> date:
     raw = str(row.get("due_date") or "")[:10]
     try:
@@ -146,6 +156,17 @@ def compute_loan_schedule(loan: Loan, closing: Optional[date] = None) -> dict:
         "schedule_source": schedule_source,
         "schedule": rows,
     }
+
+
+def loan_maturities(schedule: List[dict], closing: date) -> dict:
+    """Capital restant dû à la clôture, réparti par échéance (annexe et tableau des dettes)."""
+    end = closing.year * 12 + closing.month - 1
+    out = {"moins_1_an": 0.0, "de_1_a_5_ans": 0.0, "plus_5_ans": 0.0}
+    for row in schedule:
+        months = _parse_ym(row["month"]) - end
+        if months > 0:
+            out["moins_1_an" if months <= 12 else "de_1_a_5_ans" if months <= 60 else "plus_5_ans"] += row["principal_part"]
+    return {k: round(v, 2) for k, v in out.items()}
 
 
 def get_loans_overview(db: Session, company_id: int, fiscal_year_id: int) -> dict:
@@ -358,6 +379,8 @@ def book_loan_installment(db: Session, company_id: int, loan_id: int, fiscal_yea
     row = next((r for r in sched["schedule"] if r["installment"] == installment_num), None)
     if not row:
         raise ValueError("Échéance introuvable.")
+    piece_ref = f"EMP-{loan.id}-E{installment_num:02d}"
+    _refuse_booked_installment(db, company_id, piece_ref, installment_num)
     if row.get("due_date"):
         try:
             dt = date.fromisoformat(str(row["due_date"])[:10])
@@ -388,7 +411,7 @@ def book_loan_installment(db: Session, company_id: int, loan_id: int, fiscal_yea
             fiscal_year_id=fiscal_year_id,
             journal_code=j_code,
             ecriture_date=dt,
-            piece_ref=f"EMP-{loan.id}-E{installment_num:02d}",
+            piece_ref=piece_ref,
             piece_date=dt,
             label=f"Échéance #{installment_num} ({row['month']}) — {loan.name}",
             validate_immediately=False,
@@ -592,6 +615,8 @@ def book_leasing_rent(
     row = next((r for r in sched_summary["schedule"] if r["installment"] == installment_num), None)
     if not row:
         raise ValueError("Échéance de crédit-bail introuvable.")
+    piece_ref = f"CB-{contract.id}-E{installment_num:02d}"
+    _refuse_booked_installment(db, company_id, piece_ref, installment_num)
 
     if row.get("due_date"):
         try:
@@ -643,7 +668,7 @@ def book_leasing_rent(
             fiscal_year_id=fiscal_year_id,
             journal_code=j_code,
             ecriture_date=dt,
-            piece_ref=f"CB-{contract.id}-E{installment_num:02d}",
+            piece_ref=piece_ref,
             piece_date=dt,
             label=f"Loyer crédit-bail #{installment_num} ({row['month']}) — {contract.name}",
             validate_immediately=False,

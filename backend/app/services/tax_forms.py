@@ -26,12 +26,43 @@ def get_or_create_adjustment(db: Session, company_id: int, fiscal_year_id: int) 
     )
 
 
-def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int) -> dict:
+def read_adjustment(db: Session, company_id: int, fiscal_year_id: int) -> TaxFormAdjustment:
+    """Retraitements enregistrés, sinon une fiche à zéro qui n'est pas ajoutée à la base."""
+    row = db.query(TaxFormAdjustment).filter(
+        TaxFormAdjustment.company_id == company_id, TaxFormAdjustment.fiscal_year_id == fiscal_year_id
+    ).first()
+    if row:
+        return row
+    zeros = {c.name: 0 for c in TaxFormAdjustment.__table__.columns if c.name not in ("id", "company_id", "fiscal_year_id")}
+    return TaxFormAdjustment(company_id=company_id, fiscal_year_id=fiscal_year_id, **zeros)
+
+
+def tax_credits(adj: TaxFormAdjustment, millesime: int, turnover: float) -> dict:
+    """Crédits et réductions d'impôt de la 2069-RCI, repris tels quels en case 320 de la 2065."""
+    running_rate = 0.43 if millesime <= 2024 else 0.40
+    cii_rate = 0.30 if millesime <= 2024 else 0.20
+    base = round((adj.depenses_cir_personnel or 0.0) * (1.0 + running_rate) + (adj.depenses_cir_amort or 0.0) * 1.75, 2)
+    cir = round(base * 0.30, 2)
+    cii = round((adj.depenses_cii_pme or 0.0) * cii_rate, 2)
+    sponsorship = sponsorship_reduction(adj.dons_mecenat or 0.0, turnover)
+    return {
+        "running_rate": running_rate, "cii_rate": cii_rate, "cir": cir, "cii": cii, "cir_cii": round(cir + cii, 2),
+        "sponsorship": sponsorship, "total": round(cir + cii + sponsorship, 2),
+    }
+
+
+def total_tax_credits(db: Session, adj: TaxFormAdjustment, millesime: int) -> float:
+    """Total de la 2069-RCI d'un exercice, sans calculer les autres formulaires."""
+    turnover = compute_financial_statements(db, adj.company_id, adj.fiscal_year_id)["compte_de_resultat"]["chiffre_affaires"]
+    return tax_credits(adj, millesime, turnover)["total"]
+
+
+def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int, *, read_only: bool = False) -> dict:
     company = db.query(Company).filter(Company.id == company_id).first()
     fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
     stmts = compute_financial_statements(db, company_id, fiscal_year_id)
     assets = get_assets_full_overview(db, company_id, fiscal_year_id)
-    adj = get_or_create_adjustment(db, company_id, fiscal_year_id)
+    adj = (read_adjustment if read_only else get_or_create_adjustment)(db, company_id, fiscal_year_id)
 
     m = fy.millesime
     cr = stmts["compte_de_resultat"]
@@ -52,18 +83,15 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int) -> 
     xn_resultat_fiscal = round(xi_avant_deficits - xl_deficits_imputes, 2)
 
     # 2. 2069-A-SD (CIR & CII — règles LF 2025)
-    cir_fonct_rate = 0.43 if m <= 2024 else 0.40
-    cii_rate = 0.30 if m <= 2024 else 0.20
-    assiette_cir = round(adj.depenses_cir_personnel * (1.0 + cir_fonct_rate) + adj.depenses_cir_amort * 1.75, 2)
-    montant_cir = round(assiette_cir * 0.30, 2)
-    montant_cii = round(adj.depenses_cii_pme * cii_rate, 2)
-    total_cir_cii = round(montant_cir + montant_cii, 2)
+    credits = tax_credits(adj, m, ca)
+    cir_fonct_rate, cii_rate = credits["running_rate"], credits["cii_rate"]
+    montant_cir, montant_cii, total_cir_cii = credits["cir"], credits["cii"], credits["cir_cii"]
 
     # 3. 2069-M-FC-SD (Mécénat art. 238 bis CGI)
     plafond_mecenat = round(max(20000.0, ca * 0.005), 2)
     dons_retenus = min(adj.dons_mecenat, plafond_mecenat)
-    reduction_mecenat = sponsorship_reduction(adj.dons_mecenat, ca)
-    total_credits_2069_rci = round(total_cir_cii + reduction_mecenat, 2)
+    reduction_mecenat = credits["sponsorship"]
+    total_credits_2069_rci = credits["total"]
 
     # 4. 2572-SD (Relevé de solde IS + Contrib. sociale 3,3% + CEBGE 2025/2026)
     is_calc = corporate_tax(xn_resultat_fiscal, m, turnover=ca, share=share, small_owner=small_owner)
@@ -277,4 +305,5 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int) -> 
         "resultat_fiscal": xn_resultat_fiscal,
         "deficits_imputes": xl_deficits_imputes,
         "is_calc": is_calc,
+        "credits_impot": total_credits_2069_rci,
     }

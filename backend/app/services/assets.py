@@ -249,8 +249,8 @@ def _booked_depreciation(db: Session, fy: FiscalYear, account_num: str, asset_na
     return round(sum((c or 0.0) - ((d or 0.0) if src in ("EXTOURNE", "AMORTISSEMENT") else 0.0) for d, c, src in q.all()), 2)
 
 
-def depreciation_lines(db: Session, fy: FiscalYear, assets: List[FixedAsset]) -> tuple:
-    """Lignes de dotation qui restent à passer sur l'exercice : zéro si tout est déjà comptabilisé."""
+def depreciation_lines(db: Session, fy: FiscalYear, assets: List[FixedAsset], derogatory: bool = True) -> tuple:
+    """Lignes de dotation qui restent à passer sur l'exercice : zéro si tout est déjà comptabilisé. `derogatory` : avec le 145."""
     lines: List[dict] = []
     total = 0.0
     by_account: dict = {}
@@ -278,7 +278,7 @@ def depreciation_lines(db: Session, fy: FiscalYear, assets: List[FixedAsset]) ->
         total = round(total + remaining, 2)
 
     # Amortissements dérogatoires : écart avec le fiscal en 145
-    derog = [asset_amounts_for_period(a, fy.start_date, fy.end_date) for a in assets if a.method == "DEROGATOIRE" and a.is_active]
+    derog = [asset_amounts_for_period(a, fy.start_date, fy.end_date) for a in assets if derogatory and a.method == "DEROGATOIRE" and a.is_active]
     if derog:
         booked = _derogatory_booked(db, fy)
         net = round(sum(r["derogatoire"] - r["reprise_derogatoire"] for r in derog) - booked, 2)
@@ -562,6 +562,43 @@ def get_assets_full_overview(db: Session, company_id: int, fiscal_year_id: int) 
         "disposals": disposals_rows,
         "reconciliation": reconciliation_rows,
     }
+
+
+def create_fixed_asset(db: Session, company_id: int, data: dict) -> FixedAsset:
+    """Crée la fiche d'un bien après contrôle ; l'appelant enregistre."""
+    data = dict(data)
+    acc = (data.get("asset_account") or "").strip()
+    if not acc.startswith("2"):
+        raise HTTPException(status_code=400, detail="Le compte d'immobilisation doit appartenir à la classe 2.")
+    val = float(data.get("acquisition_value") or 0.0)
+    res_val = float(data.get("residual_value") or 0.0)
+    if val <= 0:
+        raise HTTPException(status_code=400, detail="La valeur d'acquisition HT doit être strictement positive.")
+    if res_val < 0 or res_val >= val:
+        raise HTTPException(status_code=400, detail="La valeur résiduelle doit être comprise entre 0 et la valeur brute.")
+    years = int(data.get("useful_life_years") or 5)
+    if years < 1 or years > 50:
+        raise HTTPException(status_code=400, detail="La durée d'amortissement doit être comprise entre 1 et 50 ans.")
+    method = (data.get("method") or "LINEAIRE").upper()
+    if method not in ("LINEAIRE", "DEGRESSIF", "DEROGATOIRE", "NON_AMORTISSABLE"):
+        raise HTTPException(status_code=400, detail="Mode d'amortissement invalide.")
+    if is_non_depreciable_account(acc, method):
+        method = "NON_AMORTISSABLE"
+    raw_dep = (data.get("depreciation_account") or "").strip()
+    if method == "NON_AMORTISSABLE":
+        dep_acc = ""
+    elif not raw_dep or len(raw_dep) > 6:
+        dep_acc = derive_depreciation_account(acc, method)
+    else:
+        dep_acc = raw_dep
+    data["asset_account"] = acc
+    data["depreciation_account"] = dep_acc
+    data["method"] = method
+    data["expense_account"] = (data.get("expense_account") or ("681110" if acc.startswith("20") else "681120")).strip()
+    asset = FixedAsset(company_id=company_id, **data)
+    db.add(asset)
+    db.flush()
+    return asset
 
 
 def dispose_fixed_asset(

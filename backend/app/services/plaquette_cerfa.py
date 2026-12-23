@@ -95,7 +95,7 @@ def _compute_form_data_map(
         millesime_cfg=m_cfg,
         balance_n=bal,
         balance_n1=bal_n1,
-        adjustments=adj,
+        adjustments={**adj, "credits_impot": tax_bundle["credits_impot"]},
         company_ctx=company_ctx,
         zone_overrides=persisted_ov or None,
     )
@@ -173,7 +173,7 @@ def _compute_form_data_map(
                 {"code": "308", "label": "Résultat net de cession/concession brevets (10 %)", "value": 0.0, "cols": ["0 €"]},
                 {"code": "312", "label": "Plus-values nettes à long terme imposables à 15 %", "value": 0.0, "cols": ["0 €"]},
                 {"code": "315", "label": "Impôt sur les sociétés dû (15 % + 25 %)", "value": is_calc["is_total"], "cols": [_eur(is_calc["is_total"])]},
-                {"code": "320", "label": "Imputations / Crédits d'impôt (CIR/CII/Mécénat)", "value": round(adj.get("depenses_cir_personnel", 0.0) * 0.42, 0), "cols": [_eur(round(adj.get("depenses_cir_personnel", 0.0) * 0.42, 0))]},
+                {"code": "320", "label": "Imputations / Crédits d'impôt (CIR/CII/Mécénat)", "value": tax_bundle["credits_impot"], "cols": [_eur(tax_bundle["credits_impot"])]},
             ],
         },
         "2065-bis-SD": {

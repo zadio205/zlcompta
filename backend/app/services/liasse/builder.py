@@ -52,6 +52,12 @@ def load_persisted_zone_overrides(
     return values_map, meta_map
 
 
+def _credits_2069_rci(db: Session, adj: TaxFormAdjustment, millesime: int) -> float:
+    from ..tax_forms import total_tax_credits  # import tardif : tax_forms dépend indirectement de ce module
+
+    return total_tax_credits(db, adj, millesime)
+
+
 class LiasseBuilderService:
     """Construit un `EdiDeclarationPivot` complet et validé à partir d'une balance comptable et d'un millésime."""
 
@@ -386,7 +392,7 @@ class LiasseBuilderService:
                 "effectif_moyen": float(adj_row.effectif_moyen or 0.0),
                 "frais_reception": float(adj_row.frais_reception or 0.0),
                 "cadeaux_clients": float(adj_row.cadeaux_clients or 0.0),
-                "credits_impot": round(float(adj_row.depenses_cir_personnel or 0.0) * 0.40, 2),
+                "credits_impot": _credits_2069_rci(db, adj_row, fy.millesime),
                 "dividendes": 0.0,
                 "forfait_gestion_sci": 20.0,
             }
@@ -499,7 +505,7 @@ class LiasseBuilderService:
                 "effectif_moyen": float(adj_row.effectif_moyen or 0.0),
                 "frais_reception": float(adj_row.frais_reception or 0.0),
                 "cadeaux_clients": float(adj_row.cadeaux_clients or 0.0),
-                "credits_impot": round(float(adj_row.depenses_cir_personnel or 0.0) * 0.40, 2),
+                "credits_impot": _credits_2069_rci(db, adj_row, fy.millesime),
                 "dividendes": 0.0,
                 "forfait_gestion_sci": 20.0,
             }
