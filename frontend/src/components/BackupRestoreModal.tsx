@@ -264,7 +264,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
                 Sauvegarde, Restauration & Base de données
               </h2>
               <p className="text-xs text-[#5c7361] dark:text-slate-400">
-                ZLCompta v{info?.version || '0.0.2'} • Stockage local (SQLite WAL) • Classé par dossier_&lt;id&gt;
+                ZLCompta v{info?.version || '0.0.4'} • Stockage local (SQLite WAL) • Classé par dossier_&lt;id&gt;
               </p>
             </div>
           </div>

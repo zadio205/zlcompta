@@ -41,7 +41,7 @@ Les tests utilisent une base temporaire, effacée à la fin : vos données ne so
 ## Construire l'application macOS
 
 ```bash
-./packaging/macos/build_macos_app.sh --version 0.0.2
+./packaging/macos/build_macos_app.sh --version 0.0.4
 ```
 
 Le script produit `dist/ZLCompta.app`, le `.dmg` et son fichier `.sha256`, à joindre à une GitHub Release.
@@ -51,7 +51,7 @@ Le script produit `dist/ZLCompta.app`, le `.dmg` et son fichier `.sha256`, à jo
 Sans certificat, macOS et Windows affichent un avertissement à la première ouverture. Avec un compte Apple Developer, enregistrez une fois vos accès avec `xcrun notarytool store-credentials zlcompta`, puis :
 
 ```bash
-ZLCOMPTA_SIGN_IDENTITY="Developer ID Application: Nom (EQUIPE)" ZLCOMPTA_NOTARY_PROFILE=zlcompta ./packaging/macos/build_macos_app.sh --version 0.0.3
+ZLCOMPTA_SIGN_IDENTITY="Developer ID Application: Nom (EQUIPE)" ZLCOMPTA_NOTARY_PROFILE=zlcompta ./packaging/macos/build_macos_app.sh --version 0.0.4
 ```
 
 Sous Windows, installez le certificat et donnez son empreinte dans `ZLCOMPTA_CERT_SHA1`. Sur GitHub, ajoutez les secrets `WINDOWS_CERT_BASE64` et `WINDOWS_CERT_PASSWORD`.
@@ -61,7 +61,7 @@ Sous Windows, installez le certificat et donnez son empreinte dans `ZLCOMPTA_CER
 Sur un poste Windows (ou via le workflow GitHub Actions **Installeur Windows** sur `windows-latest`) :
 
 ```powershell
-.\packaging\windows\build_windows.ps1 -Version 0.0.2
+.\packaging\windows\build_windows.ps1 -Version 0.0.4
 ```
 
-Le script produit l'installeur `ZLCompta-0.0.2-Windows-x64-Setup.exe` et son fichier `.sha256`, à joindre à la GitHub Release.
+Le script produit l'installeur `ZLCompta-0.0.4-Windows-x64-Setup.exe` et son fichier `.sha256`, à joindre à la GitHub Release.

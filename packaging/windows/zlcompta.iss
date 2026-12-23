@@ -1,6 +1,6 @@
 ﻿; Installeur Windows de ZLCompta (Inno Setup 6 ou 7).
 ; Compilé par packaging/windows/build_windows.ps1 :
-;   iscc /DAppVersion=0.0.3 /DSourceDir=...\dist\ZLCompta /DOutputDir=...\dist zlcompta.iss
+;   iscc /DAppVersion=0.0.4 /DSourceDir=...\dist\ZLCompta /DOutputDir=...\dist zlcompta.iss
 ;
 ; Installation par utilisateur (pas de droits administrateur) dans
 ; %LOCALAPPDATA%\Programs\ZLCompta ; les données restent dans %LOCALAPPDATA%\ZLCompta

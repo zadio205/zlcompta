@@ -351,7 +351,7 @@ def convert_quote_to_invoice(db: Session, company_id: int, doc_id: int, tva_exem
         auto_book=True,
     )
     try:
-        fx = create_facturx_invoice(db, company_id, request)
+        fx = create_facturx_invoice(db, company_id, request, commit=False)  # le verrou tient jusqu'au devis « converti »
     except InvalidInvoice as exc:
         raise HTTPException(status_code=400, detail=f"Facture non créée : {exc}")
 
@@ -427,6 +427,7 @@ def create_credit_note_from_invoice(db: Session, company_id: int, doc_id: int) -
                     for l in original.lines
                 ],
             ),
+            commit=False,  # le verrou tient jusqu'à l'enregistrement de l'avoir
         )
     avoir = CommercialDoc(
         company_id=company_id,
