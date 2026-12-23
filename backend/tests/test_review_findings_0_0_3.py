@@ -209,6 +209,28 @@ def test_no_declaration_leaves_an_archived_dossier_but_its_receipts_arrive(clien
             db.commit()
 
 
+def test_a_declaration_sent_while_the_dossier_is_being_archived_is_recorded(client, dossier, monkeypatch):
+    cid, fy = dossier
+    real = edi_gateway.get_edi_provider
+
+    def archived_meanwhile(mode):
+        provider = real(mode)
+        send = provider.submit
+
+        def submit(pivot):
+            result = send(pivot)
+            assert client.post(f"/api/companies/{cid}/archive").status_code == 200
+            return result
+
+        monkeypatch.setattr(provider, "submit", submit)
+        return provider
+
+    monkeypatch.setattr(edi_gateway, "get_edi_provider", archived_meanwhile)
+    res = client.post("/api/edi/submit", json={"company_id": cid, "fiscal_year_id": fy["id"], "simulate_outcome": "SUBMITTED"})
+    assert res.status_code == 200, res.text
+    assert _count(cid, EdiTransmission) == [1]
+
+
 def test_the_mac_read_me_names_no_version():
     from pathlib import Path
 

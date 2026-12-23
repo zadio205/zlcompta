@@ -246,7 +246,8 @@ def create_validated_num_index(conn) -> bool:
 def upkeep(db):
     """
     Entretien fait par le logiciel, permis même dans un dossier archivé, qui doit rester lisible : réglages par défaut créés
-    à l'ouverture d'un écran, emplacement des pièces, fiches en double vides. Jamais pour une demande de l'utilisateur ou d'une IA.
+    à l'ouverture d'un écran, emplacement des pièces, fiches en double vides, trace d'une déclaration
+    déjà partie. Jamais pour une demande de l'utilisateur ou d'une IA.
 
     Ce qui attendait déjà d'être enregistré passe d'abord par les contrôles habituels.
     """

@@ -17,7 +17,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from ..actor import current_actor_name
-from ..database import get_db
+from ..database import get_db, upkeep
 from ..models import OLD_ZONE_PREFIX, Company, EdiTransmission, FiscalYear, LiasseZoneOverride
 from ..services.dossier_lifecycle import refuse_if_archived
 from ..services.edi import (
@@ -359,7 +359,8 @@ def api_edi_submit(req: EdiSubmitRequest, db: Session = Depends(get_db)):
         created_at=now_naive,
         updated_at=now_naive,
     )
-    db.add(tx)
+    with upkeep(db):  # déjà partie : enregistrée même si le dossier vient d'être archivé pendant l'envoi
+        db.add(tx)
     db.commit()
     db.refresh(tx)
 
