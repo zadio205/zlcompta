@@ -7,18 +7,18 @@
 
 Des versions installables natives sont disponibles en téléchargement direct :
 
-- **[Télécharger ZLCompta pour macOS (.dmg — Apple Silicon)](https://github.com/zadio205/zlcompta/releases/latest/download/ZLCompta-0.0.3-macOS-arm64.dmg)**
-- **[Télécharger ZLCompta pour Windows (.exe — x64)](https://github.com/zadio205/zlcompta/releases/latest/download/ZLCompta-0.0.3-Windows-x64-Setup.exe)**
+- **[Télécharger ZLCompta pour macOS (.dmg — Apple Silicon)](https://github.com/zadio205/zlcompta/releases/latest/download/ZLCompta-0.0.4-macOS-arm64.dmg)**
+- **[Télécharger ZLCompta pour Windows (.exe — x64)](https://github.com/zadio205/zlcompta/releases/latest/download/ZLCompta-0.0.4-Windows-x64-Setup.exe)**
 - [Voir toutes les versions et notes de publication (GitHub Releases)](https://github.com/zadio205/zlcompta/releases/latest)
 
 ### Installation et mise à jour sur macOS
-1. Téléchargez et ouvrez le fichier **`ZLCompta-0.0.3-macOS-arm64.dmg`**.
+1. Téléchargez et ouvrez le fichier **`ZLCompta-0.0.4-macOS-arm64.dmg`**.
 2. Glissez **`ZLCompta.app`** dans le dossier **`Applications`**.
 3. Au premier lancement (application signée localement hors App Store) : faites un **clic droit → Ouvrir** sur `ZLCompta.app` dans `Applications` (ou autorisez-la dans *Réglages Système → Confidentialité et sécurité*).
 4. **Mises à jour intégrées en 1 clic** : une fois installée dans `Applications`, ZLCompta vérifie automatiquement les nouvelles versions sur GitHub Releases au démarrage (ou manuellement via le menu **ZLCompta → Rechercher des mises à jour…** / `⌘U`), télécharge et vérifie l'empreinte SHA-256, remplace l'application sans toucher à vos données et redémarre automatiquement.
 
 ### Installation et mise à jour sur Windows
-1. Téléchargez et lancez **`ZLCompta-0.0.3-Windows-x64-Setup.exe`** (installation par utilisateur dans `%LOCALAPPDATA%\Programs\ZLCompta`, sans droits administrateur ; Edge WebView2 est installé si absent).
+1. Téléchargez et lancez **`ZLCompta-0.0.4-Windows-x64-Setup.exe`** (installation par utilisateur dans `%LOCALAPPDATA%\Programs\ZLCompta`, sans droits administrateur ; Edge WebView2 est installé si absent).
 2. Au premier lancement, Windows SmartScreen peut afficher un avertissement (installeur non signé) : cliquez sur **Informations complémentaires → Exécuter quand même**.
 3. **Mises à jour intégrées** : menu **Aide → Rechercher des mises à jour…** (vérification SHA-256, installation silencieuse et redémarrage automatique, données conservées dans `%LOCALAPPDATA%\ZLCompta`).
 
