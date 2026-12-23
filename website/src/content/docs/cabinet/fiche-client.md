@@ -18,7 +18,11 @@ Raison sociale, forme juridique, SIREN, SIRET, TVA intracommunautaire, code APE,
 - **Régime fiscal (liasse)** : BIC/IS Réel Normal (2050–2059), BIC/IS Réel Simplifié (2033-A à G), BNC déclaration contrôlée (2035), SCI revenus fonciers (2072-S / 2072-C).
 - **Système d'imposition** : IS (2065-SD) ou IR (BIC, BNC, SCI).
 - **Régime de TVA** : CA3 mensuelle, CA3 trimestrielle ou CA12 annuelle.
-- **SIE de rattachement** et références ROF (résultat, TVA, CVAE) pour la télétransmission.
+- **Service des impôts des entreprises (SIE)** : choisissez-le dans l'annuaire de la DGFiP. ZLCompta propose d'abord le service compétent pour le code postal du siège ; vous pouvez aussi chercher par ville, nom ou numéro.
+- **N° de dossier au SIE et clé** : ils figurent sur les déclarations préidentifiées et les courriers du SIE.
+- **Références ROF** (résultat, TVA, CVAE) pour la télétransmission.
+
+Le SIE, son adresse et le numéro de dossier sont repris sur la **3310-CA3-SD** et la **2072-S-SD** ; la **3517-S-SD** (CA12) n'a pas de cadre pour l'adresse. Le relevé de solde d'IS (2572), la 2065, la 2031, la 2035 et les tableaux de la liasse n'ont pas de case pour le service. Quand la DGFiP change le numéro ou l'adresse d'un SIE, le dossier suit sans nouvelle saisie ; quand un SIE ferme, la fiche demande d'en choisir un autre. L'annuaire est livré avec chaque version de ZLCompta et fonctionne sans connexion.
 
 À l'IS, décochez **Capital libéré et détenu à 75 % au moins par des personnes physiques** si ce n'est pas le cas : tout le bénéfice est alors imposé à 25 %. Le plafond de 42 500 € du taux réduit suit la durée de l'exercice, et le taux réduit s'arrête au-delà de 10 M€ de chiffre d'affaires annuel.
 

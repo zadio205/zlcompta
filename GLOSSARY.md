@@ -17,7 +17,7 @@ Une version annuelle des normes comptables et fiscales françaises (2024, 2025 P
 _Avoid_: Version, campagne, année
 
 **Édition (imprimé officiel)**:
-L'année imprimée par la DGFiP sur un formulaire de la liasse, celle de la campagne de dépôt : un exercice clos le 31 décembre 2025 (**Millésime** 2025) se déclare sur l'édition 2026. Les pages et les cases sont produites par `scripts/build_cerfa_forms.py` à partir des PDF publiés ; une édition absente est remplacée par la plus proche, marquée provisoire.
+L'année imprimée par la DGFiP sur un formulaire de la liasse, de la TVA ou du solde d'IS, celle de la campagne de dépôt : un exercice clos le 31 décembre 2025 (**Millésime** 2025) se déclare sur l'édition 2026. Les pages et les cases sont produites par `scripts/build_cerfa_forms.py` et `scripts/build_tax_payment_forms.py` à partir des PDF publiés ; une édition absente est remplacée par la plus proche, marquée provisoire.
 _Avoid_: Millésime, version
 
 ## Saisie & Intangibilité

@@ -31,6 +31,7 @@ from ..services.dossier_lifecycle import delete_dossier, set_archived
 from ..services.edi.transmission_status import transmission_kind, transmission_label
 from ..services.imports_mass import preview_fec_bytes, reprise_dossier_from_fec
 from ..services.paf import append_audit_block
+from ..services.sie import list_tax_offices, tax_office
 
 router = APIRouter(prefix="/api/companies", tags=["Dossiers & Millésimes"])
 
@@ -370,6 +371,12 @@ def delete_company(company_id: int, payload: DossierDeletionReq, db: Session = D
     return delete_dossier(db, company_id, payload.confirm_siren, payload.accept_retention)
 
 
+@router.get("/{company_id}/tax-offices")
+def get_tax_offices(company_id: int, postal_code: str = ""):
+    """Annuaire des SIE de la DGFiP, avec ceux compétents pour un code postal."""
+    return list_tax_offices(postal_code)
+
+
 @router.get("/{company_id}")
 def get_company_profile(company_id: int, db: Session = Depends(get_db)):
     company = db.query(Company).filter(Company.id == company_id).first()
@@ -401,6 +408,15 @@ def update_company_profile(company_id: int, payload: CompanyUpdate, db: Session 
             raise HTTPException(status_code=400, detail="Le SIRET doit contenir exactement 14 chiffres.")
         updates["siret"] = clean_siret
 
+    for key in ("sie_id", "tax_file_number", "tax_file_key"):
+        if key in updates:
+            updates[key] = (updates[key] or "").strip()
+    if updates.get("sie_id", "") not in ("", company.sie_id):
+        office = tax_office(updates["sie_id"])
+        if not office:
+            raise HTTPException(status_code=400, detail="Ce service des impôts n'est pas dans l'annuaire de la DGFiP, ou il a fermé.")
+        updates["sie_name"] = office["name"]
+
     associates = updates.pop("associates", None)
     if associates is not None:
         total_pct = round(sum(float(a.get("shares_pct", 0.0) or 0.0) for a in associates), 2)
@@ -428,6 +444,7 @@ def update_company_profile(company_id: int, payload: CompanyUpdate, db: Session 
             "tax_system": company.tax_system,
             "tva_regime": company.tva_regime,
             "kyc_status": company.kyc_status,
+            "sie_name": company.sie_name,
         },
     )
     db.commit()

@@ -28,21 +28,21 @@ RATE_LABELS = {
 }
 # Ligne de la 3310-CA3 et codes EDIFICAS (base, taxe) par taux. Le 2,1 % change de ligne outre-mer et en Corse.
 _CA3_LINES = {
-    20.0: ("08", "FP", "GP", "Taux normal 20 %"),
-    5.5: ("09", "FB", "GB", "Taux réduit 5,5 %"),
-    10.0: ("9B", "FR", "GR", "Taux réduit 10 %"),
-    8.5: ("10", "FM", "GM", "DOM, taux normal 8,5 %"),
-    1.75: ("T1", "BQ", "CQ", "DOM, taux particulier 1,75 %"),
-    1.05: ("T2", "BP", "CP", "DOM, taux particulier 1,05 %"),
-    13.0: ("TC", "NN", "NP", "Corse, taux 13 %"),
-    0.9: ("T5", "BE", "MA", "Corse, taux particulier 0,9 %"),
+    20.0: ("08", "Taux normal 20 %"),
+    5.5: ("09", "Taux réduit 5,5 %"),
+    10.0: ("9B", "Taux réduit 10 %"),
+    8.5: ("10", "DOM, taux normal 8,5 %"),
+    1.75: ("T1", "DOM, taux particulier 1,75 %"),
+    1.05: ("T2", "DOM, taux particulier 1,05 %"),
+    13.0: ("TC", "Corse, taux 13 %"),
+    0.9: ("T5", "Corse, taux particulier 0,9 %"),
 }
 _CA3_LINES_21 = {
-    "DOM": ("11", "FN", "GN", "DOM, taux réduit 2,1 %"),
-    "CORSE": ("T4", "BF", "MC", "Corse, taux particulier 2,1 %"),
-    "METROPOLE": ("T6", "MF", "ME", "Métropole, taux particulier 2,1 %"),
+    "DOM": ("11", "DOM, taux réduit 2,1 %"),
+    "CORSE": ("T4", "Corse, taux particulier 2,1 %"),
+    "METROPOLE": ("T6", "Métropole, taux particulier 2,1 %"),
 }
-_CA3_LINE_OTHER = ("13", "FC", "GC", "Anciens taux")
+_CA3_LINE_OTHER = ("13", "Anciens taux")
 
 
 def format_eur(amount: float) -> str:
@@ -68,10 +68,22 @@ def normal_vat_rate(company: Optional[Company]) -> float:
     return {"DOM": 8.5, "SANS_TVA": 0.0}.get(vat_territory(company), 20.0)
 
 
-def ca3_line(rate: float, territory: str) -> Tuple[str, str, str, str]:
+def ca3_line(rate: float, territory: str) -> Tuple[str, str]:
     if rate == 2.1:
         return _CA3_LINES_21.get(territory, _CA3_LINES_21["METROPOLE"])
     return _CA3_LINES.get(rate, _CA3_LINE_OTHER)
+
+
+def vat_is_annual(company: Company) -> bool:
+    """Régime simplifié : une déclaration CA12 par exercice."""
+    return (company.tva_regime or "").upper().startswith("CA12")
+
+
+def _instalment(paid: date) -> Tuple[int, int]:
+    """Acompte de la CA12 auquel se rattache un paiement : 7 pour juillet, 12 pour décembre, et son année."""
+    if 6 <= paid.month <= 11:
+        return 7, paid.year
+    return 12, paid.year if paid.month == 12 else paid.year - 1
 
 
 def resolve_tva_period_bounds(fy: FiscalYear, period_code: str) -> Tuple[date, date, str]:
@@ -353,10 +365,13 @@ def compute_vat(
         .all()
     )
 
-    buckets: Dict[float, dict] = defaultdict(lambda: {"base": 0.0, "tva": 0.0, "accounts": {}})
+    buckets: Dict[float, dict] = defaultdict(lambda: {"base": 0.0, "tva": 0.0, "intra_base": 0.0, "intra_tva": 0.0, "accounts": {}})
     intra = {"base": 0.0, "tva": 0.0}
     deductible = {"abs": 0.0, "immo": 0.0}
     declared_4455 = 0.0
+    instalments = {7: 0.0, 12: 0.0}
+    instalment_years: Dict[int, int] = {}
+    previous_instalment = 0.0  # acompte de décembre d'avant l'exercice : il se déduit de la déclaration précédente
     cash_info = {"unpaid_ht": 0.0, "unlettered_receipts": 0.0, "receipts_on_opening": 0.0}
 
     def add_sale(entry: JournalEntry, share: float) -> None:
@@ -393,6 +408,13 @@ def compute_vat(
                 declared_4455 -= net
             elif opening:
                 continue  # soldes de l'an dernier : déjà déclarés ou dus au titre d'une période passée
+            elif acc.startswith("44581"):
+                month, year = _instalment(entry.ecriture_date)
+                if year < start.year:
+                    previous_instalment += net
+                else:
+                    instalments[month] += net
+                    instalment_years[month] = year
             elif acc.startswith("44562"):
                 deductible["immo"] += net
             elif acc.startswith(("44566", "44564")):
@@ -401,9 +423,11 @@ def compute_vat(
                 rate = round(float(line.tva_rate), 2) if line.tva_rate else normal_rate
                 intra["tva"] -= net
                 buckets[rate]["tva"] -= net
+                buckets[rate]["intra_tva"] -= net
                 if rate:
                     intra["base"] -= net * 100.0 / rate
                     buckets[rate]["base"] -= net * 100.0 / rate
+                    buckets[rate]["intra_base"] -= net * 100.0 / rate
         if opening or _is_cutoff(entry.lines):
             continue
         if exig == "DEBITS":
@@ -447,7 +471,7 @@ def compute_vat(
         b = buckets[rate]
         base, tva = round(b["base"], 2), round(b["tva"], 2)
         theo = round(base * rate / 100.0, 2)
-        line, code_base, code_tax, line_label = ca3_line(rate, territory) if rate else ("E2", "DB", "", "Opérations non imposables")
+        line, line_label = ca3_line(rate, territory) if rate else ("E2", "Opérations non imposables")
         by_rate.append({
             "rate": rate,
             "label": RATE_LABELS.get(rate, f"Taux {rate:g} %"),
@@ -457,8 +481,9 @@ def compute_vat(
             "ecart": round(tva - theo, 2),
             "ca3_line": line,
             "ca3_label": line_label,
-            "pedi_base": code_base,
-            "pedi_tax": code_tax,
+            "intra_base": round(b["intra_base"], 2),
+            "intra_tva": round(b["intra_tva"], 2),
+            "disposals_base": round(sum(a["base_ht"] for n, a in b["accounts"].items() if n.startswith(("757", "775"))), 2),
             "accounts": [{**a, "base_ht": round(a["base_ht"], 2)} for _n, a in sorted(b["accounts"].items())],
         })
     collectee = round(sum(r["tva_comptabilisee"] for r in by_rate), 2)
@@ -474,6 +499,11 @@ def compute_vat(
     if cash_info["receipts_on_opening"] >= 0.01:
         warnings.append(
             f"{format_eur(cash_info['receipts_on_opening'])} d'encaissements soldent des à-nouveaux : ajoutez à la main la TVA de ces factures de l'exercice précédent."
+        )
+    if abs(previous_instalment) >= 0.01 and vat_is_annual(company):
+        warnings.append(
+            f"{format_eur(previous_instalment)} passés au compte 44581 avant juin ne sont pas déduits : ils semblent concerner l'acompte de décembre "
+            f"{start.year - 1}, à déduire de la déclaration précédente. S'ils concernent bien cet exercice, corrigez la déclaration à la main."
         )
     return {
         "company": company,
@@ -498,6 +528,9 @@ def compute_vat(
         "tva_deductible_totale": ded_total,
         "tva_a_payer": max(0.0, net),
         "credit_tva": max(0.0, -net),
+        "acomptes_44581": round(sum(instalments.values()), 2),
+        "acompte_juillet": {"amount": round(instalments[7], 2), "year": instalment_years.get(7)},
+        "acompte_decembre": {"amount": round(instalments[12], 2), "year": instalment_years.get(12)},
         "tva_deja_declaree_4455": round(declared_4455, 2),
         "excluded_unpaid_ca": cash_info["unpaid_ht"],
         "warnings": warnings,

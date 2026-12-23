@@ -17,6 +17,7 @@ import {
 import { nextPeriod } from '../utils/fiscalYear'
 import { api, fmtEur } from '../api/client'
 import { Company, CompanyAssociate, FiscalYear } from '../types'
+import { SiePicker } from '../components/SiePicker'
 
 interface Props {
   company: Company
@@ -70,6 +71,9 @@ export const FicheClientPage: React.FC<Props> = ({ company, fy, onReloadCompanie
         director_email: p.director_email || '',
         director_phone: p.director_phone || '',
         sie_name: p.sie_name || '',
+        sie_id: p.sie_id || '',
+        tax_file_number: p.tax_file_number || '',
+        tax_file_key: p.tax_file_key || '',
         mission_type: p.mission_type || 'PRESENTATION',
         mission_fee_annual: p.mission_fee_annual ?? 0,
         kyc_status: p.kyc_status || 'A_COMPLETER',
@@ -523,8 +527,8 @@ export const FicheClientPage: React.FC<Props> = ({ company, fy, onReloadCompanie
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="sm:col-span-2">
                 <label className="block text-[10px] font-semibold text-[#5c7361] mb-1">Régime TVA</label>
                 <select
                   value={draft.tva_regime}
@@ -538,14 +542,38 @@ export const FicheClientPage: React.FC<Props> = ({ company, fy, onReloadCompanie
                 </select>
               </div>
               <div>
-                <label className="block text-[10px] font-semibold text-[#5c7361] mb-1">SIE de rattachement</label>
+                <label htmlFor="tax-file-number" className="block text-[10px] font-semibold text-[#5c7361] mb-1">
+                  N° de dossier au SIE
+                </label>
                 <input
-                  value={draft.sie_name}
-                  onChange={(e) => setDraft({ ...draft, sie_name: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                  id="tax-file-number"
+                  maxLength={15}
+                  value={draft.tax_file_number}
+                  onChange={(e) => setDraft({ ...draft, tax_file_number: e.target.value })}
+                  className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                />
+              </div>
+              <div>
+                <label htmlFor="tax-file-key" className="block text-[10px] font-semibold text-[#5c7361] mb-1">
+                  Clé
+                </label>
+                <input
+                  id="tax-file-key"
+                  maxLength={3}
+                  value={draft.tax_file_key}
+                  onChange={(e) => setDraft({ ...draft, tax_file_key: e.target.value })}
+                  className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
                 />
               </div>
             </div>
+
+            <SiePicker
+              companyId={company.id}
+              postalCode={draft.postal_code}
+              sieId={draft.sie_id}
+              sieName={draft.sie_name}
+              onChange={(o) => setDraft((prev: any) => ({ ...prev, sie_id: o?.id || '', sie_name: o?.name || '' }))}
+            />
 
             <div className="grid grid-cols-3 gap-3">
               <div>

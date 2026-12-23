@@ -14,6 +14,7 @@ from ..millesimes import (
 from ..models import EdiTransmission
 from ..schemas import ApiModel, EdiGenerateRequest
 from ..services.edi import (
+    build_tva_pdf,
     compute_liasse_fiscale,
     compute_tva_declaration,
     generate_edi_transmission,
@@ -187,6 +188,19 @@ def get_tva(
     db: Session = Depends(get_db),
 ):
     return compute_tva_declaration(db, company_id, fiscal_year_id, period_code, exigibilite)
+
+
+@router.get("/tva/pdf")
+def get_tva_pdf(
+    company_id: int,
+    fiscal_year_id: int = Query(...),
+    period_code: Optional[str] = None,
+    exigibilite: str = "DEBITS",
+    db: Session = Depends(get_db),
+):
+    """Déclaration de TVA de la période sur l'imprimé officiel (3310-CA3-SD ou 3517-S-SD)."""
+    pdf, filename = build_tva_pdf(db, company_id, fiscal_year_id, period_code, exigibilite)
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{filename}"'})
 
 
 @router.get("/transmissions")

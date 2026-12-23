@@ -1,8 +1,9 @@
 """
-Remplissage des formulaires officiels de la liasse.
+Remplissage des formulaires officiels : liasse, déclarations de TVA et relevé de solde d'IS.
 
 Les pages viennent des PDF publiés sur impots.gouv.fr, sans modification ; ZLCompta écrit par-dessus les montants calculés.
-Pages et emplacements des cases sont préparés par `scripts/build_cerfa_forms.py` dans `app/cerfa_forms`.
+Pages et emplacements des cases sont préparés dans `app/cerfa_forms` par `scripts/build_cerfa_forms.py` (liasse) et
+`scripts/build_tax_payment_forms.py` (TVA et solde d'IS).
 """
 import io
 import json
@@ -14,6 +15,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from pypdf import PdfReader, PdfWriter
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
+
+from ..cerfa_editions import FILING_DELAY
+from .sie import tax_office
 
 FORMS_DIR = Path(__file__).resolve().parent.parent / "cerfa_forms"
 FONT, SIZE, MIN_SIZE = "Helvetica", 8.0, 4.5
@@ -27,13 +31,16 @@ LEGAL_FORMS = re.compile(
 
 @lru_cache(maxsize=4)
 def _positions(edition: int) -> Dict[str, dict]:
-    raw = json.loads((FORMS_DIR / f"positions-{edition}.json").read_text(encoding="utf-8"))
-    return raw["forms"]
+    forms = {}
+    for pdf, positions in (("liasse", "positions"), ("impots", "positions-impots")):
+        raw = json.loads((FORMS_DIR / f"{positions}-{edition}.json").read_text(encoding="utf-8"))
+        forms.update({code: {**spec, "pdf": pdf} for code, spec in raw["forms"].items()})
+    return forms
 
 
-@lru_cache(maxsize=4)
-def _pages(edition: int) -> bytes:
-    return (FORMS_DIR / f"liasse-{edition}.pdf").read_bytes()
+@lru_cache(maxsize=8)
+def _pages(edition: int, pdf: str) -> bytes:
+    return (FORMS_DIR / f"{pdf}-{edition}.pdf").read_bytes()
 
 
 def has_official_form(form_code: str, edition: int) -> bool:
@@ -59,6 +66,14 @@ def _percent(value: float) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".").replace(".", ",") + " %" if value else ""
 
 
+def _vat_number(company: Any, siren: str) -> str:
+    """Numéro de TVA intracommunautaire de la fiche, sinon calculé sur le SIREN. L'outre-mer n'en a pas."""
+    if (company.postal_code or "").startswith("97"):
+        return ""
+    known = re.sub(r"[^A-Z0-9]", "", (company.tva_intracom or "").upper())
+    return known or (f"FR{(12 + 3 * (int(siren) % 97)) % 97:02d}{siren}" if len(siren) == 9 else "")
+
+
 def _is_legal_person(name: str) -> bool:
     return bool(LEGAL_FORMS.search(name.upper()))
 
@@ -80,10 +95,15 @@ def _common_fields(company: Any, fy: Any) -> Tuple[Dict[str, Any], Dict[str, str
         "@SIRET_TEXT": siret, "@SIREN_TEXT": siren,
         "@SOFTWARE_YES": "X", "@SOFTWARE": SOFTWARE,
         "@NAME2": company.name, "@NAME3": company.name, "@ADDRESS2": address,
+        "@TAX_FILE": company.tax_file_number, "@TAX_FILE_KEY": company.tax_file_key,
     }
+    office = tax_office(company.sie_id)  # celui d'aujourd'hui : la déclaration part maintenant, quel que soit l'exercice
+    if office:
+        texts.update({"@SIE_CODE": office["code"], "@SIE_ADDRESS": "\n".join([office["name"], *office["address"]])})
     digits = {
         "@SIRET": siret, "@SIRET2": siret, "@SIRET3": siret, "@SIREN": siren,
         "@CP": re.sub(r"\D", "", company.postal_code or ""), "@END": end.strftime("%d%m%Y"), "@MONTHS": f"{months:02d}",
+        "@VAT_NUMBER": _vat_number(company, siren),
     }
     return texts, digits
 
@@ -164,6 +184,8 @@ def _income_tax_pages(rows: List[dict], own: Dict[str, Any], sole_trader: bool) 
 def _form_sheets(form: str, values: Dict[str, dict], company: Any, associates: List[dict], accountant: str) -> List[Dict[str, Any]]:
     """Contenu propre à chaque formulaire ; plusieurs feuilles quand un cadre ne suffit pas."""
     own = values.get(form, {})
+    if form in FILING_DELAY:
+        return [own]
     rows = _shareholders(associates, float(company.capital_social or 0.0))
     extra: Dict[str, Any] = {"@ACCOUNTANT": accountant, "@ACTIVITY": company.activity_description or ""}
     if form in ("2033-F-SD", "2059-F-SD"):
@@ -193,12 +215,18 @@ def _form_sheets(form: str, values: Dict[str, dict], company: Any, associates: L
     return [extra]
 
 
-def _draw_cell(c: canvas.Canvas, height: float, box: List[float], value: Any) -> None:
+def _draw_cell(c: canvas.Canvas, height: float, box: List[float], value: Any, size: float = SIZE) -> None:
     text = _printable(value)
     if not text:
         return
     left, top, right, bottom = box
-    size = SIZE
+    if "\n" in text:
+        lines = text.split("\n")
+        step = min(SIZE + 2, (bottom - top) / len(lines))
+        start = (top + bottom - step * len(lines)) / 2
+        for n, line in enumerate(lines):
+            _draw_cell(c, height, [left, start + n * step, right, start + (n + 1) * step], line, min(SIZE, step - 1.2))
+        return
     while size > MIN_SIZE and stringWidth(text, FONT, size) > right - left - 4:
         size -= 0.25
     if not isinstance(value, (int, float)):
@@ -251,15 +279,16 @@ def render_official_forms(
     year = int(edition["edition"])
     positions = _positions(year)
     writer = PdfWriter()
-    first_reader = PdfReader(io.BytesIO(_pages(year)))
+    readers: Dict[str, PdfReader] = {}
     texts, digits = _common_fields(company, fy)
     warning = "" if edition.get("status") == "OFFICIELLE" else edition.get("label", "")
     for form in form_codes:
         spec = positions[form]
+        first_reader = readers.setdefault(spec["pdf"], PdfReader(io.BytesIO(_pages(year, spec["pdf"]))))
         start = len(writer.pages)
         for number, sheet in enumerate(_form_sheets(form, values, company, associates or [], accountant)):
             # Une page lue deux fois dans le même lecteur serait partagée : la feuille suivante écrirait sur la première
-            source = PdfReader(io.BytesIO(_pages(year))) if number else first_reader
+            source = PdfReader(io.BytesIO(_pages(year, spec["pdf"]))) if number else first_reader
             only = sheet.get("@ONLY_PAGES")
             for n, index in enumerate(spec["pages"]):
                 if only and n not in only and n - len(spec["pages"]) not in only:
@@ -274,11 +303,11 @@ def render_official_forms(
                         _draw_cell(c, height, box, _lookup(key, form, sheet, texts, values))
                 for key, comb in spec["combs"].items():
                     if comb["page"] == n:
-                        _draw_digits(c, height, comb, digits.get(key, ""))
+                        _draw_digits(c, height, comb, digits.get(key) or sheet.get(key, ""))
                 if warning:
                     c.setFillColorRGB(0.75, 0.1, 0.1)
                     c.setFont("Helvetica-Bold", 7.5)
-                    c.drawCentredString(width / 2, 10, warning.encode("cp1252", "replace").decode("cp1252"))
+                    c.drawCentredString(width / 2, 10 if spec["pdf"] == "liasse" else 4, warning.encode("cp1252", "replace").decode("cp1252"))
                 c.save()
                 page.merge_page(PdfReader(io.BytesIO(layer.getvalue())).pages[0])
         writer.add_outline_item(form, start)

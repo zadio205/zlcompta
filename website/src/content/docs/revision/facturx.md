@@ -27,4 +27,4 @@ L'import est refusé, sans rien enregistrer, si une information manque (numéro,
 
 ## Consulter
 
-Sélectionnez une facture pour inspecter son XML et **télécharger le PDF/A-3 hybride**. Le statut (émise, déposée, reçue, approuvée, encaissée, rejetée) se met à jour à la main.
+Sélectionnez une facture pour l'afficher en PDF et **télécharger le PDF/A-3 hybride**. **Voir le XML** montre le fichier joint. Le statut (émise, déposée, reçue, approuvée, encaissée, rejetée) se met à jour à la main.

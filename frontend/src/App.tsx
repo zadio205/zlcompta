@@ -313,7 +313,7 @@ export function App({ session }: { session: ServerSession | null }) {
                 {activePage === 'continuous' && <ContinuousClosePage company={selectedCompany} fy={selectedFy} />}
                 {activePage === 'carbon' && <CarbonCarePage company={selectedCompany} fy={selectedFy} />}
                 {activePage === 'veille' && <VeillePage />}
-                {activePage === 'facturx' && <FacturXPage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'facturx' && <FacturXPage key={selectedCompany.id} company={selectedCompany} fy={selectedFy} />}
               </>
             ) : loading ? (
               <div className="p-8 text-sm text-[#5c7361]">Initialisation de ZLCompta...</div>

@@ -45,7 +45,7 @@ def test_each_month_only_declares_its_own_operations(client, reunion):
     assert (lines["10"]["base"], lines["10"]["amount"]) == (1000.0, 85.0)
     assert "08" not in lines  # pas de 20 % à La Réunion
     february, lines = _declaration(client, cid, fy_id, "M02")
-    assert (lines["10"]["amount"], lines["11"]["amount"], lines["20"]["amount"]) == (170.0, 10.5, 8.5)
+    assert (lines["10"]["amount"], lines["11"]["amount"], lines["20"]["amount"]) == (170, 11, 9)  # à l'euro, comme sur l'imprimé
     assert february["tva_a_payer"] == 172.0
     assert _declaration(client, cid, fy_id, "M03")[0]["tva_a_payer"] == 0
 
@@ -61,7 +61,7 @@ def test_every_screen_gives_the_same_vat(client, reunion):
         with SessionLocal() as db:
             built = EdificasBuilderService().build_tva_edi(db, cid, fy_id, validate=False, period_code=period)
         assert totals["tva_nette_a_payer"] == edi["tva_a_payer"] == built["amount_due"]
-        assert totals["tva_collectee"] == edi["tva_collectee"] == built["zones_ca3"]["GH"]
+        assert totals["tva_collectee"] == edi["tva_collectee"] == pytest.approx(built["zones"]["GH"], abs=1)  # le fichier est à l'euro
     cadrage = client.get(f"/api/companies/{cid}/v3/revision/tva/cadrage?fiscal_year_id={fy_id}").json()
     assert cadrage["tva_collectee_total"] == _declaration(client, cid, fy_id, "ANNUEL")[0]["tva_collectee"] == 265.5
     assert cadrage["ecart_collectee"] == 0
@@ -73,9 +73,9 @@ def test_edificas_file_uses_the_overseas_lines(client, reunion):
 
     cid, fy_id = reunion
     with SessionLocal() as db:
-        zones = EdificasBuilderService().build_tva_edi(db, cid, fy_id, validate=False, period_code="M02")["zones_ca3"]
-    assert (zones["FM"], zones["GM"], zones["FN"], zones["GN"]) == (2000.0, 170.0, 500.0, 10.5)
-    assert zones["GH"] == 180.5 and zones["KE"] == 172.0
+        zones = EdificasBuilderService().build_tva_edi(db, cid, fy_id, validate=False, period_code="M02")["zones"]
+    assert (zones["FM"], zones["GM"], zones["FN"], zones["GN"]) == (2000, 170, 500, 11)
+    assert zones["GH"] == 181 and zones["KE"] == 172
     assert "FP" not in zones
 
 

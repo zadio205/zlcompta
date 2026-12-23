@@ -7,11 +7,12 @@ Référentiel Officiel & Évolutif des Millésimes Fiscaux & Comptables DGFiP / 
 import copy
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
 from .database import DATA_DIR as APP_DATA_DIR
-from .cerfa_editions import CERFA_NUMBERS, FIRST_EDITION, FORM_CERFA_BASE, LAST_EDITION
+from .cerfa_editions import CERFA_NUMBERS, FILING_DELAY, FIRST_EDITION, FORM_CERFA_BASE, LAST_EDITION
 from .millesime_schemas import build_default_tables_schema, build_modular_schema_packs, refresh_outdated_forms
 
 DATA_DIR = APP_DATA_DIR / "millesimes"
@@ -665,10 +666,10 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
             "15948": "15948*06",
             "11084": "11084*25",
             "11085": "11085*26",
-            "10963": "10963*26",
+            "10963": "10963*29",
             "11417": "11417*25",
             "12403": "12403*22",
-            "12404": "12404*22",
+            "12404": "12404*21",
             "12486": "12486*17",
             "15252": "15252*09",
             "11081": "11081*26",
@@ -684,10 +685,10 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
             "2065-SD": "Cerfa 11084*25 (Déclaration IS)",
             "2050-2059": "Cerfa 15949*06 (Liasse Réel Normal — Notice 2032-NOT-SD)",
             "2033-A-G": "Cerfa 15948*06 (Liasse Réel Simplifié)",
-            "3310-CA3-SD": "Cerfa 10963*26 (TVA Réel Normal)",
+            "3310-CA3-SD": "Cerfa 10963*29 (TVA Réel Normal)",
             "3517-S-SD": "Cerfa 11417*25 (TVA CA12 Réel Simplifié)",
             "2571-SD": "Cerfa 12403*22 (Acomptes IS)",
-            "2572-SD": "Cerfa 12404*22 (Relevé de solde IS)",
+            "2572-SD": "Cerfa 12404*21 (Relevé de solde IS)",
             "2573-SD": "Cerfa 12486*17 (Remboursement créances IS)",
             "2069-RCI-SD": "Cerfa 15252*09 (Récapitulatif réductions & crédits d'impôt)",
             "2069-A-SD": "Cerfa 11081*26 (CIR / CII)",
@@ -734,10 +735,10 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
             "15948": "15948*07",
             "11084": "11084*26",
             "11085": "11085*27",
-            "10963": "10963*27",
+            "10963": "10963*30",
             "11417": "11417*26",
             "12403": "12403*23",
-            "12404": "12404*23",
+            "12404": "12404*22",
             "12486": "12486*18",
             "15252": "15252*10",
             "11081": "11081*27",
@@ -753,10 +754,10 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
             "2065-SD": "Cerfa 11084*26 (Déclaration IS — Millésime 2025)",
             "2050-2059": "Cerfa 15949*07 (Liasse Réel Normal — PCG ANC 2022-06)",
             "2033-A-G": "Cerfa 15948*07 (Liasse Réel Simplifié — PCG ANC 2022-06)",
-            "3310-CA3-SD": "Cerfa 10963*27 (TVA Réel Normal)",
+            "3310-CA3-SD": "Cerfa 10963*30 (TVA Réel Normal)",
             "3517-S-SD": "Cerfa 11417*26 (TVA CA12 Réel Simplifié)",
             "2571-SD": "Cerfa 12403*23 (Acomptes IS + acompte CEBGE si CA ≥ 1 Md€)",
-            "2572-SD": "Cerfa 12404*23 (Relevé de solde IS — LF 2025)",
+            "2572-SD": "Cerfa 12404*22 (Relevé de solde IS — LF 2025)",
             "2573-SD": "Cerfa 12486*18 (Remboursement créances IS)",
             "2069-RCI-SD": "Cerfa 15252*10 (Réductions & crédits d'impôt)",
             "2069-A-SD": "Cerfa 11081*27 (CIR 40 % dès 15/02/2025 / CII 20 %)",
@@ -803,10 +804,10 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
             "15948": "15948*08",
             "11084": "11084*28",
             "11085": "11085*28",
-            "10963": "10963*28",
+            "10963": "10963*31",
             "11417": "11417*27",
             "12403": "12403*24",
-            "12404": "12404*24",
+            "12404": "12404*23",
             "12486": "12486*19",
             "15252": "15252*11",
             "11081": "11081*28",
@@ -825,10 +826,10 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
             "2035-SD": "Cerfa 11176*28 (Liasse BNC Déclaration Contrôlée — 2035-A/B/E)",
             "2072-S-SD": "N° 2072-S (SCI simplifiée, annexes A1 et A2, sans numéro Cerfa)",
             "2072-C-SD": "Cerfa 14349*16 (Liasse SCI complète)",
-            "3310-CA3-SD": "Cerfa 10963*28 (TVA Réel Normal — Ouverture EDI-TVA 09/02/2026)",
+            "3310-CA3-SD": "Cerfa 10963*31 (TVA Réel Normal — Ouverture EDI-TVA 09/02/2026)",
             "3517-S-SD": "Cerfa 11417*27 (TVA CA12 — Campagne 2026)",
             "2571-SD": "Cerfa 12403*24 (Acomptes IS 2026 + CEBGE si CA ≥ 1,5 Md€)",
-            "2572-SD": "Cerfa 12404*24 (Relevé de solde IS — Campagne 2026)",
+            "2572-SD": "Cerfa 12404*23 (Relevé de solde IS — Campagne 2026)",
             "2573-SD": "Cerfa 12486*19 (Remboursement créances IS 2026)",
             "2069-RCI-SD": "Cerfa 15252*11 (Réductions & crédits d'impôt 2026)",
             "2069-A-SD": "Cerfa 11081*28 (CIR 40 % / CII 20 % — Campagne 2026)",
@@ -960,6 +961,13 @@ def _load_all() -> Dict[int, dict]:
                 obj["tables_schema"].setdefault(fc, fschema)
             if yr <= LAST_EDITION:
                 obj["cerfa_revisions"].update(CERFA_NUMBERS[max(yr, FIRST_EDITION)])
+            # TVA et solde d'IS : les fichiers déjà enregistrés portaient des numéros qui ne sont pas ceux des imprimés
+            printed = CERFA_NUMBERS[min(max(yr, FIRST_EDITION), LAST_EDITION)]
+            for form_code in FILING_DELAY:
+                number = printed[FORM_CERFA_BASE[form_code]]
+                obj["cerfa_revisions"][FORM_CERFA_BASE[form_code]] = number
+                if form_code in obj.get("cerfa_catalog", {}):
+                    obj["cerfa_catalog"][form_code] = re.sub(r"\d{5}\*\d+", number, obj["cerfa_catalog"][form_code])
             for unknown in ("10338", "11177", "11178"):  # numéros absents des imprimés officiels
                 obj["cerfa_revisions"].pop(unknown, None)
             result[yr] = obj

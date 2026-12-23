@@ -20,6 +20,7 @@ from .edificas_builder import EdificasBuilderService
 from .factory import get_edi_provider, load_backend_env
 from .validator import EdiValidatorService
 from .legacy_edifact import (
+    build_tva_pdf,
     compute_liasse_fiscale,
     compute_tva_declaration,
     generate_edi_transmission,
@@ -51,6 +52,7 @@ __all__ = [
     "EdiTransmissionStatus",
     "EdiWebhookPayload",
     "compute_liasse_fiscale",
+    "build_tva_pdf",
     "compute_tva_declaration",
     "generate_edi_transmission",
 ]
