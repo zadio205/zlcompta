@@ -7,10 +7,10 @@
   (winget install JRSoftware.InnoSetup). Le script crée backend\.venv-win si besoin.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Version 0.0.3
+  powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Version 0.0.4
 #>
 param(
-  [string]$Version = $(if ($env:ZLCOMPTA_VERSION) { $env:ZLCOMPTA_VERSION } else { "0.0.2" }),
+  [string]$Version = $(if ($env:ZLCOMPTA_VERSION) { $env:ZLCOMPTA_VERSION } else { "0.0.4" }),
   [string]$Python = "python",
   [switch]$SkipFrontend
 )
