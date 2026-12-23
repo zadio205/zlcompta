@@ -40,6 +40,9 @@ except ImportError as exc:  # pragma: no cover
     ) from exc
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
+from app.millesime_schemas import build_default_tables_schema, refresh_outdated_forms  # noqa: E402
+
 DEFAULT_MILLESIMES_DIR = Path(__file__).resolve().parent.parent / "backend" / "data" / "millesimes"
 
 
@@ -441,6 +444,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     base_pack = json.loads(base_path.read_text(encoding="utf-8"))
+    # Les tableaux officiels sont dans le programme : un pack n'en contient que s'il a été importé ou modifié
+    tables = {**build_default_tables_schema(), **(base_pack.get("tables_schema") or {})}
+    base_pack["tables_schema"] = refresh_outdated_forms(tables)
     extracted = parse_tdfc_workbook(args.excel)
     if not extracted:
         print("Erreur : aucune zone TDFC détectée dans le classeur Excel (vérifiez les en-têtes Formulaire / Zone / Libellé).", file=sys.stderr)

@@ -21,6 +21,7 @@ from ..services.edi import (
 from ..services.edi.transmission_status import transmission_flags
 from ..services.plaquette_cerfa import (
     build_cerfa_plaquette_pdf,
+    form_start_pages,
     get_plaquette_catalog_for_company,
     send_selected_forms_edi_tdfc,
 )
@@ -90,7 +91,10 @@ def api_plaquette_pdf_get(
     return Response(
         content=pdf,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'{disp}; filename="plaquette-cerfa-zlcompta.pdf"'},
+        headers={
+            "Content-Disposition": f'{disp}; filename="plaquette-cerfa-zlcompta.pdf"',
+            "X-Form-Pages": json.dumps(form_start_pages(pdf)),
+        },
     )
 
 
@@ -116,6 +120,7 @@ def api_plaquette_send_edi(company_id: int, payload: PlaquetteSelectionReq, db: 
         "status": tx.status,
         **transmission_flags(tx),
         "interchange_ref": tx.interchange_ref,
+        "warnings": getattr(tx, "edi_warnings", []),
         "edifact_payload": tx.edifact_payload,
         "contrl_ack": tx.contrl_ack,
         "autack_signature": tx.autack_signature,

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from ...models import Company, EdiConfiguration, FiscalYear
 from ..liasse import LiasseBuilderService
 from ..tva import compute_vat, default_period_code
+from . import tdfc_format as tdfc
 
 
 def _digits_only(raw: Optional[str]) -> str:
@@ -198,14 +199,14 @@ class EdiValidatorService:
         # 1. Contrôles comptables fondamentaux DGFiP Volume IV (Actif == Passif & Résultat Bilan == CR)
         forms_map = pivot.forms
         if pivot.regime == "REEL_NORMAL" and "2050-SD" in forms_map and "2051-SD" in forms_map:
-            actif = float(forms_map["2050-SD"].get("CO", 0.0) or 0.0)
+            actif = round(float(forms_map["2050-SD"].get("CO", 0.0) or 0.0) - float(forms_map["2050-SD"].get("1A", 0.0) or 0.0), 2)
             passif = float(forms_map["2051-SD"].get("EE", 0.0) or 0.0)
             ecart_bp = round(actif - passif, 2)
             checks.append({
                 "code": "TDFC-EQ-BILAN",
                 "form": "2050-SD",
                 "zone": "CO",
-                "label": "Équilibre Bilan Réel Normal : Total Actif (2050 CO) = Total Passif (2051 EE)",
+                "label": "Équilibre Bilan Réel Normal : actif net (2050 CO - 1A) = passif (2051 EE)",
                 "blocking": True,
                 "severity": "ERROR",
                 "ok": abs(ecart_bp) <= 0.05,
@@ -226,14 +227,14 @@ class EdiValidatorService:
                     "detail": f"Bilan DI {res_bilan:,.2f} € vs CR HN {res_cr:,.2f} € (écart {ecart_res:+,.2f} €)",
                 })
         elif pivot.regime == "REEL_SIMPLIFIE" and "2033-A-SD" in forms_map:
-            actif = float(forms_map["2033-A-SD"].get("110", 0.0) or 0.0)
+            actif = round(float(forms_map["2033-A-SD"].get("110", 0.0) or 0.0) - float(forms_map["2033-A-SD"].get("112", 0.0) or 0.0), 2)
             passif = float(forms_map["2033-A-SD"].get("180", 0.0) or 0.0)
             ecart_bp = round(actif - passif, 2)
             checks.append({
                 "code": "TDFC-EQ-BILAN-RS",
                 "form": "2033-A-SD",
                 "zone": "110",
-                "label": "Équilibre Bilan Simplifié : Actif (2033-A 110) = Passif (2033-A 180)",
+                "label": "Équilibre Bilan Simplifié : actif net (2033-A 110 - 112) = passif (2033-A 180)",
                 "blocking": True,
                 "severity": "ERROR",
                 "ok": abs(ecart_bp) <= 0.05,
@@ -284,6 +285,22 @@ class EdiValidatorService:
             "ok": len(pivot.forms) > 0,
             "detail": f"{len(pivot.forms)} formulaire(s) inclus : {', '.join(pivot.forms.keys())}",
         })
+
+        # 4. Ce que le fichier EDI ne porte pas, ou porte sous réserve
+        content, _rof = tdfc.prepare(pivot, report["form_edition"], company, config, selected_forms)
+        checks += [
+            {
+                "code": f"TDFC-EDI-{n:02d}",
+                "form": "EDI",
+                "zone": "",
+                "label": "Fichier EDI-TDFC : à compléter ou à vérifier",
+                "blocking": False,
+                "severity": "WARNING",
+                "ok": False,
+                "detail": warning,
+            }
+            for n, warning in enumerate(content.warnings, start=1)
+        ]
 
         return self._format_report(
             flow_type="TDFC",

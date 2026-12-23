@@ -143,6 +143,7 @@ else:
         allow_origin_regex=dev_origin_regex(),
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Form-Pages"],
     )
     # Ajouté en dernier, donc exécuté en premier
     app.add_middleware(LocalAccessMiddleware)

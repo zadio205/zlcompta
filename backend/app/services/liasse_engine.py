@@ -3,7 +3,7 @@ Moteur Dynamique de Génération de Liasse Fiscale piloté par les packs JSON de
 
 Principes :
 - Zéro règle comptable/fiscale codée en dur pour les tableaux déclarés dans `millesime["tables_schema"]`
-  (2033-A-SD à 2033-G-SD pour le Réel Simplifié ; 2050-SD à 2053-SD pour le Réel Normal).
+  (2033-A-SD à 2033-G-SD pour le Réel Simplifié ; 2050-SD à 2059-E-SD pour le Réel Normal).
 - Évaluateur d'expressions 100 % basé sur `ast.parse(..., mode="eval")` avec liste blanche stricte
   (aucun appel à `eval()` / `exec()`), supportant les références intra-tableau (`010 - 012`) et
   inter-tableaux (`2033-B-SD:310`, `2051-SD:EE`, `2053-SD:HN`).
@@ -14,6 +14,8 @@ import operator
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from fastapi import HTTPException
+from ..cerfa_editions import form_edition
+from ..millesime_schemas import schema_for_edition
 
 
 class FormulaSecurityError(ValueError):
@@ -59,6 +61,9 @@ _ALLOWED_FUNCS = {
 
 _CROSS_REF_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z0-9][A-Za-z0-9_-]*:[A-Za-z0-9_]+)(?![A-Za-z0-9_])")
 
+# `\w` couvre aussi le « Ø » des codes officiels (ØG, ØL) ; un nombre décimal n'est pas un code
+_ZONE_WORD_RE = re.compile(r"(?<![\w.])\w+(?![\w.])")
+
 
 def _eur(v: float) -> str:
     return f"{v:,.0f} €".replace(",", " ")
@@ -98,21 +103,19 @@ def _substitute_zone_tokens(
 
     expr = _CROSS_REF_RE.sub(_replace_cross, expression)
 
-    # 2. Références locales au formulaire courant (triées par longueur décroissante)
-    local_zones = sorted(
-        (z for z in known_zones_by_form.get(form_code, set()) if z not in _ALLOWED_FUNCS),
-        key=len,
-        reverse=True,
-    )
+    # 2. Références locales au formulaire courant : un mot entier de l'expression qui est un code de case
+    local_zones = known_zones_by_form.get(form_code, set())
     local_vals = values_by_form.get(form_code, {})
 
-    for z in local_zones:
-        pat = re.compile(r"(?<![A-Za-z0-9_.])" + re.escape(z) + r"(?![A-Za-z0-9_.])")
-        if pat.search(expr):
-            if z not in local_vals:
-                raise UnresolvedZoneError(f"{form_code}:{z}")
-            sym = _bind(local_vals[z])
-            expr = pat.sub(sym, expr)
+    def _replace_local(match: re.Match) -> str:
+        zone = match.group(0)
+        if zone not in local_zones or zone in _ALLOWED_FUNCS:
+            return zone
+        if zone not in local_vals:
+            raise UnresolvedZoneError(f"{form_code}:{zone}")
+        return _bind(local_vals[zone])
+
+    expr = _ZONE_WORD_RE.sub(_replace_local, expr)
 
     return expr, env
 
@@ -216,6 +219,26 @@ def safe_eval_expression(
     return round(float(res), 2)
 
 
+def _rule_amount(row: dict, side: str, measure: Optional[str]) -> float:
+    """
+    Montant d'un compte dans le sens demandé : solde, ouverture (`OPENING`), augmentation (`INCREASE`) ou diminution
+    (`DECREASE`). L'ouverture est ce que le journal d'à-nouveaux a passé ; sans elle, tout le solde est un mouvement.
+    """
+    debit, credit = float(row.get("debit", 0.0)), float(row.get("credit", 0.0))
+    if measure:
+        open_debit, open_credit = float(row.get("opening_debit", 0.0)), float(row.get("opening_credit", 0.0))
+        if measure == "OPENING":
+            debit, credit = open_debit, open_credit
+        elif measure in ("INCREASE", "DECREASE"):
+            debit, credit = debit - open_debit, credit - open_credit
+            if (measure == "INCREASE") == (side == "CREDIT"):
+                debit = 0.0
+            else:
+                credit = 0.0
+            return round(credit + debit, 2)
+    return round((credit - debit) if side == "CREDIT" else (debit - credit), 2)
+
+
 def compute_pcg_rules(
     balance: List[dict],
     pcg_rules: List[dict],
@@ -235,6 +258,8 @@ def compute_pcg_rules(
         excludes = [str(p) for p in rule.get("exclude_prefixes", [])]
         side = str(rule.get("side", "DEBIT")).upper()
         clamp_pos = bool(rule.get("clamp_positive", False))
+        per_account = clamp_pos and bool(rule.get("per_account", False))
+        measure = rule.get("measure")
         sign_mult = float(rule.get("multiplier", 1.0))
 
         rule_sum = 0.0
@@ -249,10 +274,8 @@ def compute_pcg_rules(
                 continue
             if excludes and any(acc.startswith(ex) for ex in excludes):
                 continue
-            debit = float(row.get("debit", 0.0))
-            credit = float(row.get("credit", 0.0))
-            delta = (credit - debit) if side == "CREDIT" else (debit - credit)
-            rule_sum += delta
+            delta = _rule_amount(row, side, measure)
+            rule_sum += max(0.0, delta) if per_account else delta
 
         if clamp_pos:
             rule_sum = max(0.0, rule_sum)
@@ -283,6 +306,8 @@ def compute_pcg_rules_breakdown(
         excludes = [str(p) for p in rule.get("exclude_prefixes", [])]
         side = str(rule.get("side", "DEBIT")).upper()
         clamp_pos = bool(rule.get("clamp_positive", False))
+        per_account = clamp_pos and bool(rule.get("per_account", False))
+        measure = rule.get("measure")
         sign_mult = float(rule.get("multiplier", 1.0))
 
         matched_rows: List[dict] = []
@@ -300,8 +325,8 @@ def compute_pcg_rules_breakdown(
                 continue
             debit = round(float(row.get("debit", 0.0)), 2)
             credit = round(float(row.get("credit", 0.0)), 2)
-            delta = round((credit - debit) if side == "CREDIT" else (debit - credit), 2)
-            raw_sum += delta
+            delta = _rule_amount(row, side, measure)
+            raw_sum += max(0.0, delta) if per_account else delta
             matched_rows.append({
                 "account_num": acc,
                 "account_label": str(row.get("account_label") or row.get("label") or acc),
@@ -320,8 +345,9 @@ def compute_pcg_rules_breakdown(
         grand_total += eff_total
 
         for item in matched_rows:
-            item["contribution"] = 0.0 if clamped_to_zero else item["raw_contribution"]
-            item["clamped_out"] = clamped_to_zero
+            left_out = clamped_to_zero or (per_account and item["raw_contribution"] * sign_mult < 0)
+            item["contribution"] = 0.0 if left_out else item["raw_contribution"]
+            item["clamped_out"] = left_out
             accounts_out.append(item)
 
         rules_summary.append({
@@ -329,6 +355,8 @@ def compute_pcg_rules_breakdown(
             "exclude_prefixes": excludes,
             "side": side,
             "clamp_positive": clamp_pos,
+            "per_account": per_account,
+            "measure": measure,
             "multiplier": sign_mult,
             "raw_sum": round(raw_sum, 2),
             "effective_sum": eff_total,
@@ -367,17 +395,10 @@ def extract_formula_references(
         if tz in known_zones_by_form.get(tf, set()):
             _add(tf, tz)
 
-    expr_no_cross = _CROSS_REF_RE.sub(" ", expr)
-    local_zones = sorted(
-        (z for z in known_zones_by_form.get(form_code, set()) if z not in _ALLOWED_FUNCS),
-        key=len,
-        reverse=True,
-    )
-    for z in local_zones:
-        pat = re.compile(r"(?<![A-Za-z0-9_.])" + re.escape(z) + r"(?![A-Za-z0-9_.])")
-        if pat.search(expr_no_cross):
-            _add(form_code, z)
-            expr_no_cross = pat.sub(" ", expr_no_cross)
+    local_zones = known_zones_by_form.get(form_code, set())
+    for match in _ZONE_WORD_RE.finditer(_CROSS_REF_RE.sub(" ", expr)):
+        if match.group(0) in local_zones and match.group(0) not in _ALLOWED_FUNCS:
+            _add(form_code, match.group(0))
 
     return refs
 
@@ -397,7 +418,7 @@ def get_zone_breakdown(
     - Pour une case COMPUTED : formule officielle et détail de chaque case source référencée.
     - Compare systématiquement `base_value` (comptable) et `effective_value` (après surcharge éventuelle).
     """
-    tables_schema = millesime_cfg.get("tables_schema") or {}
+    tables_schema = schema_for_edition(millesime_cfg.get("tables_schema") or {}, form_edition(millesime_cfg))
     fschema = tables_schema.get(form_code)
     if not fschema:
         raise HTTPException(status_code=404, detail=f"Formulaire '{form_code}' introuvable dans le schéma du millésime.")
@@ -632,6 +653,8 @@ def _format_form_for_display(
         grouped: List[Tuple[str, Dict[str, dict]]] = []
         group_index: Dict[str, int] = {}
         for fld in fields:
+            if fld.get("internal"):
+                continue
             rk = str(fld.get("row_key") or fld["zone_code"])
             col = str(fld.get("column", "NET")).upper()
             if rk not in group_index:
@@ -735,10 +758,16 @@ def _format_form_for_display(
     # Zones officielles TDFC prêtes pour émission EDIFACT (hors alias internes BILAN_3_COLS *_NET/*_BRUT et champs internal=True)
     is_bilan_3_cols = layout == "BILAN_3_COLS"
     internal_zones = {str(f["zone_code"]) for f in fields if f.get("internal")}
+    # Case que ZLCompta ne sait pas remplir : absente de l'envoi tant que personne ne l'a saisie, un zéro serait une déclaration
+    manual_zones = {
+        str(f["zone_code"]) for f in fields
+        if str(f.get("type", "NUMERIC")).upper() == "NUMERIC" and not f.get("pcg_rules") and not f.get("source")
+    }
     official_zones = {
         z: v
         for z, v in vals_n.items()
         if z not in internal_zones
+        and not (z in manual_zones and not v)
         and not (is_bilan_3_cols and (z.endswith("_NET") or z.endswith("_BRUT")))
     }
 
@@ -771,9 +800,10 @@ def evaluate_liasse_from_millesime(
     - Évalue toutes les `validation_rules` déclarées par formulaire.
     - Retourne les formulaires formatés, les valeurs brutes et la liste des contrôles/erreurs bloquantes.
     """
-    tables_schema = millesime_cfg.get("tables_schema") or {}
+    tables_schema = schema_for_edition(millesime_cfg.get("tables_schema") or {}, form_edition(millesime_cfg))
     anc_active = bool(millesime_cfg.get("anc_2022_06_active", True))
-    adj = adjustments or {}
+    default_adj = {"plafond_taux_reduit": 42500.0}  # sans dossier connu, l'entreprise a droit au taux réduit
+    adj = {**default_adj, **(adjustments or {})}
     c_ctx = company_ctx or {}
 
     vals_n, texts_n = _evaluate_single_period(
@@ -782,7 +812,7 @@ def evaluate_liasse_from_millesime(
     vals_n1: Optional[Dict[str, Dict[str, float]]] = None
     if balance_n1 is not None:
         # Pour N-1, les retraitements extracomptables N ne s'appliquent pas
-        vals_n1, _ = _evaluate_single_period(tables_schema, balance_n1, anc_active, {}, c_ctx)
+        vals_n1, _ = _evaluate_single_period(tables_schema, balance_n1, anc_active, default_adj, c_ctx)
 
     known_zones = {
         fc: {str(f["zone_code"]) for f in fs.get("fields", []) if str(f.get("type", "NUMERIC")).upper() != "TEXT"}

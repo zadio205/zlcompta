@@ -15,7 +15,7 @@ WIN = ROOT / "packaging" / "windows"
 ICON = str(ROOT / "build" / "windows" / "zlcompta.ico")
 
 # ----------------------------------------------------------------- moteur
-datas = [(str(BACKEND / "data" / "edi"), "data/edi")]
+datas = [(str(BACKEND / "data" / "edi"), "data/edi"), (str(BACKEND / "app" / "cerfa_forms"), "app/cerfa_forms")]
 for pkg in ("facturx", "reportlab", "certifi", "iso4217", "stdnum", "pikepdf", "openpyxl", "docx", "mcp"):
     try:
         datas += collect_data_files(pkg)

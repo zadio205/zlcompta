@@ -732,8 +732,9 @@ def test_stock_variation_and_depreciation_pcg_liasse_compliance():
                 strict=True,
             )
             assert rep["is_valid"] is True
-            assert pivot.forms["2050-SD"]["BL"] == 7000.0
-            assert pivot.forms["2050-SD"]["BM"] == 900.0
+            # En-cours de biens (33) et de services (34) ont chacun leur ligne sur le 2050
+            assert (pivot.forms["2050-SD"]["BN"], pivot.forms["2050-SD"]["BO"]) == (6000.0, 800.0)
+            assert (pivot.forms["2050-SD"]["BP"], pivot.forms["2050-SD"]["BQ"]) == (1000.0, 100.0)
             assert pivot.forms["2052-SD"]["FM"] == 3000.0
             val_rep = EdiValidatorService().validate_tdfc(db, cid, fy_id)
             assert val_rep["blocking_errors"] == []

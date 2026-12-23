@@ -746,6 +746,31 @@ def account_totals(db: Session, company_id: int, fiscal_year_id: int) -> Dict[st
     return {num: {"label": label, "debit": round(d, 2), "credit": round(c, 2)} for num, label, d, c in rows}
 
 
+def opening_totals(db: Session, company_id: int, fiscal_year_id: int) -> Dict[str, tuple]:
+    """Débit et crédit passés par le journal d'à-nouveaux, par compte : la situation à l'ouverture de l'exercice."""
+    rows = (
+        db.query(EntryLine.account_num, func.coalesce(func.sum(EntryLine.debit), 0.0), func.coalesce(func.sum(EntryLine.credit), 0.0))
+        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
+        .filter(
+            JournalEntry.company_id == company_id,
+            JournalEntry.fiscal_year_id == fiscal_year_id,
+            func.upper(JournalEntry.journal_code).in_(("AN", "RAN")),
+        )
+        .group_by(EntryLine.account_num)
+        .all()
+    )
+    return {num: (round(d, 2), round(c, 2)) for num, d, c in rows}
+
+
+def compute_liasse_balance(db: Session, company_id: int, fiscal_year_id: int) -> List[dict]:
+    """Balance avec l'ouverture de chaque compte, pour les tableaux de mouvements de la liasse (2054, 2055, 2056, 2033-C, 2033-D)."""
+    opening = opening_totals(db, company_id, fiscal_year_id)
+    balance = compute_trial_balance(db, company_id, fiscal_year_id)
+    for row in balance:
+        row["opening_debit"], row["opening_credit"] = opening.get(row["account_num"], (0.0, 0.0))
+    return balance
+
+
 def compute_trial_balance(db: Session, company_id: int, fiscal_year_id: int) -> List[dict]:
     accounts_map = {
         a.number: a for a in db.query(Account).filter(Account.company_id == company_id).all()

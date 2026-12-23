@@ -8,6 +8,7 @@ from ..models import JournalEntry
 from . import edi  # noqa: F401 — à charger avant `liasse`, qui en dépend
 from .accounting import compute_trial_balance
 from .liasse import LiasseBuilderService
+from .liasse.builder import set_aside_overrides
 from .tax_forms import compute_all_tax_forms
 
 _builder = LiasseBuilderService()
@@ -62,6 +63,10 @@ def review_liasse(db: Session, company_id: int, fiscal_year_id: int) -> dict:
     if result is not None and taxes["resultat_fiscal"] > 0 and abs(result - taxes["resultat_fiscal"]) >= 1:
         point("RESULTAT_FISCAL", "Résultat fiscal différent entre la 2058-A et le calcul de l'impôt.", case_2058a=result, calcul=taxes["resultat_fiscal"])
 
+    movable, typed = -solde("76"), cell("2031-SD", "L2T")
+    if typed == 0 and movable >= 1:
+        point("REVENUS_MOBILIERS_2031", "Produits financiers à examiner : les revenus mobiliers se déduisent en ligne 2 de la 2031, à saisir.", comptes_76=movable)
+
     assets = {r["code"]: r["value"] for f in taxes["forms"] if f["code"] == "2054-2059" for r in f["lines"]}
     for code, label, booked in (("2054", "brut", solde("20", "21")), ("2055", "amortissements", -solde("28"))):
         if abs(assets[code] - booked) >= 1:
@@ -75,7 +80,18 @@ def review_liasse(db: Session, company_id: int, fiscal_year_id: int) -> dict:
     if any(not o["motif"] for o in overrides):
         point("SURCHARGE_SANS_MOTIF", "Case modifiée à la main sans motif.", nombre=sum(1 for o in overrides if not o["motif"]))
 
+    set_aside = set_aside_overrides(db, company_id, fiscal_year_id)
+    if set_aside:
+        point(
+            "ANCIENNES_SURCHARGES",
+            "Corrections manuelles saisies avant les formulaires officiels, non appliquées : la case désigne maintenant autre chose.",
+            cases=[f"{o['form_code']} {o['former_zone']} = {o['value']}" for o in set_aside],
+        )
+    if report["form_edition"]["status"] != "OFFICIELLE":
+        point("EDITION_FORMULAIRES", report["form_edition"]["label"])
+
     return {
+        "edition_formulaires": report["form_edition"]["label"],
         "millesime": report["millesime"],
         "regime": report["regime"],
         "imposition": report["tax_system"],
