@@ -39,7 +39,10 @@ def analyser(db: Session, company: Company, fy: FiscalYear, demande: dict) -> Et
         e.controler(OK, f"{r['controles']['total']} contrôles de l'administration passés")
     suites = {"COMPTE_ATTENTE": "Traite les suspens du 471", "IMMOBILISATIONS_2054": "Contrôle les immobilisations", "IMMOBILISATIONS_2055": "Contrôle les immobilisations"}
     for p in r["points_a_regler"]:
-        montants = ", ".join(f"{k.replace('_', ' ')} : {v if k == 'nombre' else euros(centimes(v))}" for k, v in p.items() if k not in ("code", "libelle"))
+        montants = ", ".join(
+            f"{k.replace('_', ' ')} : {', '.join(v) if isinstance(v, list) else v if k == 'nombre' else euros(centimes(v))}"
+            for k, v in p.items() if k not in ("code", "libelle")
+        )
         e.controler(A_JUSTIFIER, p["libelle"], montants, suite=suites.get(p["code"], ""))
     for racines, titre, conseil in _RETRAITEMENTS:
         lignes = lire_lignes(db, company.id, racines, fiscal_year_id=fy.id)

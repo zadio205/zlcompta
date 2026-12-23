@@ -23,6 +23,11 @@ def corporate_tax(result: float, millesime: int, *, turnover: float, share: floa
     return {**compute_corporate_tax_is(result, millesime, reduced, share), "reduced_rate_applies": reduced}
 
 
+def reduced_rate_cap(millesime: int, *, turnover: float, share: float, small_owner: bool) -> float:
+    """Bénéfice imposable au plus au taux réduit, 0 si l'entreprise n'y a pas droit (mêmes conditions que `corporate_tax`)."""
+    return corporate_tax(1e12, millesime, turnover=turnover, share=share, small_owner=small_owner)["tranche_reduite_15"]
+
+
 def social_contribution(tax: float, *, turnover: float, share: float, small_owner: bool) -> float:
     """Contribution de 3,3 % (CGI art. 235 ter ZC), abattement et seuil par période de douze mois."""
     if small_owner and turnover / share < 7_630_000:

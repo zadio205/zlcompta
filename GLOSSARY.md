@@ -16,6 +16,10 @@ _Avoid_: Année fiscale, période
 Une version annuelle des normes comptables et fiscales françaises (2024, 2025 PCG ANC 2022-06, 2026 Factur-X) définissant les taux d'impôts, les comptes autorisés et les maquettes CERFA/EDIFACT applicables à un **Exercice**.
 _Avoid_: Version, campagne, année
 
+**Édition (imprimé officiel)**:
+L'année imprimée par la DGFiP sur un formulaire de la liasse, celle de la campagne de dépôt : un exercice clos le 31 décembre 2025 (**Millésime** 2025) se déclare sur l'édition 2026. Les pages et les cases sont produites par `scripts/build_cerfa_forms.py` à partir des PDF publiés ; une édition absente est remplacée par la plus proche, marquée provisoire.
+_Avoid_: Millésime, version
+
 ## Saisie & Intangibilité
 
 **Pièce Justificative**:

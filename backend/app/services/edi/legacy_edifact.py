@@ -1,19 +1,21 @@
 """
 Moteur EDI DGFiP / EDIFICAS — Norme EDIFACT D00B
 Gère :
-- EDI-TDFC : Liasses fiscales 2050-2059 (Réel Normal) et 2033-A..G (Réel Simplifié) -> message INFENT DF
+- EDI-TDFC : liasse fiscale -> message INFENT DF, construit par `edificas_builder`
 - EDI-TVA : Déclarations CA3 / CA12 -> message INFENT TVA
 - EDI-PAIEMENT : Télérèglement IS, TVA, CVAE, Taxe sur les Salaires -> message INFENT / PAYMUL simplifié DGFiP
 - Simulateur d'accusés de réception EDIFACT : CONTRL (syntaxe) et AUTACK (signature/scellement)
 """
 import hashlib
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 from fastapi import HTTPException
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
+from ...cerfa_editions import edition_for_year
 from ...millesimes import get_millesime
-from ...models import Company, EdiTransmission, FiscalYear, TaxFormAdjustment
-from ..accounting import compute_trial_balance
+from ...models import Company, EdiConfiguration, EdiTransmission, FiscalYear, TaxFormAdjustment
+from ..accounting import compute_liasse_balance
 from ..liasse_engine import evaluate_liasse_from_millesime, validate_selected_forms_or_raise
 from ..cabinet import company_legal_context
 from ..paf import append_audit_block
@@ -52,19 +54,25 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
     if not company or not fy:
         raise HTTPException(status_code=404, detail="Dossier ou exercice introuvable.")
 
-    m_cfg = get_millesime(fy.millesime)
-    balance_n = compute_trial_balance(db, company_id, fiscal_year_id)
+    edition = edition_for_year(fy.end_date, company.tax_system, fy.millesime)
+    m_cfg = {**get_millesime(fy.millesime), "form_edition": edition["edition"]}
+    balance_n = compute_liasse_balance(db, company_id, fiscal_year_id)
     prev_fy = (
         db.query(FiscalYear)
         .filter(FiscalYear.company_id == company_id, FiscalYear.millesime == fy.millesime - 1)
         .first()
     )
-    balance_n1 = compute_trial_balance(db, company_id, prev_fy.id) if prev_fy else None
+    balance_n1 = compute_liasse_balance(db, company_id, prev_fy.id) if prev_fy else None
     adjustments = _load_adjustments_dict(db, company_id, fiscal_year_id)
     company_ctx = {
         **company_legal_context(db, company),
     }
 
+    from ..tax_forms import company_reduced_rate_cap, compute_all_tax_forms  # import tardif : tax_forms dépend indirectement de ce module
+
+    if (company.tax_system or "IS").upper() != "IS":
+        adjustments["deficits_anterieurs"] = 0.0
+    adjustments["plafond_taux_reduit"] = company_reduced_rate_cap(db, company, fy)
     engine_res = evaluate_liasse_from_millesime(
         millesime_cfg=m_cfg,
         balance_n=balance_n,
@@ -95,8 +103,6 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
             "zones": fdata.get("zones", {}),
         }
 
-    from ..tax_forms import compute_all_tax_forms  # import tardif : tax_forms dépend indirectement de ce module
-
     tax = compute_all_tax_forms(db, company_id, fiscal_year_id)
     is_calc = tax["is_calc"]
     if company.tax_regime == "REEL_NORMAL":
@@ -105,36 +111,25 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
         v2050 = vals.get("2050-SD", {})
         v2051 = vals.get("2051-SD", {})
         v2053 = vals.get("2053-SD", {})
-        total_actif = float(v2050.get("CO", 0.0))
+        total_actif = float(v2050.get("CO_NET", 0.0))
         total_passif = float(v2051.get("EE", 0.0))
         res_bilan = float(v2051.get("DI", 0.0))
         res_cr = float(v2053.get("HN", 0.0))
-        is_69 = float(v2053.get("HK", 0.0))
 
+        fiscal_table = _build_table("2058-A-SD", "2058-A")
+        fiscal_table["codes"] += [
+            {"code": "IS-15", "label": "IS taux réduit PME (15 % jusqu'à 42 500 €)", "value": is_calc["is_reduced"]},
+            {"code": "IS-25", "label": "IS taux normal (25 %)", "value": is_calc["is_normal"]},
+            {"code": "IS-TOT", "label": "Total Impôt sur les Sociétés estimé", "value": is_calc["total_is"]},
+        ]
         cerfa_tables = [
             _build_table("2050-SD", "2050"),
             _build_table("2051-SD", "2051"),
             _build_table("2052-SD", "2052"),
             _build_table("2053-SD", "2053"),
-            {
-                "form": "2058-A",
-                "form_code": "2058-A-SD",
-                "title": "Détermination du Résultat Fiscal & Calcul IS",
-                "codes": [
-                    {"code": "WA", "label": "Bénéfice comptable de l'exercice", "value": max(0.0, res_cr)},
-                    {"code": "WI", "label": "Réintégration Impôt sur les sociétés (695)", "value": is_69},
-                    {"code": "WQ", "label": "Autres réintégrations", "value": tax["adjustments"]["reintegrations_fiscales"]},
-                    {"code": "XG", "label": "Déductions", "value": -tax["adjustments"]["deductions_fiscales"]},
-                    {"code": "XL", "label": "Déficits antérieurs imputés", "value": -tax["deficits_imputes"]},
-                    {"code": "XN", "label": "Résultat fiscal", "value": is_calc["taxable_income"]},
-                    {"code": "IS-15", "label": "IS taux réduit PME (15% jusqu'à 42 500 €)", "value": is_calc["is_reduced"]},
-                    {"code": "IS-25", "label": "IS taux normal (25%)", "value": is_calc["is_normal"]},
-                    {"code": "IS-TOT", "label": "Total Impôt sur les Sociétés estimé", "value": is_calc["total_is"]},
-                ],
-                "zones": {"WA": max(0.0, res_cr), "WI": is_69, "XN": is_calc["taxable_income"]},
-            },
+            fiscal_table,
         ]
-        eq_label = "Équilibre Bilan Actif (2050 CO) = Passif (2051 EE)"
+        eq_label = "Équilibre du bilan : actif net (2050 CO - 1A) = passif (2051 EE)"
         conc_label = "Concordance Résultat Bilan (2051 DI) = Compte de Résultat (2053 HN)"
         conc_detail = f"DI {res_bilan:,.2f} € vs HN {res_cr:,.2f} €"
     else:
@@ -142,18 +137,17 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
         regime_form_codes = ["2033-A-SD", "2033-B-SD", "2033-C-SD", "2033-D-SD", "2033-E-SD", "2033-F-SD", "2033-G-SD"]
         v2033a = vals.get("2033-A-SD", {})
         v2033b = vals.get("2033-B-SD", {})
-        total_actif = float(v2033a.get("110", 0.0))
+        total_actif = float(v2033a.get("110_NET", 0.0))
         total_passif = float(v2033a.get("180", 0.0))
         res_bilan = float(v2033a.get("136", 0.0))
         res_cr = float(v2033b.get("310", 0.0))
-        res_fisc = float(v2033b.get("370", res_cr))
 
         cerfa_tables = [
             _build_table(fc, fc.replace("-SD", ""))
             for fc in regime_form_codes
             if fc in forms_map
         ]
-        eq_label = "Équilibre Bilan Simplifié Actif (2033-A 110) = Passif (2033-A 180)"
+        eq_label = "Équilibre du bilan simplifié : actif net (2033-A 110 - 112) = passif (2033-A 180)"
         conc_label = "Concordance Résultat Bilan (2033-A 136) = Compte de Résultat (2033-B 310)"
         conc_detail = f"136 {res_bilan:,.2f} € vs 310 {res_cr:,.2f} €"
 
@@ -289,39 +283,19 @@ def compute_tva_declaration(
     }
 
 
-def _build_edifact_tdfc(company: Company, fy: FiscalYear, liasse: dict, ref: str) -> str:
-    now = datetime.utcnow()
-    dt = now.strftime("%y%m%d:%H%M")
-    segments = [
-        "UNA:+.? '",
-        f"UNB+UNOC:3+{company.siren}:14+DGFIP-TDFC:14+{dt}+{ref}++TDFC-{fy.millesime}'",
-        f"UNH+1+INFENT:D:00B:UN:EDF{str(fy.millesime)[-2:]}1'",
-        f"BGM+DF+{ref}+9'",
-        f"DTM+137:{now.strftime('%Y%m%d')}:102'",
-        f"DTM+194:{fy.start_date.strftime('%Y%m%d')}:102'",
-        f"DTM+206:{fy.end_date.strftime('%Y%m%d')}:102'",
-        f"NAD+DT+{company.siren}::107++{company.name.upper()[:35]}+{company.address[:35]}+{company.city}++{company.postal_code}+FR'",
-        f"RFF+ROF:{getattr(company, 'rof_is', 'IS1')}'",
-        f"RFF+API:{company.ape_code}'",
-        f"RFF+REG:{company.tax_regime}'",
-        f"RFF+PCG:{fy.pcg_version}'",
-    ]
-    for tbl in liasse["tables"]:
-        raw_code = str(tbl.get("form", "")).replace("-", "")
-        norm_form = (raw_code + "          ")[:10]
-        segments.append(f"GIS+{norm_form}:TDFC:{fy.millesime}'")
-        zones = tbl.get("zones")
-        if zones:
-            for zcode, zval in zones.items():
-                if isinstance(zval, (int, float)):
-                    segments.append(f"MOA+{zcode}:{int(round(zval))}:EUR'")
-        else:
-            for c in tbl["codes"]:
-                segments.append(f"MOA+{c['code']}:{int(round(c['value']))}:EUR'")
-    seg_count = len(segments) - 1  # excl UNA, UNB
-    segments.append(f"UNT+{seg_count}+1'")
-    segments.append(f"UNZ+1+{ref}'")
-    return "\n".join(segments)
+def build_tdfc_file(db: Session, company_id: int, fiscal_year_id: int, selected_forms: Optional[List[str]] = None) -> dict:
+    """Fichier EDI-TDFC au format DGFiP, le même que celui de l'écran de télétransmission."""
+    from .edificas_builder import EdificasBuilderService  # import tardif : ce module dépend de la liasse
+
+    config = (
+        db.query(EdiConfiguration)
+        .filter(or_(EdiConfiguration.company_id == company_id, EdiConfiguration.company_id.is_(None)), EdiConfiguration.is_active)
+        .order_by(EdiConfiguration.company_id.is_(None), EdiConfiguration.updated_at.desc())
+        .first()
+    )
+    return EdificasBuilderService().build_tdfc_edi(
+        db, company_id, fiscal_year_id, config=config, selected_forms=selected_forms, validate=False
+    )
 
 
 def _build_edifact_tva(company: Company, fy: FiscalYear, tva: dict, period_label: str, ref: str) -> str:
@@ -394,7 +368,8 @@ def generate_edi_transmission(
     if procedure == "EDI-TDFC":
         liasse = compute_liasse_fiscale(db, company_id, fiscal_year_id)
         validate_selected_forms_or_raise({"blocking_errors": liasse.get("blocking_errors", [])})
-        payload = _build_edifact_tdfc(company, fy, liasse, ref)
+        built = build_tdfc_file(db, company_id, fiscal_year_id)
+        payload, ref = built["content"], built["interchange_ref"]
         form_code = "2050-2059" if company.tax_regime == "REEL_NORMAL" else "2033-A..G"
         amount_due = liasse["is_computation"]["total_is"]
     elif procedure == "EDI-TVA":

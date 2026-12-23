@@ -27,6 +27,7 @@ from .database import (
     drop_triggers,
 )
 from . import models  # noqa: F401  (déclare les tables)
+from .models import OLD_ZONE_PREFIX
 
 logger = logging.getLogger("zlcompta.base")
 
@@ -180,7 +181,46 @@ def _v6_rights_and_reduced_rate(conn) -> None:
     _add_columns(conn, "companies", ("reduced_rate_capital", "BOOLEAN NOT NULL DEFAULT 1"))
 
 
-_STEPS = (_v1_former_updates, _v2_unique_references, _v3_signed_audit_trail, _v4_encrypted_bank_secrets, _v5_archives_and_ai_consent, _v6_rights_and_reduced_rate)
+# Cases de la liasse dont le sens n'a pas changé avec le passage aux formulaires officiels (toutes : "*")
+_SAME_LIASSE_ZONES = {
+    "2033-A-SD": "028 030 040 042 044 068 070 084 096 098 120 134 136 142 154 156 166 176 180",
+    "2033-B-SD": "210 222 224 226 230 232 242 244 250 252 262 264 270 280 290 294 300 306 310 330 350 352 360 370",
+    "2033-D-SD": "982 983 984",
+    "2033-E-SD": "108 117 376",
+    "2033-F-SD": "*",
+    "2033-G-SD": "*",
+    "2050-SD": "BJ BK BJ_NET BX BY BX_NET BZ CA BZ_NET CF CF_NET CJ CK CJ_NET 1A",
+    "2051-SD": "DA DH DI DL DR DX EC EE",
+    "2052-SD": "FL FM FN FO FR FW FX GF GG GP GU GV",
+    "2053-SD": "HD HH HI HK HN",
+    "2058-A-SD": "WA WS WQ XG XI XL XN XO",
+    "2059-F-SD": "*",
+    "2065-SD": "*",
+    "2065-bis-SD": "*",
+    "2035-SD": "*",
+    "2035-A-SD": "AA AB AC AD AE AF AG BA",
+    "2035-B-SD": "CH CP CR",
+    "2072-S-SD": "DENOM SIREN R1",
+    "2072-S-A1-SD": "AR1 AR2 AR3 AR5 AR6 AR7 AR8 AR9 AR10 AR16",
+    "2072-S-A2-SD": "*",
+    "2072-C-SD": "C1 C2 C3",
+}
+_LIASSE_FORMS = ("2033-", "2035-", "205", "2072-")
+
+
+def _v7_official_liasse_zones(conn) -> None:
+    """
+    Les cases de la liasse suivent désormais les formulaires officiels. Une correction manuelle saisie sur une case qui
+    désigne maintenant autre chose est mise de côté (« ANCIEN: » devant son code) : la liasse l'ignore, l'écran la signale.
+    """
+    rows = conn.exec_driver_sql("SELECT id, form_code, zone_code FROM liasse_zone_overrides").fetchall()
+    for row_id, form, zone in rows:
+        same = _SAME_LIASSE_ZONES.get(form, "").split()
+        if form.startswith(_LIASSE_FORMS) and "*" not in same and zone not in same:
+            conn.exec_driver_sql("UPDATE liasse_zone_overrides SET zone_code = ? WHERE id = ?", (f"{OLD_ZONE_PREFIX}{zone}", row_id))
+
+
+_STEPS = (_v1_former_updates, _v2_unique_references, _v3_signed_audit_trail, _v4_encrypted_bank_secrets, _v5_archives_and_ai_consent, _v6_rights_and_reduced_rate, _v7_official_liasse_zones)
 SCHEMA_VERSION = len(_STEPS)
 
 

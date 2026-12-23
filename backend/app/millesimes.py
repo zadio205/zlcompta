@@ -11,7 +11,8 @@ import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
 from .database import DATA_DIR as APP_DATA_DIR
-from .millesime_schemas import build_default_tables_schema, build_modular_schema_packs
+from .cerfa_editions import CERFA_NUMBERS, FIRST_EDITION, FORM_CERFA_BASE, LAST_EDITION
+from .millesime_schemas import build_default_tables_schema, build_modular_schema_packs, refresh_outdated_forms
 
 DATA_DIR = APP_DATA_DIR / "millesimes"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -121,7 +122,7 @@ def _default_forms_registry() -> List[dict]:
             "edi_tdfc_eligible": True,
             "cgi_article": "Article 53 A du CGI",
         },
-        # === LIASSE BNC — PROFESSIONS LIBÉRALES (CERFA 11176 / 11177 / 11178 / 15945) ===
+        # === LIASSE BNC — PROFESSIONS LIBÉRALES (CERFA 11176 / 15945) ===
         {
             "code": "2035-SD",
             "title": "Déclaration contrôlée BNC — Synthèse & Immobilisations",
@@ -136,9 +137,9 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2035-A-SD",
-            "title": "Compte de Résultat Fiscal BNC — Recettes & Dépenses (AA à CB)",
+            "title": "Compte de Résultat Fiscal BNC — Recettes & Dépenses",
             "category": "LIASSE_OBLIGATOIRE",
-            "cerfa_base": "11177",
+            "cerfa_base": "15945",
             "edifact_code": "2035A     ",
             "regimes": ["BNC"],
             "tax_systems": ["IR"],
@@ -148,9 +149,9 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2035-B-SD",
-            "title": "Compte de Résultat Fiscal BNC — Détermination du Résultat (CC à CR)",
+            "title": "Compte de Résultat Fiscal BNC — Détermination du Résultat",
             "category": "LIASSE_OBLIGATOIRE",
-            "cerfa_base": "11178",
+            "cerfa_base": "15945",
             "edifact_code": "2035B     ",
             "regimes": ["BNC"],
             "tax_systems": ["IR"],
@@ -170,12 +171,12 @@ def _default_forms_registry() -> List[dict]:
             "edi_tdfc_eligible": True,
             "cgi_article": "Article 1586 sexies du CGI",
         },
-        # === LIASSE SCI — SOCIÉTÉS IMMOBILIÈRES NON SOUMISES À L'IS (CERFA 10338 / 14349) ===
+        # === LIASSE SCI — SOCIÉTÉS IMMOBILIÈRES NON SOUMISES À L'IS (2072-S SANS NUMÉRO CERFA / 14349) ===
         {
             "code": "2072-S-SD",
             "title": "Déclaration simplifiée des sociétés immobilières non soumises à l'IS",
             "category": "LIASSE_OBLIGATOIRE",
-            "cerfa_base": "10338",
+            "cerfa_base": "",
             "edifact_code": "2072S     ",
             "regimes": ["SCI"],
             "tax_systems": ["IR"],
@@ -187,7 +188,7 @@ def _default_forms_registry() -> List[dict]:
             "code": "2072-S-A1-SD",
             "title": "Annexe 1 (2072-S) — Détermination des revenus par immeuble",
             "category": "LIASSE_OBLIGATOIRE",
-            "cerfa_base": "10338",
+            "cerfa_base": "",
             "edifact_code": "2072SA1   ",
             "regimes": ["SCI"],
             "tax_systems": ["IR"],
@@ -199,7 +200,7 @@ def _default_forms_registry() -> List[dict]:
             "code": "2072-S-A2-SD",
             "title": "Annexe 2 (2072-S) — Liste des associés et quote-part de résultat",
             "category": "LIASSE_OBLIGATOIRE",
-            "cerfa_base": "10338",
+            "cerfa_base": "",
             "edifact_code": "2072SA2   ",
             "regimes": ["SCI"],
             "tax_systems": ["IR"],
@@ -222,7 +223,7 @@ def _default_forms_registry() -> List[dict]:
         # === LIASSE RÉEL NORMAL (CERFA 15949 — 2050 à 2059-G) ===
         {
             "code": "2050-SD",
-            "title": "Bilan — Actif (AA à CO)",
+            "title": "Bilan — Actif",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15949",
             "edifact_code": "2050      ",
@@ -234,7 +235,7 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2051-SD",
-            "title": "Bilan — Passif avant répartition (DA à EE)",
+            "title": "Bilan — Passif avant répartition",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15949",
             "edifact_code": "2051      ",
@@ -246,7 +247,7 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2052-SD",
-            "title": "Compte de Résultat de l'exercice en liste (FA à GV)",
+            "title": "Compte de Résultat de l'exercice en liste",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15949",
             "edifact_code": "2052      ",
@@ -258,7 +259,7 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2053-SD",
-            "title": "Compte de Résultat — suite (HA à HN)",
+            "title": "Compte de Résultat — suite",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15949",
             "edifact_code": "2053      ",
@@ -270,7 +271,7 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2054-SD",
-            "title": "Immobilisations (IN à LN)",
+            "title": "Immobilisations",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15949",
             "edifact_code": "2054      ",
@@ -294,7 +295,7 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2055-SD",
-            "title": "Amortissements (PE à QN)",
+            "title": "Amortissements",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15949",
             "edifact_code": "2055      ",
@@ -306,7 +307,7 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2056-SD",
-            "title": "Provisions inscrites au bilan (TN à VU)",
+            "title": "Provisions inscrites au bilan",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15949",
             "edifact_code": "2056      ",
@@ -318,7 +319,7 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2057-SD",
-            "title": "État des échéances des créances et des dettes à la clôture (UT à VY)",
+            "title": "État des échéances des créances et des dettes à la clôture",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15949",
             "edifact_code": "2057      ",
@@ -330,7 +331,7 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2058-A-SD",
-            "title": "Détermination du résultat fiscal (WA à XN)",
+            "title": "Détermination du résultat fiscal",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15949",
             "edifact_code": "2058A     ",
@@ -451,7 +452,7 @@ def _default_forms_registry() -> List[dict]:
         # === LIASSE RÉEL SIMPLIFIÉ (CERFA 15948 — 2033-A à 2033-G) ===
         {
             "code": "2033-A-SD",
-            "title": "Bilan Simplifié — Actif & Passif (010 à 180)",
+            "title": "Bilan Simplifié — Actif & Passif",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15948",
             "edifact_code": "2033A     ",
@@ -463,7 +464,7 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2033-B-SD",
-            "title": "Compte de Résultat Simplifié de l'exercice (210 à 370)",
+            "title": "Compte de Résultat Simplifié de l'exercice",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15948",
             "edifact_code": "2033B     ",
@@ -475,7 +476,7 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2033-C-SD",
-            "title": "Immobilisations, Amortissements, Plus-values et Moins-values (400 à 590)",
+            "title": "Immobilisations, Amortissements, Plus-values et Moins-values",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15948",
             "edifact_code": "2033C     ",
@@ -487,7 +488,7 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2033-D-SD",
-            "title": "Relevé des Provisions, Amortissements dérogatoires, Déficits (600 à 984)",
+            "title": "Relevé des Provisions, Amortissements dérogatoires, Déficits",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15948",
             "edifact_code": "2033D     ",
@@ -499,7 +500,7 @@ def _default_forms_registry() -> List[dict]:
         },
         {
             "code": "2033-E-SD",
-            "title": "Détermination des effectifs et de la valeur ajoutée (105 à 117)",
+            "title": "Détermination des effectifs et de la valeur ajoutée",
             "category": "LIASSE_OBLIGATOIRE",
             "cerfa_base": "15948",
             "edifact_code": "2033E     ",
@@ -676,11 +677,8 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
             "11824": "11824*24",
             "11093": "11093*26",
             "11176": "11176*26",
-            "11177": "11177*26",
-            "11178": "11178*26",
             "15945": "15945*06",
-            "10338": "10338*26",
-            "14349": "14349*15",
+            "14349": "14349*14",
         },
         "cerfa_catalog": {
             "2065-SD": "Cerfa 11084*25 (Déclaration IS)",
@@ -718,7 +716,6 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
             "CVAE : taux maximal 0,28 % ; Taxe sur les salaires : 8 985 € / 17 936 €.",
         ],
         "forms_registry": _default_forms_registry(),
-        "tables_schema": build_default_tables_schema(anc_2022_06_active=False),
     },
     2025: {
         "millesime": 2025,
@@ -749,11 +746,8 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
             "11824": "11824*25",
             "11093": "11093*27",
             "11176": "11176*27",
-            "11177": "11177*27",
-            "11178": "11178*27",
             "15945": "15945*07",
-            "10338": "10338*27",
-            "14349": "14349*16",
+            "14349": "14349*15",
         },
         "cerfa_catalog": {
             "2065-SD": "Cerfa 11084*26 (Déclaration IS — Millésime 2025)",
@@ -791,7 +785,6 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
             "Millésime 2025 accepté en EDI-TDFC par la DGFiP jusqu'au 01/04/2026.",
         ],
         "forms_registry": _default_forms_registry(),
-        "tables_schema": build_default_tables_schema(anc_2022_06_active=True),
     },
     2026: {
         "millesime": 2026,
@@ -808,7 +801,7 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
         "cerfa_revisions": {
             "15949": "15949*08",
             "15948": "15948*08",
-            "11084": "11084*27",
+            "11084": "11084*28",
             "11085": "11085*28",
             "10963": "10963*28",
             "11417": "11417*27",
@@ -822,19 +815,16 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
             "11824": "11824*26",
             "11093": "11093*28",
             "11176": "11176*28",
-            "11177": "11177*28",
-            "11178": "11178*28",
             "15945": "15945*08",
-            "10338": "10338*28",
-            "14349": "14349*17",
+            "14349": "14349*16",
         },
         "cerfa_catalog": {
-            "2065-SD": "Cerfa 11084*27 (Déclaration IS — Campagne TDFC 01/04/2026)",
+            "2065-SD": "Cerfa 11084*28 (Déclaration IS — Campagne TDFC 01/04/2026)",
             "2050-2059": "Cerfa 15949*08 (Liasse Réel Normal — Campagne 2026)",
             "2033-A-G": "Cerfa 15948*08 (Liasse Réel Simplifié — Campagne 2026)",
             "2035-SD": "Cerfa 11176*28 (Liasse BNC Déclaration Contrôlée — 2035-A/B/E)",
-            "2072-S-SD": "Cerfa 10338*28 (Liasse SCI Simplifiée — 2072-S-A1/A2)",
-            "2072-C-SD": "Cerfa 14349*17 (Liasse SCI Complète)",
+            "2072-S-SD": "N° 2072-S (SCI simplifiée, annexes A1 et A2, sans numéro Cerfa)",
+            "2072-C-SD": "Cerfa 14349*16 (Liasse SCI complète)",
             "3310-CA3-SD": "Cerfa 10963*28 (TVA Réel Normal — Ouverture EDI-TVA 09/02/2026)",
             "3517-S-SD": "Cerfa 11417*27 (TVA CA12 — Campagne 2026)",
             "2571-SD": "Cerfa 12403*24 (Acomptes IS 2026 + CEBGE si CA ≥ 1,5 Md€)",
@@ -867,7 +857,6 @@ DEFAULT_MILLESIMES: Dict[int, dict] = {
             "Taxe sur les salaires 2026 : tranches 9 229 € / 18 423 € (abattement OSBL 24 257 €).",
         ],
         "forms_registry": _default_forms_registry(),
-        "tables_schema": build_default_tables_schema(anc_2022_06_active=True),
     },
 }
 
@@ -876,51 +865,22 @@ def get_modular_schemas_dir(year: int) -> Path:
     return DATA_DIR / str(year) / "schemas"
 
 
-def _bootstrap_modular_schemas(year: int, anc_2022_06_active: bool) -> None:
-    sdir = get_modular_schemas_dir(year)
-    sdir.mkdir(parents=True, exist_ok=True)
-    packs = build_modular_schema_packs(anc_2022_06_active=anc_2022_06_active)
-    for pack_name, forms_dict in packs.items():
-        fp = sdir / f"{pack_name}.json"
-        if not fp.exists():
-            payload = {
-                "millesime": year,
-                "pack": pack_name,
-                "anc_2022_06_active": anc_2022_06_active,
-                "forms": forms_dict,
-            }
-            fp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
 def load_modular_schemas(year: int, pack_names: Optional[List[str]] = None) -> Dict[str, dict]:
     """
-    Charge les schémas modulaires JSON depuis `backend/data/millesimes/{year}/schemas/*.json`.
-    Si le dossier de l'année demandée n'existe pas, bascule sur le millésime le plus récent disponible.
+    Tableaux officiels du millésime, par pack (`2033`, `2050_2059`, `2031`, `2065`, `2035`, `2072`), complétés par les fichiers
+    `millesimes/{year}/schemas/*.json` s'il y en a.
     """
-    _bootstrap_files()
-    sdir = get_modular_schemas_dir(year)
-    if not sdir.exists():
-        # Fallback dynamique vers le millésime le plus récent disposant d'un dossier schemas/
-        available_years = sorted(
-            int(p.name) for p in DATA_DIR.iterdir() if p.is_dir() and p.name.isdigit() and (p / "schemas").exists()
-        )
-        if available_years:
-            sdir = get_modular_schemas_dir(available_years[-1])
-        else:
-            return build_default_tables_schema(anc_2022_06_active=year >= 2025)
-
-    merged: Dict[str, dict] = {}
-    targets = [f"{name}.json" for name in pack_names] if pack_names else sorted(p.name for p in sdir.glob("*.json"))
-    for fname in targets:
-        fp = sdir / fname
-        if not fp.exists():
+    official = build_modular_schema_packs()
+    names = pack_names or list(official)
+    merged: Dict[str, dict] = {fc: fschema for name in names for fc, fschema in official.get(name, {}).items()}
+    for fp in sorted(get_modular_schemas_dir(year).glob("*.json")):
+        if pack_names and fp.stem not in pack_names:
             continue
         raw = json.loads(fp.read_text(encoding="utf-8"))
         forms = raw.get("forms", raw) if isinstance(raw, dict) else {}
         if isinstance(forms, dict):
-            for fc, fschema in forms.items():
-                merged[fc] = fschema
-    return _ensure_stock_production_zones(merged)
+            merged.update(forms)
+    return refresh_outdated_forms(merged)
 
 
 def _bootstrap_files():
@@ -929,12 +889,15 @@ def _bootstrap_files():
         fp = DATA_DIR / f"{yr}.json"
         if not fp.exists():
             fp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        _bootstrap_modular_schemas(yr, bool(data.get("anc_2022_06_active", yr >= 2025)))
 
 
 def _ensure_plaquette_registry_entries(forms_registry: List[dict]) -> List[dict]:
     """Garantit la séparation Page de garde (PLAQUETTE-COUV) / Attestation EC (PLAQUETTE-ATTEST) et le titre de l'Annexe légale."""
     reg = list(forms_registry or [])
+    official = {f["code"]: f for f in _default_forms_registry() if f["code"] in FORM_CERFA_BASE}
+    for f in reg:
+        if f.get("code") in official:
+            f.update({k: official[f["code"]][k] for k in ("title", "cerfa_base")})
     has_attest = any(f.get("code") == "PLAQUETTE-ATTEST" for f in reg)
     couv_idx = -1
     for i, f in enumerate(reg):
@@ -965,46 +928,6 @@ def _ensure_plaquette_registry_entries(forms_registry: List[dict]) -> List[dict]
     return reg
 
 
-def _ensure_stock_production_zones(tables_schema: Dict[str, dict]) -> Dict[str, dict]:
-    """Ajoute de manière non destructive les zones officielles 71x/72x (FM/FN sur 2052-SD, 222/224/226 sur 2033-B-SD)."""
-    if not isinstance(tables_schema, dict):
-        return tables_schema
-
-    f2052 = tables_schema.get("2052-SD")
-    if isinstance(f2052, dict) and isinstance(f2052.get("fields"), list):
-        fields_2052 = f2052["fields"]
-        if not any(fld.get("zone_code") == "FM" for fld in fields_2052):
-            fm_field = {"zone_code": "FM", "column": "MONTANT", "label": "Production stockée (71)", "type": "NUMERIC", "pcg_rules": [{"prefixes": ["71"], "side": "CREDIT"}]}
-            fn_field = {"zone_code": "FN", "column": "MONTANT", "label": "Production immobilisée (72)", "type": "NUMERIC", "pcg_rules": [{"prefixes": ["72"], "side": "CREDIT"}]}
-            fl_idx = next((idx for idx, fld in enumerate(fields_2052) if fld.get("zone_code") == "FL"), -1)
-            ins_idx = fl_idx + 1 if fl_idx >= 0 else 0
-            fields_2052.insert(ins_idx, fm_field)
-            fields_2052.insert(ins_idx + 1, fn_field)
-        for fld in fields_2052:
-            if fld.get("zone_code") == "FR" and fld.get("formula") == "FL + FO + FQ":
-                fld["formula"] = "FL + FM + FN + FO + FQ"
-
-    f2033b = tables_schema.get("2033-B-SD")
-    if isinstance(f2033b, dict) and isinstance(f2033b.get("fields"), list):
-        fields_2033b = f2033b["fields"]
-        if not any(fld.get("zone_code") == "222" for fld in fields_2033b):
-            z222 = {"zone_code": "222", "column": "MONTANT", "label": "Production stockée (71)", "type": "NUMERIC", "pcg_rules": [{"prefixes": ["71"], "side": "CREDIT"}]}
-            z224 = {"zone_code": "224", "column": "MONTANT", "label": "Production immobilisée (72)", "type": "NUMERIC", "pcg_rules": [{"prefixes": ["72"], "side": "CREDIT"}]}
-            z226 = {"zone_code": "226", "column": "MONTANT", "label": "Subventions d'exploitation reçues (74)", "type": "NUMERIC", "pcg_rules": [{"prefixes": ["74"], "side": "CREDIT"}]}
-            old_224_idx = next((idx for idx, fld in enumerate(fields_2033b) if fld.get("zone_code") == "224"), -1)
-            if old_224_idx >= 0:
-                fields_2033b[old_224_idx:old_224_idx + 1] = [z222, z224, z226]
-            else:
-                z218_idx = next((idx for idx, fld in enumerate(fields_2033b) if fld.get("zone_code") == "218"), -1)
-                ins_idx = z218_idx + 1 if z218_idx >= 0 else 0
-                fields_2033b[ins_idx:ins_idx] = [z222, z224, z226]
-        for fld in fields_2033b:
-            if fld.get("zone_code") == "232" and fld.get("formula") == "210 + 218 + 224 + 230":
-                fld["formula"] = "210 + 218 + 222 + 224 + 226 + 230"
-
-    return tables_schema
-
-
 def _load_all() -> Dict[int, dict]:
     _bootstrap_files()
     result: Dict[int, dict] = {}
@@ -1021,8 +944,8 @@ def _load_all() -> Dict[int, dict]:
             if "cerfa_revisions" not in obj:
                 latest_def = DEFAULT_MILLESIMES[max(DEFAULT_MILLESIMES.keys())]
                 obj["cerfa_revisions"] = DEFAULT_MILLESIMES.get(yr, latest_def)["cerfa_revisions"]
-            if "tables_schema" not in obj or not obj["tables_schema"]:
-                obj["tables_schema"] = build_default_tables_schema(bool(obj.get("anc_2022_06_active", yr >= 2025)))
+            # Les tableaux officiels viennent du programme ; le fichier n'en porte que s'il a été importé ou modifié
+            obj["tables_schema"] = obj.get("tables_schema") or {}
             # Fusionne les schémas modulaires s'ils existent sur disque sans écraser les surcharges explicites
             sdir = get_modular_schemas_dir(yr)
             if sdir.exists():
@@ -1032,7 +955,13 @@ def _load_all() -> Dict[int, dict]:
                     for fc, fschema in forms_s.items():
                         if fc not in obj["tables_schema"]:
                             obj["tables_schema"][fc] = fschema
-            _ensure_stock_production_zones(obj["tables_schema"])
+            refresh_outdated_forms(obj["tables_schema"])
+            for fc, fschema in build_default_tables_schema().items():
+                obj["tables_schema"].setdefault(fc, fschema)
+            if yr <= LAST_EDITION:
+                obj["cerfa_revisions"].update(CERFA_NUMBERS[max(yr, FIRST_EDITION)])
+            for unknown in ("10338", "11177", "11178"):  # numéros absents des imprimés officiels
+                obj["cerfa_revisions"].pop(unknown, None)
             result[yr] = obj
         except Exception:
             continue
@@ -1064,18 +993,10 @@ def save_millesime_pack(pack: dict) -> dict:
     if not base.get("forms_registry"):
         base["forms_registry"] = _default_forms_registry()
     if not base.get("tables_schema"):
-        base["tables_schema"] = build_default_tables_schema(bool(base.get("anc_2022_06_active", yr >= 2025)))
+        base["tables_schema"] = build_default_tables_schema()
     fp = DATA_DIR / f"{yr}.json"
     fp.write_text(json.dumps(base, ensure_ascii=False, indent=2), encoding="utf-8")
     return base
-
-
-def _bump_cerfa_revision(rev_str: str) -> str:
-    if "*" in rev_str:
-        prefix, num = rev_str.split("*", 1)
-        if num.isdigit():
-            return f"{prefix}*{int(num) + 1:02d}"
-    return rev_str
 
 
 def clone_millesime(from_year: int, to_year: int, overrides: Optional[dict] = None) -> dict:
@@ -1086,11 +1007,7 @@ def clone_millesime(from_year: int, to_year: int, overrides: Optional[dict] = No
     src["campaign_open_tva"] = f"{to_year}-02-01"
     src["campaign_open_paiement"] = f"{to_year}-03-15"
     src["dgfip_acceptance_deadline"] = f"{int(to_year) + 1}-03-31"
-    # Auto-bump CERFA revision numbers (*08 -> *09)
-    new_revs = {}
-    for k, v in (src.get("cerfa_revisions") or {}).items():
-        new_revs[k] = _bump_cerfa_revision(v)
-    src["cerfa_revisions"] = new_revs
+    # Les numéros Cerfa restent ceux du millésime copié : la révision suivante n'est connue qu'à sa publication
     # Garantie explicite de conservation intégrale de tables_schema lors du clonage N -> N+1
     if "tables_schema" in src:
         src["tables_schema"] = copy.deepcopy(src["tables_schema"])

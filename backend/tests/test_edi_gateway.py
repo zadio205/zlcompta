@@ -3,7 +3,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from app.main import app
-from app.millesimes import get_millesime, get_modular_schemas_dir
+from app.millesimes import get_millesime, load_modular_schemas
 from app.routers.edi_gateway import compute_edi_webhook_signature
 from app.services.edi import (
     EdiDeclarant,
@@ -17,22 +17,21 @@ from app.services.liasse import LiasseBuilderService
 
 def test_millesime_2026_modular_schemas_and_forms_registry():
     m2026 = get_millesime(2026)
-    sdir = get_modular_schemas_dir(2026)
-    expected_files = {"2033.json", "2050_2059.json", "2065.json", "2035.json", "2072.json"}
-    assert expected_files.issubset({p.name for p in sdir.glob("*.json")})
+    for pack, form in (("2033", "2033-A-SD"), ("2050_2059", "2050-SD"), ("2065", "2065-SD"), ("2035", "2035-SD"), ("2072", "2072-S-SD")):
+        assert form in load_modular_schemas(2026, pack_names=[pack])
 
     reg_by_code = {f["code"]: f for f in m2026["forms_registry"]}
     for code in ["2035-SD", "2035-A-SD", "2035-B-SD", "2035-E-SD", "2072-S-SD", "2072-S-A1-SD", "2072-S-A2-SD", "2072-C-SD"]:
         assert code in reg_by_code
         assert reg_by_code[code]["edifact_code"].strip() != ""
 
+    # Numéros relevés sur les formulaires officiels de l'édition 2026 (impots.gouv.fr)
     revs = m2026["cerfa_revisions"]
-    assert revs["11176"] == "11176*28"
-    assert revs["11177"] == "11177*28"
-    assert revs["11178"] == "11178*28"
-    assert revs["15945"] == "15945*08"
-    assert revs["10338"] == "10338*28"
-    assert revs["14349"] == "14349*17"
+    assert {k: revs[k] for k in ("11176", "15945", "15949", "11084")} == {
+        "11176": "11176*28", "15945": "15945*08", "15949": "15949*08", "11084": "11084*28",
+    }
+    # 2035-A et 2035-B portent le numéro 15945 : ces trois numéros n'existent pas dans la liasse
+    assert not {"11177", "11178", "10338"} & set(revs)
 
 
 def test_liasse_builder_all_four_regimes_2026():
@@ -63,7 +62,9 @@ def test_liasse_builder_all_four_regimes_2026():
     assert rep_rs["is_valid"] is True
     assert pivot_rs.form_type == "2033"
     assert {"2033-A-SD", "2033-B-SD", "2065-SD", "2065-bis-SD"}.issubset(set(pivot_rs.forms.keys()))
-    assert pivot_rs.forms["2033-A-SD"]["110"] == pivot_rs.forms["2033-A-SD"]["180"] == 70000.0
+    actif = pivot_rs.forms["2033-A-SD"]
+    assert (actif["110"], actif["112"]) == (73000.0, 3000.0)  # brut, amortissements
+    assert actif["110"] - actif["112"] == actif["180"] == 70000.0
     assert pivot_rs.forms["2033-B-SD"]["310"] == 55000.0
     assert pivot_rs.forms["2065-SD"]["302"] == 42500.0
     assert pivot_rs.forms["2065-SD"]["300"] == 12500.0
@@ -81,7 +82,9 @@ def test_liasse_builder_all_four_regimes_2026():
     assert rep_rn["is_valid"] is True
     assert pivot_rn.form_type == "2050"
     assert {"2050-SD", "2051-SD", "2052-SD", "2053-SD", "2058-A-SD", "2065-SD"}.issubset(set(pivot_rn.forms.keys()))
-    assert pivot_rn.forms["2050-SD"]["CO"] == pivot_rn.forms["2051-SD"]["EE"] == 70000.0
+    actif = pivot_rn.forms["2050-SD"]
+    assert (actif["CO"], actif["1A"]) == (73000.0, 3000.0)
+    assert actif["CO"] - actif["1A"] == pivot_rn.forms["2051-SD"]["EE"] == 70000.0
     assert pivot_rn.forms["2051-SD"]["DI"] == pivot_rn.forms["2053-SD"]["HN"] == 55000.0
     assert pivot_rn.forms["2058-A-SD"]["XN"] == 55000.0
 
@@ -110,11 +113,11 @@ def test_liasse_builder_all_four_regimes_2026():
     assert pivot_bnc.form_type == "2035"
     assert set(pivot_bnc.forms.keys()) == {"2035-SD", "2035-A-SD", "2035-B-SD", "2035-E-SD"}
     assert pivot_bnc.forms["2035-A-SD"]["AD"] == 115000.0  # 120k - 5k
-    assert pivot_bnc.forms["2035-A-SD"]["BK"] == 42000.0   # 14k + 6k + 22k
-    assert pivot_bnc.forms["2035-A-SD"]["CA"] == 73000.0   # 115k - 42k
+    assert pivot_bnc.forms["2035-A-SD"]["BR"] == 42000.0   # 14k + 6k + 22k
+    assert pivot_bnc.forms["2035-B-SD"]["CA"] == 73000.0   # 115k - 42k
     assert pivot_bnc.forms["2035-B-SD"]["CP"] == 69000.0   # 73k - 4k amort
     assert pivot_bnc.forms["2035-SD"]["RES_BNC"] == 69000.0
-    assert pivot_bnc.forms["2035-E-SD"]["EZ"] == 95000.0   # 115k - (14k + 6k)
+    assert pivot_bnc.forms["2035-E-SD"]["EX"] == 95000.0   # 115k - (14k + 6k)
 
     # 4. SCI + IR (2072-S-SD + 2072-S-A1/A2, puis 2072-C-SD)
     bal_sci = [
@@ -143,8 +146,8 @@ def test_liasse_builder_all_four_regimes_2026():
     assert set(pivot_sci_s.forms.keys()) == {"2072-S-SD", "2072-S-A1-SD", "2072-S-A2-SD"}
     assert pivot_sci_s.forms["2072-S-A1-SD"]["AR5"] == 36000.0
     assert pivot_sci_s.forms["2072-S-A1-SD"]["AR16"] == 8020.0  # 4500 + 900 + 2600 + 20
-    assert pivot_sci_s.forms["2072-S-A1-SD"]["AR22"] == 22980.0  # 36000 - 8020 - 5000
-    assert pivot_sci_s.forms["2072-S-SD"]["R4"] == 22980.0
+    assert pivot_sci_s.forms["2072-S-A1-SD"]["AR23"] == 22980.0  # 36000 - 8020 - 5000
+    assert pivot_sci_s.forms["2072-S-SD"]["R5"] == 22980.0
     assert pivot_sci_s.forms["2072-S-A2-SD"]["A2_NET"] == 11490.0  # 50%
 
     pivot_sci_c, rep_sci_c = builder.build_with_report(
@@ -159,7 +162,7 @@ def test_liasse_builder_all_four_regimes_2026():
     )
     assert rep_sci_c["is_valid"] is True
     assert "2072-C-SD" in pivot_sci_c.forms
-    assert pivot_sci_c.forms["2072-C-SD"]["C5"] == 14980.0  # 22980 - 8000 amort
+    assert pivot_sci_c.forms["2072-C-SD"]["C5"] == 22980.0
 
 
 def test_edi_provider_factory_and_partner_adapter_httpx_mock():

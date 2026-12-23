@@ -88,8 +88,8 @@ def test_edificas_2027_strict_syntax_pedi_and_autack():
         syn_tdfc = validate_edifact_syntax(edi_tdfc)
         assert syn_tdfc["valid"] is True, syn_tdfc["errors"]
         assert "RFF+AUO:2027.01.TESTTDFC'" in edi_tdfc
-        assert "IND++F-IDENTIF 0000000000AANAD'" in edi_tdfc
-        assert "IND++2050      0000000000" in edi_tdfc
+        assert "IND++F-IDENTIF 2600000000AANAD'" in edi_tdfc
+        assert "IND++2050      2600000000" in edi_tdfc
 
         # 5. Signature & vérification cryptographique AUTACK RSA-2048/SHA-256 + import CR retour
         priv = subprocess.check_output(["openssl", "genrsa", "2048"], stderr=subprocess.DEVNULL).decode()

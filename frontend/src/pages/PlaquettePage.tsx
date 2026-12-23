@@ -43,7 +43,9 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
   const [drawerTarget, setDrawerTarget] = useState<{ formCode: string; zoneCode: string } | null>(null)
   const [ediModalOpen, setEdiModalOpen] = useState(false)
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string>('')
-  const [pdfPageNum, setPdfPageNum] = useState<number>(1)
+  const [pdfCode, setPdfCode] = useState<string>('')
+  const [formPages, setFormPages] = useState<Record<string, number>>({})
+  const pdfPageNum = formPages[pdfCode] || 1
   const [pdfLoading, setPdfLoading] = useState(false)
   const [sendingEdi, setSendingEdi] = useState(false)
   const [ediReceipt, setEdiReceipt] = useState<any>(null)
@@ -83,6 +85,17 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
     load(false, fy.millesime)
   }, [company.id, fy.id])
 
+  const handleDropSetAside = async (o: any) => {
+    await api.deleteEdiOverride({
+      company_id: company.id,
+      fiscal_year_id: fy.id,
+      form_code: o.form_code,
+      zone_code: o.zone_code,
+      millesime: o.millesime,
+    })
+    await load(true)
+  }
+
   const handleChangeMillesime = async (newMill: number) => {
     setSelectedMillesime(newMill)
     await load(true, newMill)
@@ -104,12 +117,6 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
       }))
       .filter((g) => g.items.length > 0)
   }, [catalog])
-
-  const orderedSelectedCodes = useMemo(() => {
-    if (!catalog) return []
-    const s = new Set(selectedCodes)
-    return catalog.forms.filter((f: any) => s.has(f.code)).map((f: any) => f.code)
-  }, [catalog, selectedCodes])
 
   const toggleCode = (code: string) => {
     setSelectedCodes((prev) => (prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]))
@@ -158,6 +165,7 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
       const res = await fetch(url)
       if (!res.ok) throw new Error('Erreur génération PDF CERFA')
       const blob = await res.blob()
+      setFormPages(JSON.parse(res.headers.get('X-Form-Pages') || '{}'))
       const objectUrl = URL.createObjectURL(blob)
       setPdfBlobUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev)
@@ -199,16 +207,8 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
   const handleJumpToFormPage = (code: string) => {
     setActiveFormCode(code)
     if (rightTab === 'RETRAITEMENTS') setRightTab('PDF')
-    if (!selectedCodes.includes(code)) {
-      const next = [...selectedCodes, code]
-      setSelectedCodes(next)
-      const nextOrdered = catalog.forms.filter((f: any) => next.includes(f.code)).map((f: any) => f.code)
-      const idx = nextOrdered.indexOf(code)
-      setPdfPageNum(idx >= 0 ? idx + 1 : 1)
-    } else {
-      const idx = orderedSelectedCodes.indexOf(code)
-      setPdfPageNum(idx >= 0 ? idx + 1 : 1)
-    }
+    setPdfCode(code)
+    if (!selectedCodes.includes(code)) setSelectedCodes([...selectedCodes, code])
   }
 
   const activeFormObj = useMemo(() => {
@@ -294,6 +294,18 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
             <span className="opacity-60">•</span>
             <span className="num">ROF {catalog.company.rof_is}</span>
           </div>
+          {catalog.form_edition && (
+            <span
+              className={`px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${
+                catalog.form_edition.status === 'OFFICIELLE'
+                  ? 'bg-pistache-50 dark:bg-pistache-500/10 border-pistache-300 dark:border-forest-700 text-pistache-900 dark:text-pistache-300'
+                  : 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+              }`}
+              title="Édition des imprimés officiels de la DGFiP utilisée pour cet exercice"
+            >
+              Imprimés DGFiP : {catalog.form_edition.label}
+            </span>
+          )}
           {effectiveMillesime < 2027 && availableMillesimes.includes(2027) && (
             <button
               type="button"
@@ -401,6 +413,25 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
         </div>
       )}
 
+      {catalog.set_aside_overrides?.length > 0 && (
+        <div className="px-4 py-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+          <div className="font-semibold">
+            Corrections manuelles non appliquées : ces cases désignent autre chose sur les imprimés officiels. Saisissez-les de nouveau si elles restent utiles.
+          </div>
+          {catalog.set_aside_overrides.map((o: any) => (
+            <div key={`${o.form_code}-${o.zone_code}-${o.millesime}`} className="flex flex-wrap items-center gap-2">
+              <span className="num">
+                {o.form_code}, ancienne case {o.former_zone} ({o.millesime}) : {o.value}
+                {o.reason && ` — ${o.reason}`}
+              </span>
+              <button type="button" onClick={() => handleDropSetAside(o)} className="underline font-semibold cursor-pointer">
+                Retirer
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* EDI-TDFC Receipt Banner if just sent */}
       {ediReceipt && (
         <div className="p-3.5 rounded-2xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-400 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -413,6 +444,11 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
               <div className="text-[11px] text-[#5c7361] dark:text-slate-300">
                 {ediReceipt.form_code}. Le dépôt se fait par votre partenaire EDI.
               </div>
+              {ediReceipt.warnings?.length > 0 && (
+                <ul className="mt-1.5 list-disc pl-4 text-[11px] text-amber-800 dark:text-amber-300">
+                  {ediReceipt.warnings.map((w: string) => <li key={w}>{w}</li>)}
+                </ul>
+              )}
             </div>
           </div>
           <button

@@ -9,16 +9,6 @@ backend/data/**
 !backend/data/edi/edificas_tva_2027.json
 # Millésimes livrés, un par un : un fichier ajouté sur ce poste n'entre pas dans l'image. Compléter pour une nouvelle année.
 !backend/data/millesimes/202[4-8].json
-!backend/data/millesimes/202[4-8]/schemas/2033.json
-!backend/data/millesimes/202[4-8]/schemas/2035.json
-!backend/data/millesimes/202[4-8]/schemas/2050_2059.json
-!backend/data/millesimes/202[4-8]/schemas/2065.json
-!backend/data/millesimes/202[4-8]/schemas/2072.json
-!backend/data/millesimes/2031/schemas/2033.json
-!backend/data/millesimes/2031/schemas/2035.json
-!backend/data/millesimes/2031/schemas/2050_2059.json
-!backend/data/millesimes/2031/schemas/2065.json
-!backend/data/millesimes/2031/schemas/2072.json
 # Après les exceptions ci-dessus : ces règles l'emportent toujours
 **/__pycache__
 **/.pytest_cache

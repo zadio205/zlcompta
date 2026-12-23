@@ -66,6 +66,14 @@ def main_owner(company: Company) -> tuple[str, float]:
     return best_name, best_pct
 
 
+def tax_regime_flags(regime: Optional[str], tax_system: Optional[str]) -> dict:
+    """Indicateurs 0 ou 1 lus par les cases de la liasse réservées à un régime."""
+    return {
+        "regime_ir": float((tax_system or "IS").strip().upper() != "IS"),
+        "regime_normal": float((regime or "").strip().upper() == "REEL_NORMAL"),
+    }
+
+
 def company_legal_context(db: Session, company: Company) -> dict:
     """Mentions d'identité reprises dans la liasse. Une donnée absente est signalée, pas inventée."""
     name, pct = main_owner(company)
@@ -75,4 +83,5 @@ def company_legal_context(db: Session, company: Company) -> dict:
         "capital_social": float(company.capital_social or 0.0),
         "subsidiaries_note": "Aucune filiale renseignée dans le dossier",
         "accountant_name": accountant_display_name(db, company) or "À renseigner",
+        **tax_regime_flags(company.tax_regime, company.tax_system),
     }
