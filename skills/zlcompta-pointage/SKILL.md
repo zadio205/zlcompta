@@ -26,7 +26,7 @@ Si le connecteur est absent, dis-le et arrête-toi : ne travaille pas de mémoir
   `rapprochement_bancaire(seulement_non_rapprochees=false, limite=500)`. Cette liste couvre toutes les années et toutes les banques :
   garde celles du compte (`compte_banque`, s'il est renvoyé) et antérieures ou égales à la date d'arrêté. Ignore celles qui sont `en_cours`.
   Aucune opération et aucun fichier : demande le relevé.
-- **Comptabilité** : `grand_livre(compte_prefixe="512000", limite_mouvements=500)` pour le solde à la date d'arrêté, puis le même appel avec
+- **Comptabilité** : `grand_livre(compte_prefixe=<compte de banque choisi, ex. "512100">, limite_mouvements=500)` pour le solde à la date d'arrêté, puis le même appel avec
   `non_pointees_seulement=true` pour les lignes à pointer. `tronque: true` : annonce que l'analyse est partielle et ne conclus pas.
 
 Sens : une **entrée** d'argent est positive au relevé et au **débit** du 512 ; une sortie est négative et au **crédit**.
