@@ -4,11 +4,13 @@
 // (dans le workflow GitHub Actions). Par défaut : GitHub Pages du dépôt.
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
-const appVersion = JSON.parse(
-  readFileSync(new URL('../frontend/package.json', import.meta.url), 'utf8'),
-).version;
+// Version écrite par scripts/generate.mjs (dernière Release GitHub), repli sur package.json.
+const readJson = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url), 'utf8'));
+const appVersion = existsSync(new URL('./src/generated/meta.json', import.meta.url))
+  ? readJson('./src/generated/meta.json').version
+  : readJson('../frontend/package.json').version;
 
 const site = process.env.DOCS_SITE || 'https://zadio205.github.io';
 // Mettre DOCS_BASE à « / » pour un domaine dédié (ex. docs.mondomaine.fr).
