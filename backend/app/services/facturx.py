@@ -269,7 +269,8 @@ def _checked_request(db: Session, company: Company, req: FacturXCreateRequest) -
     return req
 
 
-def create_facturx_invoice(db: Session, company_id: int, req: FacturXCreateRequest) -> FacturXInvoice:
+def create_facturx_invoice(db: Session, company_id: int, req: FacturXCreateRequest, *, commit: bool = True) -> FacturXInvoice:
+    """Avec `commit=False`, l'appelant enregistre lui-même la facture et ce qui en dépend, en une seule fois."""
     # Un double clic ne doit pas enregistrer la facture deux fois : verrou gardé jusqu'à l'enregistrement final
     take_write_lock(db, company_id)
     company = db.query(Company).filter(Company.id == company_id).first()
@@ -339,7 +340,7 @@ def create_facturx_invoice(db: Session, company_id: int, req: FacturXCreateReque
             "profile": req.profile,
         },
     )
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(inv)
     return inv
 

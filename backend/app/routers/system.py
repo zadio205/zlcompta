@@ -59,7 +59,7 @@ def _app_version() -> str:
     for path in (Path(bundled) / "VERSION", Path(bundled).parent / "VERSION") if bundled else ():
         if path.is_file():
             return path.read_text(encoding="ascii").strip()
-    return "0.0.2"
+    return "0.0.4"
 
 
 APP_VERSION = _app_version()

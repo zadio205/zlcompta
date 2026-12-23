@@ -2,6 +2,7 @@
 import re
 import threading
 import time
+from datetime import date
 
 import pytest
 from fastapi import HTTPException
@@ -11,9 +12,9 @@ from starlette.testclient import TestClient as StarletteClient
 from app.database import Base, SessionLocal, upkeep
 from app.main import app
 from app.mcp_server.server import build_http_app
-from app.models import Account, CommercialDoc, Company, EdiTransmission, FacturXInvoice, GedDocument, JournalEntry, RevisionCycle
+from app.models import Account, BankTransaction, CommercialDoc, Company, EdiTransmission, FacturXInvoice, GedDocument, JournalEntry, RevisionCycle
 from app.routers import edi_edificas, edi_gateway
-from app.services import facturx
+from app.services import banking, crm_billing, facturx
 from app.services.dossier_lifecycle import _STILL_WRITTEN
 
 from helpers import SALE, new_company, post_entry, random_siren
@@ -87,21 +88,65 @@ def test_a_failure_after_booking_leaves_no_entry(client, dossier, monkeypatch):
     assert _count(cid, FacturXInvoice, JournalEntry) == [0, 0]
 
 
-def test_a_double_click_bills_a_quote_once(client, dossier, monkeypatch):
-    cid, fy = dossier
+def _slow_after(monkeypatch, module, name):
+    """Laisse à la seconde demande le temps de passer juste après cette étape : le verrou doit encore tenir."""
+    real = getattr(module, name)
+
+    def slow(*args, **kwargs):
+        result = real(*args, **kwargs)
+        time.sleep(0.3)
+        return result
+
+    monkeypatch.setattr(module, name, slow)
+
+
+def _quote(client, cid, fy):
     base = f"/api/companies/{cid}/v3/crm"
     party = client.post(f"{base}/third-parties", json={"code_aux": "C1", "name": "Dupont", "address": "2 rue du Port", "postal_code": "69002", "city": "Lyon"}).json()["id"]
     quote = client.post(f"{base}/documents", json={
         "fiscal_year_id": fy["id"], "third_party_id": party, "doc_type": "DEVIS", "doc_number": "D-1", "issue_date": "2025-03-01",
         "due_date": "2025-04-01", "description": "Mission", "amount_ht": 1000.0}).json()["id"]
-    _slow_check(monkeypatch)
-    answers = _together(*[lambda: client.post(f"{base}/documents/{quote}/convert")] * 2)
+    return f"{base}/documents", quote
+
+
+def test_a_double_click_bills_a_quote_once(client, dossier, monkeypatch):
+    cid, fy = dossier
+    docs, quote = _quote(client, cid, fy)
+    _slow_after(monkeypatch, crm_billing, "create_facturx_invoice")
+    answers = _together(*[lambda: client.post(f"{docs}/{quote}/convert")] * 2)
     assert sorted(r.status_code for r in answers) == [200, 400], [r.text[:200] for r in answers]
     assert _count(cid, FacturXInvoice, JournalEntry, CommercialDoc) == [1, 1, 2]
-    invoice = next(r.json()["invoice_id"] for r in answers if r.status_code == 200)
-    answers = _together(*[lambda: client.post(f"{base}/documents/{invoice}/credit-note")] * 2)
+
+
+def test_a_double_click_issues_one_credit_note(client, dossier, monkeypatch):
+    cid, fy = dossier
+    docs, quote = _quote(client, cid, fy)
+    invoice = client.post(f"{docs}/{quote}/convert").json()["invoice_id"]
+    _slow_after(monkeypatch, crm_billing, "create_journal_entry")
+    answers = _together(*[lambda: client.post(f"{docs}/{invoice}/credit-note")] * 2)
     assert sorted(r.status_code for r in answers) == [200, 400], [r.text[:200] for r in answers]
     assert _count(cid, JournalEntry, CommercialDoc) == [2, 3]
+
+
+def test_a_double_click_books_a_customer_payment_once(client, dossier, monkeypatch):
+    cid, fy = dossier
+    docs, quote = _quote(client, cid, fy)
+    invoice = client.post(f"{docs}/{quote}/convert").json()["invoice_id"]
+    with SessionLocal() as db:
+        amount = db.get(CommercialDoc, invoice).amount_ttc
+        tx = BankTransaction(
+            company_id=cid, source_channel="CSV", external_id="VIR-1", dedup_hash="vir-1", label="VIR DUPONT", suggested_account="411000",
+            booking_date=date.fromisoformat(fy["end_date"]), amount_cents=round(amount * 100))
+        db.add(tx)
+        db.commit()
+        tx_id = tx.id
+    _slow_after(monkeypatch, banking, "apply_lettrage")
+    body = {"fiscal_year_id": fy["id"], "items": [{"tx_id": tx_id, "target_account": "411000", "matched_doc_id": invoice}]}
+    answers = _together(*[lambda: client.post(f"/api/companies/{cid}/banking/transactions/book-batch", json=body)] * 2)
+    assert [r.status_code for r in answers] == [200, 200], [r.text[:200] for r in answers]
+    assert _count(cid, JournalEntry) == [2]  # la facture et un seul règlement
+    with SessionLocal() as db:
+        assert db.get(BankTransaction, tx_id).reconciled
 
 
 def test_an_assistant_cannot_change_an_archived_dossier(client, dossier):

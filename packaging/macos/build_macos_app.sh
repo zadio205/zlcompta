@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_NAME="ZLCompta"
-APP_VERSION="${ZLCOMPTA_VERSION:-0.0.2}"
+APP_VERSION="${ZLCOMPTA_VERSION:-0.0.4}"
 ARCH="$(uname -m)"
 
 # Distribution sans avertissement (compte Apple Developer requis) :
@@ -30,7 +30,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --version)
       if [[ $# -lt 2 ]]; then
-        echo "Erreur: --version requiert une valeur (ex: --version 0.0.2)" >&2
+        echo "Erreur: --version requiert une valeur (ex: --version 0.0.4)" >&2
         exit 1
       fi
       APP_VERSION="$2"

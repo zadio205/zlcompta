@@ -76,7 +76,7 @@ cd backend && .venv/bin/python -m pytest -q
 ## Build macOS (`.app` + `.dmg`)
 
 ```bash
-./packaging/macos/build_macos_app.sh --version 0.0.3
+./packaging/macos/build_macos_app.sh --version 0.0.4
 ```
 
 Génère `dist/ZLCompta.app`, `dist/ZLCompta-<version>-macOS-arm64.dmg` et `dist/ZLCompta-<version>-macOS-arm64.dmg.sha256` prêts à joindre à une GitHub Release.
@@ -86,7 +86,7 @@ Génère `dist/ZLCompta.app`, `dist/ZLCompta-<version>-macOS-arm64.dmg` et `dist
 Sur un PC Windows 10/11 x64 avec Python 3.12, Node.js 20+ et Inno Setup 6+ (`winget install JRSoftware.InnoSetup`) :
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Version 0.0.3
+powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Version 0.0.4
 ```
 
 Génère `dist\ZLCompta-<version>-Windows-x64-Setup.exe` et son `.sha256`. Sans PC Windows : le workflow GitHub Actions **Installeur Windows** construit l'installeur à chaque tag `v*` et le joint automatiquement à la release (ou à la demande via *Actions → Installeur Windows → Run workflow*).

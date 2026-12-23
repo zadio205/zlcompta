@@ -1,6 +1,9 @@
 """Tests des routes système de production (infos, sauvegarde .zip/.db, restauration, démo à la demande)."""
 import io
+import json
 import zipfile
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -12,7 +15,8 @@ def test_system_info_and_backups():
         assert info.status_code == 200
         data = info.json()
         assert data["app"] == "ZLCompta"
-        assert data["version"] == "0.0.2"
+        package = Path(__file__).resolve().parents[2] / "frontend" / "package.json"
+        assert data["version"] == json.loads(package.read_text(encoding="utf-8"))["version"]
         assert data["db_size_bytes"] > 0
 
         # Création d'un instantané local
