@@ -20,6 +20,9 @@ def _regex(pattern: str) -> re.Pattern:
             out, i = out + ".*", i + 2
         elif pattern[i] == "*":
             out, i = out + "[^/]*", i + 1
+        elif pattern[i] == "[":
+            end = pattern.index("]", i) + 1
+            out, i = out + pattern[i:end], end
         else:
             out, i = out + re.escape(pattern[i]), i + 1
     return re.compile(out)
@@ -45,7 +48,8 @@ def _in_image(path: str) -> bool:
     [
         "dossiers/1_SARL/ged/facture.pdf", "documents_ia/note.pdf", "ged/a.pdf", "backups/sauvegarde.zip", "logs/zlcompta.log",
         "tls/serveur.key", "tls/serveur.crt", "zlcompta.db", "zlcompta.db-wal", "zlcompta.db-shm", ".edi_master.key",
-        "code-premier-demarrage.txt", "edi/declaration-client.edi", "millesimes/secret.key", "dossier_ajoute_plus_tard/client.txt",
+        "code-premier-demarrage.txt", "edi/declaration-client.edi", "millesimes/secret.key", "millesimes/2029.json",
+        "millesimes/notes.json", "millesimes/2026/note-client.json", "millesimes/2026/schemas/client.json", "dossier_ajoute_plus_tard/client.txt",
     ],
 )
 def test_client_data_stays_out_of_the_image(path):

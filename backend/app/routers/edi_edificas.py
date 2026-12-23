@@ -22,6 +22,7 @@ from ..auth.context import current_user
 from ..database import get_db
 from ..models import Company, EdiConfiguration, EdiSoftwareProfile, EdiTransmission
 from ..schemas import ApiModel
+from ..services.dossier_lifecycle import refuse_if_archived
 from ..services.edi.adapters import EdiAdapterTransportError, EdiDepositUnconfirmed, resolve_edi_adapter
 from ..services.edi.autack import parse_edi_return_interchange
 from ..services.edi.crypto import encrypt_secret
@@ -454,6 +455,7 @@ def api_send_edificas(
     db: Session = Depends(get_db),
 ):
     """Contrôle, génère le fichier `.edi` EDIFICAS et transmet au partenaire configuré (jedeclare.com / Net-Déclaration)."""
+    refuse_if_archived(db, req.company_id)
     cfg, _scope = _resolve_active_config(db, req.company_id)
     flow_u = (req.flow_type or "TDFC").strip().upper()
 

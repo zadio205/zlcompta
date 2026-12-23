@@ -7,7 +7,8 @@
 backend/data/**
 !backend/data/edi/Cle_publique_DGFiP_PEDI.pem
 !backend/data/edi/edificas_tva_2027.json
-!backend/data/millesimes/**
+# Millésimes livrés, un par un : un fichier ajouté sur ce poste n'entre pas dans l'image. Compléter pour une nouvelle année.
+!backend/data/millesimes/202[4-8].json
 # Après les exceptions ci-dessus : ces règles l'emportent toujours
 **/__pycache__
 **/.pytest_cache

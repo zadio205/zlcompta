@@ -14,7 +14,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..models import BankConnection, BankTransaction, Company, EdiTransmission, EntryLine, FiscalYear, JournalEntry, LabAssessment, RevisionCycle, TaxFormAdjustment
-from ..database import create_unique_index, create_validated_num_index, engine
+from ..database import create_unique_index, create_validated_num_index, engine, upkeep
 from .accounting import renumber_duplicate_entries
 from .cabinet import is_demo_company
 from .edi.transmission_status import LEGACY_FAKE_STATUSES, STATUS_GENERATED
@@ -95,12 +95,16 @@ def remove_empty_duplicates(db: Session) -> None:
     Deux fiches remplies différemment sont conservées : le contrôle des données les signale.
     """
     for model, keys, content, index_name in _ONE_ROW_PER_KEY:
+        doubles = []
         for rows in _duplicate_groups(db, model, keys):
             seen = {()} if any(content(r) for r in rows) else set()
             for row in rows:
                 if content(row) in seen:
-                    db.delete(row)
+                    doubles.append(row)
                 seen.add(content(row))
+        with upkeep(db):  # fait au démarrage : un dossier archivé ne doit pas l'empêcher
+            for row in doubles:
+                db.delete(row)
         db.commit()
         with engine.connect() as conn:
             create_unique_index(conn, index_name, model.__tablename__, ", ".join(keys))
@@ -231,7 +235,7 @@ def run_checkup(db: Session, *, clean: bool = False, company_id: Optional[int] =
         query = query.filter(Company.id == company_id)
     dossiers = []
     for company in query.all():
-        if is_demo_company(company):
+        if is_demo_company(company) or company.archived_at:  # lecture seule : contrôlé une fois désarchivé
             continue
         items = _check_company(db, company, clean)
         if not items:

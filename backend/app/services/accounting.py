@@ -472,7 +472,7 @@ def vat_amount(amount_ht: float, rate: float) -> float:
     return float(exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
-def create_guided_invoice_entry(db: Session, company_id: int, data: GuidedInvoiceCreate) -> JournalEntry:
+def create_guided_invoice_entry(db: Session, company_id: int, data: GuidedInvoiceCreate, *, commit: bool = True) -> JournalEntry:
     amount_ht = round(data.amount_ht, 2)
     tva_amount = vat_amount(amount_ht, data.tva_rate)
     ttc = round(amount_ht + tva_amount, 2)
@@ -559,7 +559,7 @@ def create_guided_invoice_entry(db: Session, company_id: int, data: GuidedInvoic
         source="MANUEL",
         lines=lines,
     )
-    return create_journal_entry(db, company_id, payload)
+    return create_journal_entry(db, company_id, payload, commit=commit)
 
 
 def _refuse_closed_lettrage(db: Session, lines: List[EntryLine]) -> None:

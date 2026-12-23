@@ -12,14 +12,26 @@ from datetime import date, datetime
 from pathlib import Path
 
 from fastapi import HTTPException
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, inspect, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from .. import database as _db_mod
 from ..actor import current_actor_name
 from ..database import guards_lifted, take_write_lock
-from ..models import AuditChainBlock, Company, DossierDeletion, EntryLine, FiscalYear, GedDocument, JournalEntry, McpCallLog
+from ..models import (
+    AuditChainBlock,
+    AuditChainHead,
+    Company,
+    DossierAccess,
+    DossierDeletion,
+    EdiTransmission,
+    EntryLine,
+    FiscalYear,
+    GedDocument,
+    JournalEntry,
+    McpCallLog,
+)
 from .dossier_backup import _delete_company_rows, build_dossiers_backup_zip
 from .paf import append_audit_block
 from .storage import get_selection_backups_dir, resolve_ged_path
@@ -30,6 +42,8 @@ RETENTION_YEARS = 10
 ARCHIVED = "Ce dossier est archivé, donc en lecture seule. Désarchivez-le pour le modifier."
 _READ_ONLY_ALLOWED = re.compile(r"/api/companies/\d+(/unarchive)?/?")
 _DOSSIER_PATH = re.compile(r"/api/companies/(\d+)(/|$)")
+# Traces et droits d'accès : tout le reste d'un dossier archivé est figé, y compris les tables ajoutées plus tard
+_STILL_WRITTEN = (AuditChainBlock, AuditChainHead, DossierAccess, DossierDeletion, McpCallLog)
 # Calculs et éditions demandés en POST : ils ne modifient rien
 _READS_BY_POST = re.compile(r"/api/companies/\d+/(?!.*import).*(preview|pdf|export|simulate|download)[^/]*/?")
 
@@ -52,15 +66,28 @@ def archived_refusal(db: Session, method: str, path: str) -> str | None:
     return ARCHIVED if archived else None
 
 
+def refuse_if_archived(db: Session, company_id: int) -> None:
+    """À appeler avant un envoi à l'extérieur : le refus à l'enregistrement arriverait trop tard."""
+    if db.execute(select(Company.archived_at).where(Company.id == company_id)).scalar():
+        raise HTTPException(status_code=409, detail=ARCHIVED)
+
+
 @event.listens_for(Session, "before_flush")
 def _keep_archived_books(session, _context, _instances) -> None:
     """Même règle pour l'assistant IA, le serveur MCP et les routes qui reçoivent le dossier autrement que dans l'adresse."""
+    if session.info.get("upkeep"):
+        return
     touched, entries = set(), set()
     for obj in (*session.new, *(o for o in session.dirty if session.is_modified(o)), *session.deleted):
-        if isinstance(obj, (JournalEntry, FiscalYear, GedDocument)):
-            touched.add(obj.company_id)
-        elif isinstance(obj, EntryLine):
+        if isinstance(obj, EntryLine):
             entries.add(obj.entry_id)  # vide pour une écriture nouvelle, déjà comptée
+        elif isinstance(obj, Company):
+            if not inspect(obj).attrs.archived_at.history.has_changes():  # archiver et désarchiver restent possibles
+                touched.add(obj.id)
+        elif isinstance(obj, EdiTransmission) and inspect(obj).persistent and obj not in session.deleted:
+            continue  # la réponse de l'administration à une déclaration déjà envoyée doit être enregistrée
+        elif not isinstance(obj, _STILL_WRITTEN):
+            touched.add(getattr(obj, "company_id", None))
     touched.discard(None)
     entries.discard(None)
     if not touched and not entries:

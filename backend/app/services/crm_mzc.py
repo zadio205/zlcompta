@@ -26,6 +26,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy.orm import Session
 
+from ..database import upkeep
 from ..models import (
     CommercialDoc,
     Company,
@@ -101,11 +102,9 @@ def ensure_default_stages(db: Session, company_id: int) -> List[CrmPipelineStage
     )
     if stages:
         return stages
-    created = []
-    for st in DEFAULT_PIPELINE_STAGES:
-        row = CrmPipelineStage(company_id=company_id, **st)
-        db.add(row)
-        created.append(row)
+    created = [CrmPipelineStage(company_id=company_id, **st) for st in DEFAULT_PIPELINE_STAGES]
+    with upkeep(db):
+        db.add_all(created)
     db.commit()
     for row in created:
         db.refresh(row)

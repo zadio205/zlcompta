@@ -15,7 +15,7 @@ from typing import List, Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, lazyload
 from ..actor import current_actor_name
-from ..database import take_write_lock
+from ..database import upkeep, take_write_lock
 from ..models import Account, AccountRevisionState, EntryLine, FiscalYear, GedDocument, JournalEntry, RevisionCycle
 from ..schemas import CutoffCreateRequest, JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry, release_lettrage
@@ -120,28 +120,29 @@ def _ensure_cycles(db: Session, company_id: int, fiscal_year_id: int) -> List[Re
     if existing:
         by_code = {c.cycle_code: c for c in existing}
         dirty = False
-        for code, label, prefixes in DEFAULT_CYCLES:
-            c = by_code.get(code)
-            if c:
-                if c.account_prefixes != prefixes:
-                    c.account_prefixes = prefixes
+        with upkeep(db):
+            for code, label, prefixes in DEFAULT_CYCLES:
+                c = by_code.get(code)
+                if c:
+                    if c.account_prefixes != prefixes:
+                        c.account_prefixes = prefixes
+                        dirty = True
+                    if c.label != label:
+                        c.label = label
+                        dirty = True
+                else:
+                    new_c = RevisionCycle(
+                        company_id=company_id,
+                        fiscal_year_id=fiscal_year_id,
+                        cycle_code=code,
+                        label=label,
+                        account_prefixes=prefixes,
+                        status="A_REVISER",
+                        guide_json=json.dumps(_default_guide_items(code), ensure_ascii=False),
+                    )
+                    db.add(new_c)
+                    existing.append(new_c)
                     dirty = True
-                if c.label != label:
-                    c.label = label
-                    dirty = True
-            else:
-                new_c = RevisionCycle(
-                    company_id=company_id,
-                    fiscal_year_id=fiscal_year_id,
-                    cycle_code=code,
-                    label=label,
-                    account_prefixes=prefixes,
-                    status="A_REVISER",
-                    guide_json=json.dumps(_default_guide_items(code), ensure_ascii=False),
-                )
-                db.add(new_c)
-                existing.append(new_c)
-                dirty = True
         if dirty:
             db.commit()
             existing.sort(key=lambda c: c.cycle_code)
@@ -162,8 +163,9 @@ def _ensure_cycles(db: Session, company_id: int, fiscal_year_id: int) -> List[Re
             status="A_REVISER",
             guide_json=json.dumps(_default_guide_items(code), ensure_ascii=False),
         )
-        db.add(c)
         cycles.append(c)
+    with upkeep(db):
+        db.add_all(cycles)
     db.commit()
     return cycles
 

@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from .. import database as _db_mod
 from ..auth.context import is_server_mode
 from ..auth.service import reinstate_accounts, snapshot_accounts
-from ..database import get_db
+from ..database import get_db, upkeep
 from ..migrations import SCHEMA_VERSION, open_database
 from ..models import Company, GedDocument, JournalEntry
 from ..seed import ensure_default_users, seed_demo_companies
@@ -380,7 +380,8 @@ def list_dossiers_storage(db: Session = Depends(get_db)):
 
 @router.post("/dossiers/migrate-storage")
 def trigger_migrate_dossiers_storage(db: Session = Depends(get_db)):
-    res = migrate_ged_to_dossier_layout(db)
+    with upkeep(db):
+        res = migrate_ged_to_dossier_layout(db)
     return {
         "status": "ok",
         **res,
@@ -692,9 +693,10 @@ async def restore_backup(file: UploadFile = File(...), passphrase: str = Form(de
         fresh_db = _db_mod.SessionLocal()
         try:
             ensure_default_users(fresh_db)
-            relink_moved_documents(fresh_db)  # ou d'un autre poste
-            adopt_foreign_chains(fresh_db)
-            migrate_ged_to_dossier_layout(fresh_db)
+            with upkeep(fresh_db):  # dossiers archivés compris
+                relink_moved_documents(fresh_db)  # ou d'un autre poste
+                adopt_foreign_chains(fresh_db)
+                migrate_ged_to_dossier_layout(fresh_db)
             companies_count = fresh_db.query(Company).count()
         finally:
             fresh_db.close()
