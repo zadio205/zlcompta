@@ -87,7 +87,9 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int, *, 
     xh_total_ded = round(max(0.0, -benef_compta) + adj.deductions_fiscales, 2)
     xi_avant_deficits = round(wr_total_reint - xh_total_ded, 2)
     plafond_def = round(1_000_000.0 + 0.5 * max(0.0, xi_avant_deficits - 1_000_000.0), 2)
-    xl_deficits_imputes = round(min(adj.deficits_anterieurs, max(0.0, xi_avant_deficits), plafond_def), 2)
+    # Imputation réservée à l'IS (2058-A ligne XL) : à l'IR, un déficit s'impute chez l'exploitant ou l'associé
+    deficits = adj.deficits_anterieurs if (company.tax_system or "IS").upper() == "IS" else 0.0
+    xl_deficits_imputes = round(min(deficits, max(0.0, xi_avant_deficits), plafond_def), 2)
     xn_resultat_fiscal = round(xi_avant_deficits - xl_deficits_imputes, 2)
 
     # 2. 2069-A-SD (CIR & CII — règles LF 2025)
@@ -298,7 +300,7 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int, *, 
         "adjustments": {
             "reintegrations_fiscales": adj.reintegrations_fiscales,
             "deductions_fiscales": adj.deductions_fiscales,
-            "deficits_anterieurs": adj.deficits_anterieurs,
+            "deficits_anterieurs": deficits,
             "acomptes_is_verses": adj.acomptes_is_verses,
             "depenses_cir_personnel": adj.depenses_cir_personnel,
             "depenses_cir_amort": adj.depenses_cir_amort,

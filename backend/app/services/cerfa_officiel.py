@@ -76,6 +76,7 @@ def _common_fields(company: Any, fy: Any) -> Tuple[Dict[str, Any], Dict[str, str
         "@NAME": company.name, "@ADDRESS": address, "@STREET": company.address, "@CITY": company.city,
         "@START": start.strftime("%d/%m/%Y"), "@END": end.strftime("%d/%m/%Y"), "@YEAR2": f"{end.year % 100:02d}",
         "@RS": "X" if simplified else "", "@RN": "" if simplified else "X",
+        "@IR": "" if (company.tax_system or "IS").upper() == "IS" else "X",
         "@SIRET_TEXT": siret, "@SIREN_TEXT": siren,
         "@SOFTWARE_YES": "X", "@SOFTWARE": SOFTWARE,
         "@NAME2": company.name, "@NAME3": company.name, "@ADDRESS2": address,
@@ -100,6 +101,7 @@ def _shareholders(associates: List[dict], capital: float) -> List[dict]:
             "shares": int(float(a.get("shares_count") or 0)),
             "capital": float(a.get("capital_amount") or 0.0) or round(capital * pct / 100, 2),
             "legal": _is_legal_person(name),
+            "manager": "gérant" in str(a.get("role") or "").lower(),
         })
     return rows
 
@@ -140,6 +142,25 @@ def _sci_associate_pages(rows: List[dict], values: Dict[str, dict]) -> List[Dict
     return pages
 
 
+def _income_tax_pages(rows: List[dict], own: Dict[str, Any], sole_trader: bool) -> List[Dict[str, Any]]:
+    """2031 : cadre E pour les sociétés de personnes (cinq associés par feuille), cadre F pour les entreprises individuelles."""
+    if sole_trader:
+        # À remplir au-delà de 3 000 € de cadeaux ou de 6 100 € de frais de réception (seuils imprimés au cadre F)
+        return [{"F1": own.get("F1") if float(own.get("F1") or 0.0) > 3000 else None, "F2": own.get("F2") if float(own.get("F2") or 0.0) > 6100 else None}]
+    result = float(own.get("L4B") or 0.0) - float(own.get("L4D") or 0.0)
+    pages = []
+    for start in range(0, max(len(rows), 1), 5):
+        page: Dict[str, Any] = {"F1": None, "F2": None}
+        for i, r in enumerate(rows[start:start + 5]):
+            part = round(result * r["pct"] / 100, 2)
+            page.update({
+                f"@A{i}_NAME": r["name"], f"@A{i}_GERANT": "X" if r["manager"] else "",
+                f"@A{i}_BENEFICE": max(0.0, part), f"@A{i}_DEFICIT": max(0.0, -part),
+            })
+        pages.append(page if not start else {**page, "@ONLY_PAGES": [-1]})  # feuilles suivantes : la 2031 bis seule
+    return pages
+
+
 def _form_sheets(form: str, values: Dict[str, dict], company: Any, associates: List[dict], accountant: str) -> List[Dict[str, Any]]:
     """Contenu propre à chaque formulaire ; plusieurs feuilles quand un cadre ne suffit pas."""
     own = values.get(form, {})
@@ -149,6 +170,9 @@ def _form_sheets(form: str, values: Dict[str, dict], company: Any, associates: L
         return [{**extra, **p} for p in _capital_pages(rows)]
     if form == "2072-S-A2-SD":
         return [{**extra, **p} for p in _sci_associate_pages(rows, values)]
+    if form == "2031-SD":
+        sole_trader = (company.legal_form or "").strip().upper() in ("EI", "EIRL", "MICRO", "AUTO-ENTREPRENEUR")
+        return [{**extra, **p} for p in _income_tax_pages(rows, own, sole_trader)]
     if form == "2035-SD":
         result, year = float(own.get("RES_BNC") or 0.0), float(own.get("AMORT_EXO") or 0.0)
         extra.update({
@@ -238,7 +262,7 @@ def render_official_forms(
             source = PdfReader(io.BytesIO(_pages(year))) if number else first_reader
             only = sheet.get("@ONLY_PAGES")
             for n, index in enumerate(spec["pages"]):
-                if only and n not in only:
+                if only and n not in only and n - len(spec["pages"]) not in only:
                     continue
                 page = writer.add_page(source.pages[index])
                 width, height = float(page.mediabox.width), float(page.mediabox.height)

@@ -867,7 +867,7 @@ def get_modular_schemas_dir(year: int) -> Path:
 
 def load_modular_schemas(year: int, pack_names: Optional[List[str]] = None) -> Dict[str, dict]:
     """
-    Tableaux officiels du millésime, par pack (`2033`, `2050_2059`, `2065`, `2035`, `2072`), complétés par les fichiers
+    Tableaux officiels du millésime, par pack (`2033`, `2050_2059`, `2031`, `2065`, `2035`, `2072`), complétés par les fichiers
     `millesimes/{year}/schemas/*.json` s'il y en a.
     """
     official = build_modular_schema_packs()

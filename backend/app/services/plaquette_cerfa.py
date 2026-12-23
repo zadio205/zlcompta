@@ -147,7 +147,7 @@ def _compute_form_data_map(
             ],
         },
         "PLAQUETTE-ANNEXE": legal_docs["PLAQUETTE-ANNEXE"],
-        # === 2065-SD & 2065-bis-SD / 2031-SD ===
+        # === 2065-SD & 2065-bis-SD ===
         "2065-SD": {
             "summary_value": f"Rés. fiscal {_eur(res_fisc)} • IS {_eur(is_calc['is_total'])}",
             "columns": ["Zone", "Libellé officiel DGFiP", "Montant (€)"],
@@ -170,15 +170,6 @@ def _compute_form_data_map(
                 {"code": "I1", "label": "Frais de réception / restaurant (2067-SD)", "value": adj.get("frais_reception", 0.0), "cols": [_eur(adj.get("frais_reception", 0.0))]},
                 {"code": "I2", "label": "Cadeaux de toute nature (2067-SD)", "value": adj.get("cadeaux_clients", 0.0), "cols": [_eur(adj.get("cadeaux_clients", 0.0))]},
                 {"code": "J1", "label": "Nom et adresse du comptable / OGA", "value": 0.0, "cols": [accountant_display_name(db, company) or "À renseigner"]},
-            ],
-        },
-        "2031-SD": {
-            "summary_value": f"Bénéfice BIC {_eur(res_fisc)}",
-            "columns": ["Zone", "Libellé officiel DGFiP", "Montant (€)"],
-            "rows": [
-                {"code": "310", "label": "Résultat fiscal BIC — Bénéfice", "value": max(0.0, res_fisc), "cols": [_eur(max(0.0, res_fisc))]},
-                {"code": "312", "label": "Résultat fiscal BIC — Déficit", "value": abs(min(0.0, res_fisc)), "cols": [_eur(abs(min(0.0, res_fisc)))]},
-                {"code": "314", "label": "Chiffre d'affaires net HT", "value": cr["chiffre_affaires"], "cols": [_eur(cr["chiffre_affaires"])]},
             ],
         },
         # Tableaux sans donnée dans ZLCompta : l'imprimé officiel sort vierge, à compléter à la main
@@ -388,7 +379,6 @@ def _catalog_and_values(
     ]
 
     values = {**engine_res["values"]}
-    values["2031-SD"] = {r["code"]: r["value"] for r in data_map["2031-SD"]["rows"]}
     catalog = {
         "company": {
             "id": company.id,

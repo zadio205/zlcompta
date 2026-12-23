@@ -1045,6 +1045,47 @@ def _normal_forms() -> Dict[str, dict]:
 
 
 # ---------------------------------------------------------------------------
+# BIC à l'impôt sur le revenu (2031 et 2031 bis) : l'imprimé n'a pas de code de case, ceux-ci sont propres à ZLCompta
+# ---------------------------------------------------------------------------
+def _income_tax_forms() -> Dict[str, dict]:
+    return {
+        "2031-SD": {
+            "layout": "STANDARD",
+            "columns": ["MONTANT"],
+            "summary_zone": "RES_BIC",
+            "summary_prefix": "Résultat BIC",
+            "fields": [
+                _t("DENOM", "Dénomination de l'entreprise", "COMPANY.name"),
+                _t("SIREN", "Numéro SIREN", "COMPANY.siren"),
+                _n("PROD_TOT", "Produits (calcul interne)", _c("7"), internal=True),
+                _n("CHG_TOT", "Charges hors impôt et participation (calcul interne)", _d("6", ex=("69",)), internal=True),
+                _n("REINT_TMP", "Réintégrations (calcul interne)", source="ADJ.reintegrations_fiscales", internal=True),
+                _n("DED_TMP", "Déductions (calcul interne)", source="ADJ.deductions_fiscales", internal=True),
+                _f("RES_TMP", "Résultat fiscal (calcul interne)", "PROD_TOT - CHG_TOT + REINT_TMP - DED_TMP", internal=True),
+                _f("310", "1. Résultat fiscal — bénéfice (report de 370 du 2033-B ou XN du 2058-A)", "max(0, RES_TMP)"),
+                _f("312", "1. Résultat fiscal — déficit (report de 372 du 2033-B ou XO du 2058-A)", "max(0, -RES_TMP)"),
+                _n("L2A", "2a. Revenus mobiliers exonérés de l'impôt sur le revenu (à saisir)"),
+                _n("L2B", "2b. Quote-part des frais et charges correspondants (à saisir)"),
+                _f("L2C", "2c. Revenus nets exonérés (a − b)", "L2A - L2B"),
+                _n("L2D", "2d. Revenus mobiliers soumis à l'impôt sur le revenu (à saisir)"),
+                _f("L2T", "2. Total c + d", "L2C + L2D"),
+                _f("L3B", "3. Total — colonne 1", "310", is_total=True),
+                _f("L3D", "3. Total — colonne 2", "312 + L2T", is_total=True),
+                _f("L4B", "4. Bénéfice imposable", "max(0, L3B - L3D)", is_total=True),
+                _f("L4D", "4. Déficit déductible", "max(0, L3D - L3B)", is_total=True),
+                _f("RES_BIC", "Résultat BIC imposable (calcul interne)", "L4B - L4D", internal=True),
+                _n("F1", "2031 bis F. Cadeaux de toute nature", source="ADJ.cadeaux_clients"),
+                _n("F2", "2031 bis F. Frais de réception, de restaurant et de spectacles", source="ADJ.frais_reception"),
+                _n("H1", "2031 bis H. Montant brut des salaires", _d("641")),
+            ],
+            "validation_rules": [
+                _check("2031-BEN-DEF-EXCL", "Bénéfice (ligne 4, col. 1) ou déficit (col. 2), jamais les deux", "L4B == 0 or L4D == 0"),
+            ],
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # Impôt sur les sociétés (2065) : l'imprimé n'a aucun code de case, les codes ci-dessous sont propres à ZLCompta
 # ---------------------------------------------------------------------------
 def _corporate_tax_forms() -> Dict[str, dict]:
@@ -1346,7 +1387,7 @@ def _property_forms() -> Dict[str, dict]:
 
 @lru_cache(maxsize=1)
 def _official_forms_bytes() -> bytes:
-    forms = {**_simplified_forms(), **_normal_forms(), **_corporate_tax_forms(), **_professional_forms(), **_property_forms()}
+    forms = {**_simplified_forms(), **_normal_forms(), **_income_tax_forms(), **_corporate_tax_forms(), **_professional_forms(), **_property_forms()}
     for schema in forms.values():
         schema["revision"] = SCHEMA_REVISION
     return pickle.dumps(forms)
@@ -1366,6 +1407,7 @@ SCHEMA_PACK_FORMS: Dict[str, list] = {
         "2050-SD", "2051-SD", "2052-SD", "2053-SD", "2054-SD", "2055-SD", "2056-SD", "2057-SD",
         "2058-A-SD", "2058-B-SD", "2058-C-SD", "2059-E-SD",
     ],
+    "2031": ["2031-SD"],
     "2065": ["2065-SD", "2065-bis-SD"],
     "2035": ["2035-SD", "2035-A-SD", "2035-B-SD", "2035-E-SD"],
     "2072": ["2072-S-SD", "2072-S-A1-SD", "2072-S-A2-SD", "2072-C-SD"],
@@ -1373,7 +1415,7 @@ SCHEMA_PACK_FORMS: Dict[str, list] = {
 
 
 def build_modular_schema_packs() -> Dict[str, Dict[str, dict]]:
-    """Découpe `build_default_tables_schema` en 5 fichiers modulaires : `2033`, `2050_2059`, `2065`, `2035`, `2072`."""
+    """Découpe `build_default_tables_schema` en 6 fichiers modulaires : `2033`, `2050_2059`, `2031`, `2065`, `2035`, `2072`."""
     full = build_default_tables_schema()
     return {pack: {fc: full[fc] for fc in codes if fc in full} for pack, codes in SCHEMA_PACK_FORMS.items()}
 

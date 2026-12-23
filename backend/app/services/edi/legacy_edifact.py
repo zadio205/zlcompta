@@ -69,6 +69,8 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
 
     from ..tax_forms import company_reduced_rate_cap, compute_all_tax_forms  # import tardif : tax_forms dépend indirectement de ce module
 
+    if (company.tax_system or "IS").upper() != "IS":
+        adjustments["deficits_anterieurs"] = 0.0
     adjustments["plafond_taux_reduit"] = company_reduced_rate_cap(db, company, fy)
     engine_res = evaluate_liasse_from_millesime(
         millesime_cfg=m_cfg,

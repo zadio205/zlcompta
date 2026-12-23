@@ -47,7 +47,7 @@ FORM_PAGES: Dict[str, List[tuple]] = {
     **{f"2033-{x}-SD": [("RS", i)] for i, x in enumerate("ABCDEFG")},
     "2065-SD": [("IS", 0)],
     "2065-bis-SD": [("IS", 1)],
-    "2031-SD": [("BIC", 0), ("BIC", 1)],
+    "2031-SD": [("BIC", 0), ("BIC", 1)],  # trois pages avant 2026, voir `form_pages`
     "2035-SD": [("BNC", i) for i in range(4)],
     "2035-A-SD": [("BNC_SUITE", 0)],
     "2035-B-SD": [("BNC_SUITE", 1)],
@@ -273,6 +273,8 @@ def uncoded_zones(form: str, pages: List[Page], edition: int) -> tuple:
             comb("@END", p.date_boxes("Exercice N clos le"))
         if form == "2033-B-SD":
             comb("@END", p.date_boxes("Exercice N clos le"))
+        if form in ("2033-B-SD", "2058-A-SD"):
+            put("@IR", p.right("déposé au titre de l'IR", hops=2))  # libellé, code, case à cocher
         if form in ("2033-F-SD", "2059-F-SD"):
             codes = ("901", "903", "905", "902", "904", "906") if form.startswith("2033") else ("P1", "P2", "P5", "P3", "P4", "P6")
             for key, code in zip(("@M_COUNT", "@P_COUNT", "@COUNT", "@M_SHARES", "@P_SHARES", "@SHARES"), codes):
@@ -317,6 +319,26 @@ def uncoded_zones(form: str, pages: List[Page], edition: int) -> tuple:
         comb("@SIREN", p.comb("SIREN", 9))
         put("310", p.right("1. Résultat fiscal"))
         put("312", p.right("1. Résultat fiscal", hops=2))
+        for code, label in (("L2A", "Revenus exonérés de l'impôt sur le revenu"), ("L2B", "quote-part des frais et charges correspondants"),
+                            ("L2C", "revenus nets exonérés"), ("L2D", "Revenus soumis à l'impôt sur le revenu")):
+            put(code, p.right(label, hops=2))
+        put("L2T", p.right("Total c + d"))
+        for line, label in (("L3", "3. Total"), ("L4", "4. Bénéfice imposable")):
+            put(f"{line}B", p.right(label))
+            put(f"{line}D", p.right(label, hops=2))
+        bis = len(pages) - 1  # 2031 bis
+        q = pages[bis]
+        put("F1", q.right("Cadeaux de toute nature"), bis)
+        put("F2", q.right("Frais de réception, y compris"), bis)
+        put("H1", q.right("Montant brut des salaires, abstraction faite"), bis)
+        w = q.find("Nom, prénoms, adresse")
+        row = q.cell(w["x0"] + 20, w["top"] + 4)
+        for i in range(5):
+            row = q.cell(row[0] + 20, row[3] + 5)
+            put(f"@A{i}_NAME", row, bis)
+            for hops, key in enumerate(("GERANT", None, "BENEFICE", "DEFICIT"), 1):
+                if key:
+                    put(f"@A{i}_{key}", q.next(row, hops), bis)
         put("@SOFTWARE_YES", p.right("OUI"))
         put("@SOFTWARE", p.right("indication du logiciel utilisé"))
     elif form == "2035-SD":
@@ -391,11 +413,17 @@ def uncoded_zones(form: str, pages: List[Page], edition: int) -> tuple:
     return z, combs
 
 
+def form_pages(form: str, edition: int) -> list:
+    """Pages d'un formulaire dans les PDF officiels ; la 2031 tenait sur deux pages, suivies de la 2031 bis, avant 2026."""
+    return FORM_PAGES[form] + ([("BIC", 2)] if form == "2031-SD" and edition < 2026 else [])
+
+
 def build(source: Path, edition: int, debug: Optional[Path]) -> int:
     schema, writer, page_index, positions, problems = build_default_tables_schema(), PdfWriter(), {}, {}, 0
     docs = {k: pdfplumber.open(source / f"{edition}_{name}.pdf") for k, name in SOURCES[edition].items()}
     readers = {k: PdfReader(source / f"{edition}_{name}.pdf") for k, name in SOURCES[edition].items()}
-    for form, refs in FORM_PAGES.items():
+    for form in FORM_PAGES:
+        refs = form_pages(form, edition)
         for ref in refs:
             writer.add_page(readers[ref[0]].pages[ref[1]])
             page_index[(form, ref)] = len(writer.pages) - 1

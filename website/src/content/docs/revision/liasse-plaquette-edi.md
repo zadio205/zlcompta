@@ -16,8 +16,10 @@ Le pack de formulaires dépend du régime du dossier :
 
 | Régime | Formulaires |
 |---|---|
-| BIC / IS — Réel Normal | 2065 + 2050 à 2059 |
-| BIC / IS — Réel Simplifié | 2065 + 2033-A à G |
+| IS — Réel Normal | 2065 + 2050 à 2059 |
+| IS — Réel Simplifié | 2065 + 2033-A à G |
+| BIC à l'IR — Réel Normal | 2031 et 2031 bis + 2050 à 2059 |
+| BIC à l'IR — Réel Simplifié | 2031 et 2031 bis + 2033-A à G |
 | BNC — Déclaration contrôlée | 2035-SD, A, B, E |
 | SCI — Revenus fonciers simplifiée | 2072-S, A1, A2 |
 | SCI — Revenus fonciers complète | 2072-C, A1, A2 |
@@ -26,7 +28,7 @@ Le **millésime DGFiP** fixe les barèmes et les dates d'ouverture des campagnes
 
 ## Les imprimés officiels
 
-Les formulaires 2065, 2050 à 2059, 2033, 2035 et 2072 sont imprimés sur les pages publiées par la DGFiP, éditions **2024, 2025 et 2026**. ZLCompta choisit l'édition d'après l'exercice :
+Les formulaires 2065, 2031, 2050 à 2059, 2033, 2035 et 2072 sont imprimés sur les pages publiées par la DGFiP, éditions **2024, 2025 et 2026**. ZLCompta choisit l'édition d'après l'exercice :
 
 | Exercice | Édition |
 |---|---|
@@ -36,7 +38,7 @@ Les formulaires 2065, 2050 à 2059, 2033, 2035 et 2072 sont imprimés sur les pa
 
 L'édition s'affiche en haut de l'écran Plaquette. Tant que la DGFiP n'a pas publié l'édition d'un exercice, ou que votre version de ZLCompta ne la contient pas, la dernière édition connue est utilisée et chaque page porte la mention **provisoire**.
 
-Certaines cases restent vides, car la comptabilité ne donne pas l'information : échéances à moins ou plus d'un an, part des ventes à l'exportation, plus-values des tableaux 2059-A à 2059-D, répartition par immeuble de la 2072. Complétez-les avant le dépôt. Les autres annexes (2067, 2069, 257x) gardent la mise en page de ZLCompta.
+Certaines cases restent vides, car la comptabilité ne donne pas l'information : échéances à moins ou plus d'un an, part des ventes à l'exportation, plus-values des tableaux 2059-A à 2059-D, répartition par immeuble de la 2072, revenus mobiliers de la ligne 2 de la 2031. Complétez-les avant le dépôt. Les autres annexes (2067, 2069, 257x) gardent la mise en page de ZLCompta.
 
 ## Éditer la liasse
 

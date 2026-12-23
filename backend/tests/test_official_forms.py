@@ -15,6 +15,7 @@ from app.cerfa_editions import OFFICIAL_EDITIONS, edition_for_year, form_edition
 from app.database import SessionLocal, engine
 from app.main import app
 from app.millesime_schemas import build_default_tables_schema
+from app.models import Company, TaxFormAdjustment
 from app.services.cerfa_officiel import has_official_form
 from app.services.liasse import LiasseBuilderService
 from app.services.liasse_engine import evaluate_liasse_from_millesime
@@ -97,6 +98,32 @@ def test_amounts_are_written_on_the_official_pages(client):
     assert not any("provisoire" in t for t in texts)
     catalog = client.get(f"/api/companies/{cid}/plaquette/catalog", params={"fiscal_year_id": fid}).json()
     assert catalog["form_edition"]["status"] == "OFFICIELLE" and catalog["set_aside_overrides"] == []
+
+
+@pytest.mark.parametrize("regime, table, boxes", [
+    ("REEL_SIMPLIFIE", "2033-B-SD", ("370", "372")),
+    ("REEL_NORMAL", "2058-A-SD", ("XN", "XO")),
+])
+def test_income_tax_businesses_file_the_2031(client, regime, table, boxes):
+    company = new_company(client, tax_regime=regime, tax_system="IR", legal_form="SNC")
+    cid, fid = company["id"], company["fiscal_years"][0]["id"]
+    people = [{"name": f"Associé {i}", "role": "Gérant" if i == 0 else "", "shares_pct": 50 if i == 0 else 10} for i in range(6)]
+    with SessionLocal() as db:
+        db.get(Company, cid).associates_json = json.dumps(people)
+        db.add(TaxFormAdjustment(company_id=cid, fiscal_year_id=fid, deficits_anterieurs=5000))
+        db.commit()
+        post_entry(client, cid, fid, "2025-03-10", [("512000", 20000.0), ("706000", -20000.0)])
+        pivot, report, _c, _f = LiasseBuilderService().build_from_company_db(db, cid, fid)
+        slip = compute_all_tax_forms(db, cid, fid)
+    assert report["is_valid"] and "2031-SD" in pivot.forms and "2065-SD" not in pivot.forms
+    own = pivot.forms["2031-SD"]
+    # À l'IR, le déficit antérieur ne s'impute pas dans l'entreprise
+    assert own["310"] == own["L4B"] == pivot.forms[table][boxes[0]] == slip["resultat_fiscal"] == 20000
+    assert own["312"] == own["L4D"] == pivot.forms[table][boxes[1]] == 0
+
+    texts, pages = _pdf(client, cid, fid, ["2031-SD", table])
+    assert pages[table] == 4  # 2031, 2031 bis, puis une 2031 bis pour le sixième associé
+    assert "Associé 0" in texts[1] and "10 000" in texts[1] and "Associé 5" in texts[2] and "2 000" in texts[2]
 
 
 @pytest.mark.parametrize("small_owner, turnover, reduced, tax", [

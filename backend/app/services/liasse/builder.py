@@ -1,8 +1,8 @@
 """
 Moteur générique multi-régimes `LiasseBuilderService` :
 - Couvre tous les régimes fiscaux français :
-  * REEL_SIMPLIFIE (IS / IR) -> 2033-A-SD à 2033-G-SD (+ 2065-SD / 2065-bis-SD si IS)
-  * REEL_NORMAL (IS / IR)    -> 2050-SD à 2058-C-SD, 2059-E-SD (+ 2065-SD / 2065-bis-SD si IS)
+  * REEL_SIMPLIFIE (IS / IR) -> 2033-A-SD à 2033-G-SD (+ 2065-SD / 2065-bis-SD si IS, 2031-SD si IR)
+  * REEL_NORMAL (IS / IR)    -> 2050-SD à 2058-C-SD, 2059-E-SD (+ 2065-SD / 2065-bis-SD si IS, 2031-SD si IR)
   * BNC (IR)                 -> 2035-SD, 2035-A-SD, 2035-B-SD, 2035-E-SD
   * SCI (IR / IS)            -> 2072-S-SD, 2072-S-A1-SD, 2072-S-A2-SD, 2072-C-SD (ou 2065+2033 si IS)
 - Charge automatiquement les fichiers de schémas modulaires JSON depuis
@@ -102,10 +102,10 @@ class LiasseBuilderService:
                 return ["2065", "2033"], "2033"
             return ["2072"], "2072"
         if reg == "REEL_NORMAL":
-            packs = ["2065", "2050_2059"] if ts == "IS" else ["2050_2059"]
+            packs = ["2065", "2050_2059"] if ts == "IS" else ["2031", "2050_2059"]
             return packs, "2050"
         if reg == "REEL_SIMPLIFIE":
-            packs = ["2065", "2033"] if ts == "IS" else ["2033"]
+            packs = ["2065", "2033"] if ts == "IS" else ["2031", "2033"]
             return packs, "2033"
         raise ValueError(
             f"Régime fiscal non supporté : '{regime}'. Valeurs attendues : REEL_SIMPLIFIE, REEL_NORMAL, BNC, SCI."
@@ -434,6 +434,8 @@ class LiasseBuilderService:
             else {"forfait_gestion_sci": 20.0}
         )
         adjustments["plafond_taux_reduit"] = _reduced_rate_cap(db, company, fy)
+        if (tax_system_override or company.tax_system or "IS").strip().upper() != "IS":
+            adjustments["deficits_anterieurs"] = 0.0  # à l'IR, un déficit s'impute chez l'exploitant ou l'associé
 
         target_millesime = int(millesime_override) if millesime_override else fy.millesime
         target_regime = regime_override or company.tax_regime
@@ -549,6 +551,8 @@ class LiasseBuilderService:
             else {"forfait_gestion_sci": 20.0}
         )
         adjustments["plafond_taux_reduit"] = _reduced_rate_cap(db, company, fy)
+        if (tax_system_override or company.tax_system or "IS").strip().upper() != "IS":
+            adjustments["deficits_anterieurs"] = 0.0  # à l'IR, un déficit s'impute chez l'exploitant ou l'associé
         company_ctx = {
             "name": company.name,
             "siren": company.siren,

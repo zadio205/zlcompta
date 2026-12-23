@@ -43,8 +43,10 @@ interface Props {
 }
 
 const REGIME_OPTIONS: { value: string; label: string; regime: string; taxSystem: string; sciComplete?: boolean }[] = [
-  { value: 'REEL_NORMAL:IS', label: 'BIC / IS — Réel Normal (2065 + 2050–2058)', regime: 'REEL_NORMAL', taxSystem: 'IS' },
-  { value: 'REEL_SIMPLIFIE:IS', label: 'BIC / IS — Réel Simplifié (2065 + 2033-A..G)', regime: 'REEL_SIMPLIFIE', taxSystem: 'IS' },
+  { value: 'REEL_NORMAL:IS', label: 'IS — Réel Normal (2065 + 2050–2058)', regime: 'REEL_NORMAL', taxSystem: 'IS' },
+  { value: 'REEL_SIMPLIFIE:IS', label: 'IS — Réel Simplifié (2065 + 2033-A..G)', regime: 'REEL_SIMPLIFIE', taxSystem: 'IS' },
+  { value: 'REEL_NORMAL:IR', label: 'BIC / IR — Réel Normal (2031 + 2050–2058)', regime: 'REEL_NORMAL', taxSystem: 'IR' },
+  { value: 'REEL_SIMPLIFIE:IR', label: 'BIC / IR — Réel Simplifié (2031 + 2033-A..G)', regime: 'REEL_SIMPLIFIE', taxSystem: 'IR' },
   { value: 'BNC:IR', label: 'BNC — Déclaration Contrôlée (2035-SD / A / B / E)', regime: 'BNC', taxSystem: 'IR' },
   { value: 'SCI_S:IR', label: 'SCI — Revenus Fonciers Simplifiée (2072-S / A1 / A2)', regime: 'SCI', taxSystem: 'IR', sciComplete: false },
   { value: 'SCI_C:IR', label: 'SCI — Revenus Fonciers Complète (2072-C / A1 / A2)', regime: 'SCI', taxSystem: 'IR', sciComplete: true },

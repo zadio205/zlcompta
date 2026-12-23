@@ -63,6 +63,10 @@ def review_liasse(db: Session, company_id: int, fiscal_year_id: int) -> dict:
     if result is not None and taxes["resultat_fiscal"] > 0 and abs(result - taxes["resultat_fiscal"]) >= 1:
         point("RESULTAT_FISCAL", "Résultat fiscal différent entre la 2058-A et le calcul de l'impôt.", case_2058a=result, calcul=taxes["resultat_fiscal"])
 
+    movable, typed = -solde("76"), cell("2031-SD", "L2T")
+    if typed == 0 and movable >= 1:
+        point("REVENUS_MOBILIERS_2031", "Produits financiers à examiner : les revenus mobiliers se déduisent en ligne 2 de la 2031, à saisir.", comptes_76=movable)
+
     assets = {r["code"]: r["value"] for f in taxes["forms"] if f["code"] == "2054-2059" for r in f["lines"]}
     for code, label, booked in (("2054", "brut", solde("20", "21")), ("2055", "amortissements", -solde("28"))):
         if abs(assets[code] - booked) >= 1:
