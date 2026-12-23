@@ -124,7 +124,7 @@ def _serialize_config(
     prof: Optional[EdiSoftwareProfile] = None,
 ) -> dict:
     sw_dict = {
-        "editor_name": (prof.editor_name if prof and prof.editor_name else "ZLCOMPTA SAS"),
+        "editor_name": (prof.editor_name if prof and prof.editor_name else "ZL"),
         "software_name": (prof.software_name if prof and prof.software_name else "ZLCompta"),
         "software_version": (prof.software_version if prof and prof.software_version else "300"),
         "software_revision": (prof.software_revision if prof and prof.software_revision else "01"),
@@ -307,7 +307,7 @@ def api_upsert_edi_config(
             prof = EdiSoftwareProfile(company_id=req.company_id)
             db.add(prof)
         if req.editor_name is not None:
-            prof.editor_name = req.editor_name.strip() or "ZLCOMPTA SAS"
+            prof.editor_name = req.editor_name.strip() or "ZL"
         if req.software_name is not None:
             prof.software_name = req.software_name.strip() or "ZLCompta"
         if req.software_version is not None:

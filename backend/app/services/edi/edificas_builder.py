@@ -109,7 +109,7 @@ def _resolve_software_profile(db: Session, company_id: int) -> dict:
         )
     if not prof:
         return {
-            "editor_name": "ZLCOMPTA SAS",
+            "editor_name": "ZL",
             "software_name": "ZLCompta",
             "software_version": "300",
             "software_revision": "01",
@@ -118,7 +118,7 @@ def _resolve_software_profile(db: Session, company_id: int) -> dict:
             "test_indicator": True,
         }
     return {
-        "editor_name": prof.editor_name or "ZLCOMPTA SAS",
+        "editor_name": prof.editor_name or "ZL",
         "software_name": prof.software_name or "ZLCompta",
         "software_version": prof.software_version or "300",
         "software_revision": prof.software_revision or "01",

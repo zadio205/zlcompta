@@ -27,7 +27,7 @@ AppId={{6F1E9C2A-3B7D-4C5E-9A10-2D8F4B6C7E31}
 AppName=ZLCompta
 AppVersion={#AppVersion}
 AppVerName=ZLCompta {#AppVersion}
-AppPublisher=ZLCompta
+AppPublisher=ZL
 AppPublisherURL=https://github.com/zadio205/zlcompta
 AppSupportURL=https://github.com/zadio205/zlcompta/issues
 AppUpdatesURL=https://github.com/zadio205/zlcompta/releases
@@ -52,6 +52,7 @@ CloseApplications=yes
 RestartApplications=no
 LicenseFile=..\..\LICENSE
 VersionInfoVersion={#AppVersion}
+VersionInfoCompany=ZL
 VersionInfoProductName=ZLCompta
 VersionInfoDescription=ZLCompta - Suite Comptable & Fiscale
 

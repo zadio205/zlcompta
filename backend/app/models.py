@@ -748,7 +748,7 @@ class EdiSoftwareProfile(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True, index=True)
-    editor_name = Column(String(100), nullable=False, default="ZLCOMPTA SAS")
+    editor_name = Column(String(100), nullable=False, default="ZL")
     software_name = Column(String(100), nullable=False, default="ZLCompta")
     software_version = Column(String(20), nullable=False, default="300")
     software_revision = Column(String(20), nullable=False, default="01")
