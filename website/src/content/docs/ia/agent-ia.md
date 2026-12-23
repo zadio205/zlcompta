@@ -10,7 +10,19 @@ Le bouton **Agent IA** de la barre du haut ouvre un copilote qui lit et agit sur
 
 ## Actions rapides
 
-Audit des anomalies bloquantes, cadrage TVA & CA3, synthèse bilan & SIG, statut banque & suspens, portefeuille cabinet, lettrage automatique 401/411.
+Lettrage clients et fournisseurs, pointage de la banque, saisie en lot de la GED, révision complète, points en suspens et email au client, pré-contrôle du bilan et de la liasse, audit des anomalies, cadrage TVA et CA3.
+
+## Missions : lettrage et pointage
+
+Demandez « Lettre les clients » ou « Pointe la banque », ou utilisez les boutons.
+
+1. **ZLCompta calcule** et classe les cas : *certains*, *à confirmer*, *à vérifier*. Le modèle d'IA ne calcule rien.
+2. **Le modèle connecté explique** le résultat. Si son texte contient un nombre absent du calcul, ou annonce que c'est déjà fait, ZLCompta affiche son propre résumé à la place.
+3. **Vous validez.** Les cas certains sont cochés d'avance, les cas à confirmer jamais. Rien n'est enregistré avant votre clic, et la validation est inscrite dans la piste d'audit.
+
+Pour le pointage, importez d'abord le relevé dans le module **Banque**, puis donnez la date et le solde qui figurent sur le relevé. ZLCompta affiche l'état de rapprochement et l'écart exact. Les opérations absentes de la comptabilité sont listées, mais ne sont pas saisies.
+
+Ces missions fonctionnent aussi sans modèle connecté. Un exercice clôturé n'est jamais modifié.
 
 ## Choisir le modèle
 

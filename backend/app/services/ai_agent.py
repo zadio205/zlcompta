@@ -53,7 +53,7 @@ from .accounting import (
 )
 from .crm_billing import lookup_siren_insee
 from .edi.crypto import decrypt_secret, encrypt_secret
-from .imports_mass import auto_lettrage_mass
+from . import missions
 from .revision import post_revision_od_for_account
 from .revision_pro import (
     compute_company_anomalies,
@@ -1544,9 +1544,11 @@ def _execute_agent_tool(
         return out
 
     if tool_name == "run_auto_lettrage":
-        res = auto_lettrage_mass(db, company.id, fy.id)
-        ui_actions.append({"type": "REFRESH_DATA"})
-        return {"ok": True, **res}
+        # Le nom et la description de l'outil restent ceux sur lesquels le modèle local a été entraîné ;
+        # l'outil ne lettre plus en masse : il analyse, et l'utilisateur valide.
+        res = missions.lancer_lettrage(db, company, fy, args.get("comptes") or ())
+        ui_actions.extend(missions.actions_ecran(res))
+        return missions.resultat_pour_modele(res)
 
     if tool_name == "create_bank_rule":
         kw = str(args.get("keyword") or "").strip()
@@ -2123,7 +2125,7 @@ def _run_builtin_deterministic_agent(
         lines.append(f"- Solde CA3 à décaisser : **{_eur(tva.get('tva_a_decaisser_ca3'))}** (Crédit TVA : {_eur(tva.get('credit_tva_ca3'))})")
     elif any(k in low for k in ("lettrage", "lettrer")):
         res = _call("run_auto_lettrage")
-        lines.append(f"**Lettrage automatique exécuté** : **{res.get('matched_pairs', 0)} paire(s)** lettrées ({res.get('matched_lines', 0)} lignes) pour un total de **{_eur(res.get('matched_amount'))}** ✓")
+        lines.append(missions.texte_final(res) if res.get("mission") else str(res.get("error") or "Lettrage impossible."))
     elif any(k in low for k in ("banque", "trésorerie", "tresorerie", "suspens", "rapproch")):
         bk = _call("get_bank_status")
         lines.append(f"**Situation Bancaire** : **{bk.get('unreconciled_count', 0)} mouvement(s) en suspens**, {bk.get('rules_count', 0)} règle(s) active(s).")
@@ -2176,6 +2178,67 @@ def _run_builtin_deterministic_agent(
     return "\n".join(lines), tools_trace, ui_actions
 
 
+def _mission_turn(
+    db: Session,
+    company: Company,
+    fy: FiscalYear,
+    mission: dict,
+    user_message: str,
+    cfg: AiProviderConfig,
+    base_url: str,
+    api_key: str,
+    model: str,
+) -> dict:
+    """ZLCompta exécute la mission ; le modèle connecté, s'il y en a un, ne fait qu'expliquer le résultat."""
+    if mission["type"] == missions.LETTRAGE:
+        outil, args = "run_auto_lettrage", {"comptes": mission["comptes"]}
+        res = missions.lancer_lettrage(db, company, fy, mission["comptes"])
+    else:
+        outil = "mission_pointage"
+        args = {"compte": mission["compte"], "date_arrete": str(mission["date_arrete"] or ""), "solde_cents": mission["solde"]}
+        res = missions.lancer_pointage(db, company, fy, mission["compte"], mission["date_arrete"], mission["solde"])
+
+    explication, raison = "", ""
+    if res["statut"] in ("A_VALIDER", "RIEN_A_VALIDER") and model:
+        db.commit()  # le modèle local peut répondre lentement : aucune transaction ne reste ouverte pendant ce temps
+        endpoint = base_url if cfg.provider_type != "ollama" else f"{base_url.removesuffix('/v1')}/api/chat"
+        try:
+            texte = _clean_llm_reply(_completion_simple(
+                cfg.provider_type, base_url, api_key, model, missions.consigne_explication(res, user_message),
+                timeout=_llm_timeout(endpoint), temperature=float(cfg.temperature or 0.2), max_tokens=700,
+            ))
+            if missions.explication_fiable(texte, res):
+                explication = texte
+            else:
+                raison = "explication du modèle écartée : elle ne correspondait pas au résultat calculé"
+        except Exception as exc:
+            raison = f"modèle indisponible : {str(exc)[:90]}"
+        if raison:
+            logger.warning("Mission %s : %s", mission["type"], raison)
+    out = {
+        "reply": missions.texte_final(res, explication),
+        "provider_type": cfg.provider_type,
+        "model_used": model if explication else "zlcompta-local-agent",
+        "mode": "LIVE_LLM" if explication else "BUILTIN_FALLBACK",
+        "tools_used": [{"tool": outil, "args": args, "result": missions.resultat_pour_modele(res)}],
+        "ui_actions": missions.actions_ecran(res),
+    }
+    if raison:
+        out["fallback_reason"] = raison
+    return out
+
+
+def _verifier_annonce_mission(reply: str, trace: List[dict]) -> str:
+    """Le modèle a lancé lui-même une mission : il ne doit pas annoncer comme fait ce qui attend une validation."""
+    res = next((t["result"] for t in reversed(trace) if isinstance(t.get("result"), dict) and t["result"].get("mission")), None)
+    if not res:
+        return reply
+    if missions.annonce_un_enregistrement(reply):
+        exact = missions.texte_final(res)
+        return exact if len(trace) == 1 else f"{reply}\n\n**Précision de ZLCompta**\n\n{exact}"
+    return missions.texte_final(res, reply)
+
+
 def run_ai_agent_turn(
     db: Session,
     company_id: Optional[int],
@@ -2200,8 +2263,13 @@ def run_ai_agent_turn(
     sys_prompt = _build_system_prompt(company, fy, active_page)
     hist = history or []
 
-    # Si clé API requise mais absente, bascule proprement en mode autonome local avec les vrais outils
     refused_host = _missing_consent(cfg, base_url, model)
+    mission = missions.reconnaitre(user_message, hist) if company and fy else None
+    if mission:
+        connecte = not refused_host and (bool(api_key) or not pinfo["requires_api_key"])
+        return _mission_turn(db, company, fy, mission, user_message, cfg, base_url, api_key, model if connecte else "")
+
+    # Si clé API requise mais absente, bascule proprement en mode autonome local avec les vrais outils
     if refused_host or (pinfo["requires_api_key"] and not api_key):
         fallback_reason = (
             f"envoi de données à {refused_host} non autorisé dans la configuration IA"
@@ -2238,7 +2306,7 @@ def run_ai_agent_turn(
             reply, trace, ui_acts = _call_openai_compatible_loop(
                 base_url, api_key, model, float(cfg.temperature or 0.2), sys_prompt, hist, user_message, db, company, fy, cfg.provider_type
             )
-        reply = _retirer_liens_documents(reply, ui_acts)
+        reply = _verifier_annonce_mission(_retirer_liens_documents(reply, ui_acts), trace)
         return {
             "reply": reply,
             "provider_type": cfg.provider_type,
@@ -2283,6 +2351,74 @@ def _retirer_liens_documents(reply: str, ui_actions: List[dict]) -> str:
     return texte.strip()
 
 
+def _completion_simple(
+    provider_type: str,
+    base_url: str,
+    api_key: str,
+    model: str,
+    prompt: str,
+    *,
+    timeout: Any,
+    temperature: float,
+    max_tokens: int,
+    json_seul: bool = False,
+) -> str:
+    """Une question, une réponse, sans outil. Lève une exception si le fournisseur ne répond pas."""
+    if provider_type == "gemini":
+        r = httpx.post(
+            f"{base_url}/models/{model.replace('models/', '')}:generateContent",
+            params={"key": api_key},
+            json={"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": {"temperature": temperature}},
+            timeout=timeout,
+        )
+        r.raise_for_status()
+        parts = ((r.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+        return "".join(p.get("text", "") for p in parts)
+    if provider_type == "anthropic":
+        r = httpx.post(
+            f"{base_url}/messages",
+            headers={"x-api-key": api_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json"},
+            json={"model": model, "max_tokens": max_tokens, "temperature": temperature, "messages": [{"role": "user", "content": prompt}]},
+            timeout=timeout,
+        )
+        r.raise_for_status()
+        return "".join(b.get("text", "") for b in (r.json().get("content") or []) if b.get("type") == "text")
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    messages = [{"role": "user", "content": prompt}]
+    if provider_type != "ollama":
+        ep = f"{base_url}/chat/completions"
+        with _http_client(ep, timeout=timeout) as client:
+            r = client.post(ep, headers=headers, json={"model": model, "temperature": temperature, "messages": messages})
+        r.raise_for_status()
+        return str(((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+
+    # API native : think=false, sinon les modèles à raisonnement (Qwen3.5…) réfléchissent longuement
+    # avant de répondre et dépassent le délai ; num_predict borne la réponse.
+    ep = f"{base_url.removesuffix('/v1')}/api/chat"
+    payload: dict = {
+        "model": model, "messages": messages, "stream": False, "think": False,
+        "options": {"temperature": temperature, "num_predict": max_tokens},
+    }
+    if json_seul:
+        payload["format"] = "json"
+    with _http_client(ep, timeout=timeout) as client:
+        r = client.post(ep, headers=headers, json=payload)
+        for _ in range(2):
+            if r.status_code not in (400, 422):
+                break
+            low_err = r.text.lower()
+            refuses = [k for k in ("think", "format") if k in low_err and k in payload]
+            if not refuses:
+                break
+            for k in refuses:
+                payload.pop(k)
+            r = client.post(ep, headers=headers, json=payload)
+    r.raise_for_status()
+    return str((r.json().get("message") or {}).get("content") or "")
+
+
 def refine_invoice_ocr_with_ai(db: Session, raw_text: str, base_parsed: dict) -> Optional[dict]:
     """Si use_ai_for_ocr est activé, utilise le LLM connecté pour affiner l'extraction JSON d'une facture."""
     cfg = get_or_create_ai_config(db)
@@ -2306,70 +2442,9 @@ def refine_invoice_ocr_with_ai(db: Session, raw_text: str, base_parsed: dict) ->
         f"Texte OCR de la facture :\n{raw_text[:3000]}"
     )
     try:
-        content = ""
-        if cfg.provider_type == "gemini":
-            r = httpx.post(
-                f"{base_url}/models/{model.replace('models/', '')}:generateContent",
-                params={"key": api_key},
-                json={"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.0}},
-                timeout=ocr_timeout,
-            )
-            r.raise_for_status()
-            parts = ((r.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
-            content = "".join(p.get("text", "") for p in parts)
-        elif cfg.provider_type == "anthropic":
-            r = httpx.post(
-                f"{base_url}/messages",
-                headers={"x-api-key": api_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json"},
-                json={"model": model, "max_tokens": 500, "temperature": 0.0, "messages": [{"role": "user", "content": prompt}]},
-                timeout=ocr_timeout,
-            )
-            r.raise_for_status()
-            content = "".join(b.get("text", "") for b in (r.json().get("content") or []) if b.get("type") == "text")
-        elif cfg.provider_type == "ollama":
-            # API native : think=false, sinon les modèles à raisonnement (Qwen3.5…) réfléchissent longuement
-            # avant le JSON et dépassent le délai ; num_predict borne la réponse.
-            root = base_url[:-3] if base_url.endswith("/v1") else base_url
-            ep = f"{root}/api/chat"
-            headers = {"Content-Type": "application/json"}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            payload = {
-                "model": model, "messages": [{"role": "user", "content": prompt}], "stream": False,
-                "format": "json", "think": False, "options": {"temperature": 0.0, "num_predict": 512},
-            }
-            with _http_client(ep, timeout=ocr_timeout) as client:
-                r = client.post(ep, headers=headers, json=payload)
-                for _ in range(2):
-                    if r.status_code not in (400, 422):
-                        break
-                    low_err = r.text.lower()
-                    removed = False
-                    if "think" in low_err and "think" in payload:
-                        payload.pop("think", None)
-                        removed = True
-                    if "format" in low_err and "format" in payload:
-                        payload.pop("format", None)
-                        removed = True
-                    if not removed:
-                        break
-                    r = client.post(ep, headers=headers, json=payload)
-            r.raise_for_status()
-            content = str((r.json().get("message") or {}).get("content") or "")
-        else:
-            ep = f"{base_url}/chat/completions"
-            headers = {"Content-Type": "application/json"}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            with _http_client(ep, timeout=ocr_timeout) as client:
-                r = client.post(
-                    ep,
-                    headers=headers,
-                    json={"model": model, "temperature": 0.0, "messages": [{"role": "user", "content": prompt}]},
-                )
-            r.raise_for_status()
-            content = str(((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "")
-
+        content = _completion_simple(
+            cfg.provider_type, base_url, api_key, model, prompt, timeout=ocr_timeout, temperature=0.0, max_tokens=512, json_seul=True
+        )
         m = re.search(r"\{.*\}", content, re.DOTALL)
         if not m:
             return None

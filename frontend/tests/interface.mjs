@@ -147,6 +147,22 @@ try {
     await page.reload({ waitUntil: 'networkidle' })
   })
 
+  await step('Agent IA : lettrage et pointage attendent la validation', async () => {
+    await openYear()
+    await page.getByTitle("Ouvrir l'Agent IA multi-modules (Cloud & Local)").click()
+    await page.getByRole('button', { name: 'Lettrer clients et fournisseurs' }).click()
+    const card = page.getByRole('region', { name: /^Lettrage 411 et 401/ })
+    await card.getByText('À valider').waitFor()
+    await card.getByRole('button', { name: /^Lettrer la sélection/ }).click()
+    await card.getByRole('status').getByText(/groupes? lettrés?.*Soldes des comptes inchangés/).waitFor()
+    await page.getByPlaceholder(/Demandez une analyse/).fill('Pointe la banque')
+    await page.getByPlaceholder(/Demandez une analyse/).press('Enter')
+    await page.getByLabel('Solde du relevé').fill('1 000,00')
+    await page.getByRole('button', { name: 'Analyser le pointage' }).click()
+    await page.getByText(/Pointage 512\d+ au|Aucune opération bancaire n'est importée/).first().waitFor()
+    await page.reload({ waitUntil: 'networkidle' })
+  })
+
   await step('Dossier : archiver, consulter, supprimer', async () => {
     await open('Portefeuille Cabinet')
     const line = main.locator('table tbody tr').last()

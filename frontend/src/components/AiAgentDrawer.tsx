@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api/client'
 import { Company, FiscalYear, PageId } from '../types'
+import { MissionAction, MissionCard, MissionFormAction, PointageForm } from './MissionCard'
 
 interface Props {
   open: boolean
@@ -82,6 +83,8 @@ const fmtEur = (v: number | undefined | null) =>
   `${Number(v || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`
 
 const QUICK_PROMPTS = [
+  { label: 'Lettrer clients et fournisseurs', prompt: 'Lettre les clients et les fournisseurs' },
+  { label: 'Pointer la banque', prompt: 'Pointe la banque' },
   { label: 'Simuler saisie lot GED', prompt: 'Simule la saisie en lot de toutes les factures en attente dans la GED sans rien enregistrer.' },
   { label: 'Préparer révision complète', prompt: 'Prépare la révision complète du dossier (lettrage, amortissements, cut-off, créances douteuses, TVA, 471 et banque) en simulation.' },
   { label: 'Points en suspens & mail client', prompt: 'Liste les points en suspens du dossier, rédige un brouillon d’email pour le client et prépare le PDF récapitulatif.' },
@@ -392,6 +395,17 @@ export const AiAgentDrawer: React.FC<Props> = ({
       const next = current.includes(key) ? current.filter((k) => k !== key) : [...current, key]
       return { ...prev, [proposalId]: next }
     })
+  }
+
+  const applyMission = async (pid: number, keys: string[]) => {
+    setProposalStates((prev) => ({ ...prev, [pid]: { status: 'PENDING', busy: true } }))
+    try {
+      const res = await api.applyAiWorkflowProposal(pid, keys)
+      setProposalStates((prev) => ({ ...prev, [pid]: { status: 'APPLIED', result: res.result } }))
+      onRefreshData()
+    } catch (err: any) {
+      setProposalStates((prev) => ({ ...prev, [pid]: { status: 'PENDING', error: err?.message || 'Erreur lors de la validation.' } }))
+    }
   }
 
   const handleApplyProposal = async (act: UiActionItem) => {
@@ -925,6 +939,23 @@ export const AiAgentDrawer: React.FC<Props> = ({
                             )}
                           </div>
                         )
+                      })}
+
+                      {(m.uiActions || []).map((a, i) => {
+                        const pid = a.proposal_id || 0
+                        if (a.type === 'MISSION')
+                          return (
+                            <MissionCard
+                              key={`mission_${i}`}
+                              action={a as unknown as MissionAction}
+                              state={proposalStates[pid] || { status: 'PENDING' }}
+                              onApply={(keys) => applyMission(pid, keys)}
+                              onReject={() => handleRejectProposal(pid)}
+                            />
+                          )
+                        if (a.type === 'MISSION_FORM')
+                          return <PointageForm key={`form_${i}`} form={a as unknown as MissionFormAction} disabled={sending} onSend={sendMessage} />
+                        return null
                       })}
 
                       {(m.uiActions || []).filter((a) => a.type === 'EMAIL_DRAFT' && a.body).map((a, idx) => {
