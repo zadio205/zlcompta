@@ -39,6 +39,7 @@ import {
 import { PeriodicTvaPanel } from '../components/revision/PeriodicTvaPanel'
 import { RevisionInventoryProPanel } from '../components/revision/RevisionInventoryProPanel'
 import { Company, FiscalYear, RevisionDeepLink } from '../types'
+import { ignoreSecondClick } from '../utils/doubleClick'
 import { formatTvaRate, FRENCH_TVA_RATES, parseTvaRate } from '../utils/tvaRates'
 
 interface Props {
@@ -63,6 +64,8 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
   const [selectedLines, setSelectedLines] = useState<number[]>([])
   const [msg, setMsg] = useState('')
   const [errMsg, setErrMsg] = useState('')
+  // Une seule écriture ou un seul lettrage à la fois depuis cette page
+  const [posting, setPosting] = useState<'' | 'OD' | 'REIMPUTATION' | 'LETTRAGE' | 'LETTRAGE_AUTO'>('')
   const [accountSearch, setAccountSearch] = useState('')
   const [moveSearch, setMoveSearch] = useState('')
   const [moveFilter, setMoveFilter] = useState<'ALL' | 'UNPOINTED' | 'UNLETTRED'>('ALL')
@@ -373,6 +376,8 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
   }
 
   const handleLettrageSelected = async () => {
+    if (posting) return
+    setPosting('LETTRAGE')
     setMsg('')
     setErrMsg('')
     try {
@@ -381,6 +386,8 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
       if (selectedAccountNum) await loadDossier(selectedAccountNum, selectedCycleCode, 'ACCOUNT', selectedAuxNum)
     } catch (err: any) {
       setErrMsg(err.message || 'Erreur lors du lettrage.')
+    } finally {
+      setPosting('')
     }
   }
 
@@ -427,30 +434,36 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
   const openReclassifyModal = (lineId: number, currentAcc: string, label?: string) => {
     setReclassifyTarget({ lineId, currentAcc, label })
     setReclassifyNewAcc(currentAcc)
+    setErrMsg('')
   }
 
   const handleConfirmReclassify = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!reclassifyTarget) return
+    if (!reclassifyTarget || posting) return
     const nextAcc = reclassifyNewAcc.trim()
     if (!nextAcc || nextAcc === reclassifyTarget.currentAcc) {
       setReclassifyTarget(null)
       return
     }
+    setPosting('REIMPUTATION')
     setMsg('')
+    setErrMsg('')
     try {
       const res = await api.reclassifyLine(company.id, reclassifyTarget.lineId, nextAcc)
       setMsg(`Ligne réimputée : ${res.from_account} → ${res.to_account} ✓`)
       setReclassifyTarget(null)
       await loadDossier(selectedAccountNum, selectedCycleCode, 'ACCOUNT', selectedAuxNum)
     } catch (err: any) {
-      setMsg(err.message)
+      setErrMsg(err.message || 'Erreur lors de la réimputation.')
+    } finally {
+      setPosting('')
     }
   }
 
   const handlePostOd = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!selectedAccountNum) return
+    if (!selectedAccountNum || posting) return
+    setPosting('OD')
     setMsg('')
     setErrMsg('')
     try {
@@ -473,6 +486,8 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
       await loadDossier(selectedAccountNum, selectedCycleCode, 'ACCOUNT', selectedAuxNum)
     } catch (err: any) {
       setErrMsg(err.message || 'Erreur lors de la passation de l’OD.')
+    } finally {
+      setPosting('')
     }
   }
 
@@ -547,9 +562,19 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
   }
 
   const handleAutoLettrage = async () => {
-    const res = await api.autoLettrage(company.id, fy.id)
-    setMsg(`Lettrage auto : ${res.matched_pairs} paires (${fmtEur(res.matched_amount)}) lettrées ✓`)
-    loadDossier(selectedAccountNum, selectedCycleCode, rightMode)
+    if (posting) return
+    setPosting('LETTRAGE_AUTO')
+    setMsg('')
+    setErrMsg('')
+    try {
+      const res = await api.autoLettrage(company.id, fy.id)
+      setMsg(`Lettrage auto : ${res.matched_pairs} paires (${fmtEur(res.matched_amount)}) lettrées ✓`)
+      await loadDossier(selectedAccountNum, selectedCycleCode, rightMode)
+    } catch (err: any) {
+      setErrMsg(err.message || 'Erreur lors du lettrage automatique.')
+    } finally {
+      setPosting('')
+    }
   }
 
   const handleDownloadDossierPdf = async () => {
@@ -1285,7 +1310,8 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                           {selectedLines.length >= 2 && (
                             <button
                               type="button"
-                              disabled={Math.abs(selectedDiff) > 0.01}
+                              disabled={posting !== '' || Math.abs(selectedDiff) > 0.01}
+                              onClickCapture={ignoreSecondClick}
                               onClick={handleLettrageSelected}
                               className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-pistache-600 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-45"
                             >
@@ -1358,7 +1384,15 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                         )}
                         <div className="flex gap-2">
                           <button type="button" onClick={() => setShowOdForm(false)} className="px-3 py-1 rounded-lg text-[#5c7361] cursor-pointer">Annuler</button>
-                          <button type="submit" className="px-3 py-1 rounded-lg bg-pistache-600 text-white font-semibold cursor-pointer">Comptabiliser l'OD</button>
+                          <button
+                            type="submit"
+                            disabled={posting !== ''}
+                            onClickCapture={ignoreSecondClick}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-pistache-600 text-white font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {posting === 'OD' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            Comptabiliser l'OD
+                          </button>
                         </div>
                       </div>
                     </form>
@@ -2140,9 +2174,11 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
               <button
                 type="button"
                 onClick={handleAutoLettrage}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-[11px] font-semibold cursor-pointer"
+                disabled={posting !== ''}
+                onClickCapture={ignoreSecondClick}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
               >
-                <Zap className="w-3.5 h-3.5" /> Lettrage Auto (401/411)
+                {posting === 'LETTRAGE_AUTO' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />} Lettrage Auto (401/411)
               </button>
             </div>
             <p className="text-xs text-[#5c7361]">
@@ -2398,6 +2434,15 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
                   Les comptes 79x sont bloqués en PCG 2025 (ANC 2022-06).
                 </p>
               </div>
+              {errMsg && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 text-red-800 dark:text-red-200 flex items-center gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{errMsg}</span>
+                </div>
+              )}
             </div>
             <div className="px-5 py-3 bg-[#fafcf8] dark:bg-forest-800/60 border-t border-[#eef3e8] dark:border-forest-800 flex justify-end gap-2">
               <button
@@ -2409,8 +2454,11 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
               </button>
               <button
                 type="submit"
-                className="px-4 py-1.5 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white font-semibold cursor-pointer"
+                disabled={posting !== ''}
+                onClickCapture={ignoreSecondClick}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white font-semibold cursor-pointer disabled:opacity-50"
               >
+                {posting === 'REIMPUTATION' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Confirmer la réimputation
               </button>
             </div>
