@@ -411,7 +411,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
     const toYr = parseInt(cloneToYear, 10)
     if (!toYr || toYr < 2024) return
     await api.cloneMillesime({ from_year: fromYear, to_year: toYr })
-    setMsg(`Millésime ${toYr} créé depuis ${fromYear} (révisions CERFA et schémas JSON clonés) ✓`)
+    setMsg(`Millésime ${toYr} créé depuis ${fromYear} (taux, dates et numéros CERFA repris) ✓`)
     await loadMeta()
   }
 
@@ -1301,7 +1301,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                 Mise à jour annuelle des Millésimes & Schémas JSON (Sans redéveloppement)
               </div>
               <p className="text-[11px] text-[#5c7361] mt-0.5">
-                Clonez le millésime précédent (incrémentation auto des révisions CERFA + schémas 2033/2050/2065/2035/2072) ou importez un pack JSON DGFiP.
+                Dupliquez le millésime précédent (taux, dates et numéros CERFA repris tels quels) ou importez un pack JSON. Les imprimés officiels de la liasse sont fournis avec ZLCompta.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1365,8 +1365,8 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                   <input value={editDraft.cerfa_revisions['11176'] || ''} onChange={(e) => setEditDraft({ ...editDraft, cerfa_revisions: { ...editDraft.cerfa_revisions, '11176': e.target.value } })} className="w-full num px-2.5 py-1.5 rounded-lg border border-[#dce6d2] bg-white dark:bg-forest-950" />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-semibold mb-1">Cerfa 10338 (SCI 2072-S)</label>
-                  <input value={editDraft.cerfa_revisions['10338'] || ''} onChange={(e) => setEditDraft({ ...editDraft, cerfa_revisions: { ...editDraft.cerfa_revisions, '10338': e.target.value } })} className="w-full num px-2.5 py-1.5 rounded-lg border border-[#dce6d2] bg-white dark:bg-forest-950" />
+                  <label className="block text-[10px] font-semibold mb-1">Cerfa 14349 (SCI 2072-C)</label>
+                  <input value={editDraft.cerfa_revisions['14349'] || ''} onChange={(e) => setEditDraft({ ...editDraft, cerfa_revisions: { ...editDraft.cerfa_revisions, '14349': e.target.value } })} className="w-full num px-2.5 py-1.5 rounded-lg border border-[#dce6d2] bg-white dark:bg-forest-950" />
                 </div>
               </div>
               <div className="flex justify-end gap-2">
@@ -1422,7 +1422,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                     <span className="px-1.5 py-0.5 rounded bg-[#f5f8f1] dark:bg-forest-800">RS: {m.cerfa_revisions?.['15948']}</span>
                     <span className="px-1.5 py-0.5 rounded bg-[#f5f8f1] dark:bg-forest-800">2065: {m.cerfa_revisions?.['11084']}</span>
                     <span className="px-1.5 py-0.5 rounded bg-[#f5f8f1] dark:bg-forest-800">2035: {m.cerfa_revisions?.['11176']}</span>
-                    <span className="px-1.5 py-0.5 rounded bg-[#f5f8f1] dark:bg-forest-800">2072-S: {m.cerfa_revisions?.['10338']}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-[#f5f8f1] dark:bg-forest-800">2072-C: {m.cerfa_revisions?.['14349']}</span>
                   </div>
                 </div>
 

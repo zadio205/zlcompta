@@ -691,6 +691,10 @@ class AccountRevisionState(Base):
     updated_at = Column(DateTime, default=datetime.utcnow)
 
 
+# Devant le code d'une case corrigée à la main avant les formulaires officiels, et qui désigne maintenant autre chose
+OLD_ZONE_PREFIX = "ANCIEN:"
+
+
 class LiasseZoneOverride(Base):
     """Surcharge manuelle auditée d'une case de Liasse Fiscale (avec motif obligatoire & piste PAF)."""
     __tablename__ = "liasse_zone_overrides"

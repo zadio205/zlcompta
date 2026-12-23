@@ -15,6 +15,9 @@ Outils nécessaires (connecteur MCP ZLCompta) : `lister_dossiers`, `fiche_dossie
 `lister_dossiers`, `fiche_dossier` (régime, IS ou IR), puis `liasse_fiscale(company_id, fiscal_year_id)`. Commence par `points_a_regler` : brouillards, compte d'attente, amortissements non passés. Une liasse
 préparée avant ces travaux est provisoire, dis-le en tête de réponse.
 
+`edition_formulaires` donne l'édition des imprimés officiels. `EDITION_FORMULAIRES` : l'édition de l'exercice n'est pas disponible, la liasse est provisoire. `ANCIENNES_SURCHARGES` : corrections manuelles qui ne
+sont plus appliquées, à ressaisir ou à retirer par le cabinet.
+
 ## 2. Lire les contrôles
 
 `bloquants_en_echec` empêche le dépôt. Pour chaque case douteuse : `detail_case_liasse(company_id, fiscal_year_id, formulaire, case)`, qui donne les comptes et la formule. La correction se fait dans la

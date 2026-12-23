@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from ..actor import current_actor_name
 from ..database import get_db
-from ..models import Company, EdiTransmission, FiscalYear, LiasseZoneOverride
+from ..models import OLD_ZONE_PREFIX, Company, EdiTransmission, FiscalYear, LiasseZoneOverride
 from ..services.edi import (
     EdiDeclarationPivot,
     EdiWebhookPayload,
@@ -535,6 +535,7 @@ def api_edi_list_overrides(
     q = db.query(LiasseZoneOverride).filter(
         LiasseZoneOverride.company_id == company_id,
         LiasseZoneOverride.fiscal_year_id == fiscal_year_id,
+        ~LiasseZoneOverride.zone_code.startswith(OLD_ZONE_PREFIX, autoescape=True),
     )
     if millesime is not None:
         q = q.filter(LiasseZoneOverride.millesime == millesime)

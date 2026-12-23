@@ -232,6 +232,7 @@ def render_official_forms(
     warning = "" if edition.get("status") == "OFFICIELLE" else edition.get("label", "")
     for form in form_codes:
         spec = positions[form]
+        start = len(writer.pages)
         for number, sheet in enumerate(_form_sheets(form, values, company, associates or [], accountant)):
             # Une page lue deux fois dans le même lecteur serait partagée : la feuille suivante écrirait sur la première
             source = PdfReader(io.BytesIO(_pages(year))) if number else first_reader
@@ -256,6 +257,7 @@ def render_official_forms(
                     c.drawCentredString(width / 2, 10, warning.encode("cp1252", "replace").decode("cp1252"))
                 c.save()
                 page.merge_page(PdfReader(io.BytesIO(layer.getvalue())).pages[0])
+        writer.add_outline_item(form, start)
     out = io.BytesIO()
     writer.compress_identical_objects()
     writer.write(out)

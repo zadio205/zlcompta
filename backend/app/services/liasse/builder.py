@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ...cerfa_editions import cerfa_number, edition_for_year, edition_info, natural_edition
 from ...millesimes import get_millesime, load_modular_schemas
-from ...models import Company, EntryLine, FiscalYear, JournalEntry, LiasseZoneOverride, TaxFormAdjustment
+from ...models import Company, EntryLine, FiscalYear, JournalEntry, OLD_ZONE_PREFIX, LiasseZoneOverride, TaxFormAdjustment
 from ..accounting import compute_liasse_balance
 from ..cabinet import company_legal_context
 from ...millesime_schemas import schema_for_edition
@@ -37,6 +37,7 @@ def load_persisted_zone_overrides(
             LiasseZoneOverride.company_id == company_id,
             LiasseZoneOverride.fiscal_year_id == fiscal_year_id,
             LiasseZoneOverride.millesime == millesime,
+            ~LiasseZoneOverride.zone_code.startswith(OLD_ZONE_PREFIX, autoescape=True),
         )
         .all()
     )
@@ -52,6 +53,25 @@ def load_persisted_zone_overrides(
             "updated_at": row.updated_at.isoformat() if row.updated_at else None,
         }
     return values_map, meta_map
+
+
+def set_aside_overrides(db: Session, company_id: int, fiscal_year_id: int) -> List[dict]:
+    """Corrections manuelles saisies sur les anciens tableaux, non appliquées : la case a changé de sens."""
+    rows = (
+        db.query(LiasseZoneOverride)
+        .filter(
+            LiasseZoneOverride.company_id == company_id,
+            LiasseZoneOverride.fiscal_year_id == fiscal_year_id,
+            LiasseZoneOverride.zone_code.startswith(OLD_ZONE_PREFIX, autoescape=True),
+        )
+        .order_by(LiasseZoneOverride.form_code, LiasseZoneOverride.zone_code)
+        .all()
+    )
+    return [
+        {"form_code": r.form_code, "zone_code": r.zone_code, "former_zone": r.zone_code[len(OLD_ZONE_PREFIX):],
+         "millesime": r.millesime, "value": r.override_value, "reason": r.reason or ""}
+        for r in rows
+    ]
 
 
 def _credits_2069_rci(db: Session, adj: TaxFormAdjustment, millesime: int) -> float:

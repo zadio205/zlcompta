@@ -16,17 +16,33 @@ Le pack de formulaires dépend du régime du dossier :
 
 | Régime | Formulaires |
 |---|---|
-| BIC / IS — Réel Normal | 2065 + 2050 à 2058 |
+| BIC / IS — Réel Normal | 2065 + 2050 à 2059 |
 | BIC / IS — Réel Simplifié | 2065 + 2033-A à G |
 | BNC — Déclaration contrôlée | 2035-SD, A, B, E |
 | SCI — Revenus fonciers simplifiée | 2072-S, A1, A2 |
 | SCI — Revenus fonciers complète | 2072-C, A1, A2 |
 
-Le **millésime DGFiP** fixe les barèmes, les dates d'ouverture des campagnes EDI et les révisions des CERFA. Les millésimes se modifient et se dupliquent d'une année sur l'autre.
+Le **millésime DGFiP** fixe les barèmes et les dates d'ouverture des campagnes EDI. Les millésimes se modifient et se dupliquent d'une année sur l'autre.
+
+## Les imprimés officiels
+
+Les formulaires 2065, 2050 à 2059, 2033, 2035 et 2072 sont imprimés sur les pages publiées par la DGFiP, éditions **2024, 2025 et 2026**. ZLCompta choisit l'édition d'après l'exercice :
+
+| Exercice | Édition |
+|---|---|
+| IS, clôture au 31 décembre 2025 | 2026 |
+| IS, clôture au 30 juin 2025 | 2025 |
+| BIC, BNC ou SCI, clôture en 2025 | 2026 |
+
+L'édition s'affiche en haut de l'écran Plaquette. Tant que la DGFiP n'a pas publié l'édition d'un exercice, ou que votre version de ZLCompta ne la contient pas, la dernière édition connue est utilisée et chaque page porte la mention **provisoire**.
+
+Certaines cases restent vides, car la comptabilité ne donne pas l'information : échéances à moins ou plus d'un an, part des ventes à l'exportation, plus-values des tableaux 2059-A à 2059-D, répartition par immeuble de la 2072. Complétez-les avant le dépôt. Les autres annexes (2067, 2069, 257x) gardent la mise en page de ZLCompta.
 
 ## Éditer la liasse
 
 Chaque case est calculée depuis la balance. Cliquez sur une ligne pour voir le **détail PCG** : formule officielle, comptes sources et total calculé. Vous pouvez **surcharger** une valeur : le motif est obligatoire et la surcharge est scellée dans la [Chaîne PAF](../../concepts/chaine-paf/). **Rétablir calcul PCG** annule la surcharge.
+
+Une surcharge saisie avant l'arrivée des imprimés officiels, sur une case qui désigne maintenant autre chose, n'est plus appliquée. L'écran Plaquette la signale avec son montant et son motif : saisissez-la de nouveau dans la bonne case, ou retirez-la.
 
 Les **retraitements extracomptables** (2058-A, 2572-SD, 2069-A/M, 2067-SD) se saisissent à part. Ils partent de zéro : ZLCompta ne suppose aucun montant. Les **contrôles de cohérence DGFiP** s'affichent avant l'envoi.
 

@@ -11,12 +11,12 @@ from datetime import datetime
 from itertools import groupby
 from typing import Dict, List, Optional
 from fastapi import HTTPException
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Flowable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy.orm import Session
 from ..cerfa_editions import cerfa_label, edition_for_year
 from ..millesimes import get_millesime, list_millesimes, load_modular_schemas
@@ -26,7 +26,7 @@ from .cabinet import accountant_display_name, company_associates, company_legal_
 from .cerfa_officiel import has_official_form, render_official_forms
 from .edi import compute_liasse_fiscale
 from .edi.transmission_status import STATUS_GENERATED
-from .liasse.builder import load_persisted_zone_overrides
+from .liasse.builder import load_persisted_zone_overrides, set_aside_overrides
 from .liasse_engine import evaluate_liasse_from_millesime, validate_selected_forms_or_raise
 from .paf import append_audit_block
 from .plaquette_legal_docs import (
@@ -410,6 +410,7 @@ def _catalog_and_values(
         },
         "effective_millesime": eff_millesime,
         "form_edition": edition,
+        "set_aside_overrides": set_aside_overrides(db, company_id, fiscal_year_id),
         "available_millesimes": available_millesimes,
         "millesime_info": m_cfg,
         "vol4_controls": liasse["vol4_controls"],
@@ -457,7 +458,7 @@ def build_cerfa_plaquette_pdf(
             )
         else:
             part = _build_zlcompta_pages(cat, forms, batch)
-        writer.append(io.BytesIO(part), import_outline=False)
+        writer.append(io.BytesIO(part))
     writer.add_metadata({
         "/Title": f"Plaquette et liasse {cat['fiscal_year']['label']} - {cat['company']['name']}",
         "/Author": "ZLCompta",
@@ -465,6 +466,24 @@ def build_cerfa_plaquette_pdf(
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()
+
+
+def form_start_pages(pdf: bytes) -> Dict[str, int]:
+    """Première page de chaque formulaire dans le PDF, lue dans ses signets."""
+    reader = PdfReader(io.BytesIO(pdf))
+    return {item.title: reader.get_destination_page_number(item) + 1 for item in reader.outline}
+
+
+class _FormBookmark(Flowable):
+    """Signet du PDF au début d'un formulaire."""
+
+    def __init__(self, code: str):
+        super().__init__()
+        self.code = code
+
+    def draw(self):
+        self.canv.bookmarkPage(self.code)
+        self.canv.addOutlineEntry(self.code, self.code)
 
 
 def _build_zlcompta_pages(cat: dict, forms: List[dict], batch: List[dict]) -> bytes:
@@ -495,6 +514,7 @@ def _build_zlcompta_pages(cat: dict, forms: List[dict], batch: List[dict]) -> by
     for idx, f in enumerate(batch):
         if idx > 0:
             story.append(PageBreak())
+        story.append(_FormBookmark(f["code"]))
 
         # === RENDUS ÉDITORIAUX DÉDIÉS PLAQUETTE COMPTABLE ===
         if f["code"] == "PLAQUETTE-COUV":

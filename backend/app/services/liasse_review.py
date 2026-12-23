@@ -8,6 +8,7 @@ from ..models import JournalEntry
 from . import edi  # noqa: F401 — à charger avant `liasse`, qui en dépend
 from .accounting import compute_trial_balance
 from .liasse import LiasseBuilderService
+from .liasse.builder import set_aside_overrides
 from .tax_forms import compute_all_tax_forms
 
 _builder = LiasseBuilderService()
@@ -75,7 +76,18 @@ def review_liasse(db: Session, company_id: int, fiscal_year_id: int) -> dict:
     if any(not o["motif"] for o in overrides):
         point("SURCHARGE_SANS_MOTIF", "Case modifiée à la main sans motif.", nombre=sum(1 for o in overrides if not o["motif"]))
 
+    set_aside = set_aside_overrides(db, company_id, fiscal_year_id)
+    if set_aside:
+        point(
+            "ANCIENNES_SURCHARGES",
+            "Corrections manuelles saisies avant les formulaires officiels, non appliquées : la case désigne maintenant autre chose.",
+            cases=[f"{o['form_code']} {o['former_zone']} = {o['value']}" for o in set_aside],
+        )
+    if report["form_edition"]["status"] != "OFFICIELLE":
+        point("EDITION_FORMULAIRES", report["form_edition"]["label"])
+
     return {
+        "edition_formulaires": report["form_edition"]["label"],
         "millesime": report["millesime"],
         "regime": report["regime"],
         "imposition": report["tax_system"],
