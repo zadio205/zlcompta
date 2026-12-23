@@ -526,7 +526,8 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
                 "operations": [
                     {"transaction_id": t.id, "date": str(t.booking_date), "libelle": t.label, "montant": round(t.amount_cents / 100, 2),
                      "devise": t.currency, "en_cours": bool(t.is_pending), "rapprochee": bool(t.reconciled),
-                     "compte_suggere": t.suggested_account, "ecriture_id": t.linked_entry_id, "canal": t.source_channel}
+                     "compte_suggere": t.suggested_account, "ecriture_id": t.linked_entry_id, "canal": t.source_channel,
+                     "compte_banque": t.bank_account or "512000"}
                     for t in txs
                 ],
             }
@@ -684,6 +685,13 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
             missing = sorted(set(ligne_ids) - {l.id for l in lines})
             if missing:
                 raise ToolError(f"Lignes introuvables dans ce dossier : {missing}")
+            closed = (
+                db.query(FiscalYear.label)
+                .filter(FiscalYear.id.in_({l.entry.fiscal_year_id for l in lines}), FiscalYear.is_closed.is_(True))
+                .first()
+            )
+            if closed:
+                raise ToolError(f"{closed[0]} est clôturé : modification du pointage interdite.")
             for l in lines:
                 l.is_pointed = bool(pointe)
             db.commit()

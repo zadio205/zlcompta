@@ -103,6 +103,8 @@ publique, servie **à la racine d'un sous-domaine** (ex. `https://mcp.moncabinet
 
 Deux *prompts* sont fournis : `reviser_compte` et `apurer_471`.
 
+Des modes d'emploi par mission (lettrage, pointage bancaire…) sont fournis dans [`skills/`](https://github.com/zadio205/zlcompta/tree/main/skills).
+
 ## 5. Connecter chaque assistant
 
 Les menus des assistants évoluent souvent : les chemins ci-dessous sont ceux constatés en décembre 2026.
