@@ -154,7 +154,7 @@ def get_continuous_close_dashboard(db: Session, company_id: int, fiscal_year_id:
     }
 
 
-def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int) -> dict:
+def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int, derogatory: bool = True) -> dict:
     fy = (
         db.query(FiscalYear)
         .filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id)
@@ -171,7 +171,7 @@ def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int) -> 
         .order_by(FixedAsset.id.asc())
         .all()
     )
-    lines, total_dep = depreciation_lines(db, fy, assets)
+    lines, total_dep = depreciation_lines(db, fy, assets, derogatory)
     if not lines:
         return {"created": False, "message": f"Aucune dotation à comptabiliser : l'exercice {fy.label} est à jour."}
 
