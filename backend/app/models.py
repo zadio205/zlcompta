@@ -1,5 +1,9 @@
+import hashlib
+import json
 import secrets
 from datetime import datetime
+from typing import Iterable, Mapping
+
 from sqlalchemy import (
     Boolean,
     Column,
@@ -182,6 +186,32 @@ class Journal(Base):
     company = relationship("Company", back_populates="journals")
 
 
+def _values(row) -> dict:
+    return {c.name: getattr(row, c.name) for c in row.__table__.columns}
+
+
+def entry_version(entry: Mapping, lines: Iterable[Mapping]) -> str:
+    """
+    Empreinte de ce que l'éditeur d'écriture affiche : l'écran la renvoie en enregistrant, et une autre empreinte dit qu'un
+    collègue a modifié l'écriture entre-temps. Le lettrage et le pointage n'en font pas partie : une modification les garde.
+    Vide pour une écriture validée, qui ne change plus.
+    """
+    if entry["status"] == "VALIDE":
+        return ""
+    content = [
+        [str(entry[k] or "") for k in ("journal_code", "ecriture_date", "piece_ref", "piece_date", "label")],
+        *(
+            [
+                *(l[k] or "" for k in ("account_num", "comp_aux_num", "comp_aux_lib", "line_label", "idevise")),
+                *(f"{l[k] or 0:.2f}" for k in ("debit", "credit")),
+                *(None if l[k] is None else float(l[k]) for k in ("montant_devise", "tva_rate")),
+            ]
+            for l in lines
+        ),
+    ]
+    return hashlib.sha256(json.dumps(content).encode()).hexdigest()[:16]
+
+
 class JournalEntry(Base):
     __tablename__ = "journal_entries"
     __table_args__ = (
@@ -222,6 +252,10 @@ class JournalEntry(Base):
     fiscal_year = relationship("FiscalYear", back_populates="entries")
     # "selectin" : les lignes de toutes les écritures lues arrivent par lots, au lieu d'une requête par écriture.
     lines = relationship("EntryLine", back_populates="entry", cascade="all, delete-orphan", lazy="selectin")
+
+    @property
+    def version(self) -> str:
+        return entry_version(_values(self), [_values(l) for l in sorted(self.lines, key=lambda l: l.id)])
 
 
 class EntryLine(Base):

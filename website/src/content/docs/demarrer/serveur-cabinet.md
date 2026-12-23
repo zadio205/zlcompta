@@ -80,6 +80,12 @@ Un nouveau compte ne voit aucun dossier tant que rien n'est coché. Un collabora
 
 Valider une écriture est définitif. Un collaborateur prépare donc des écritures **en brouillard**, que l'expert-comptable valide. Pour lui laisser cette étape, cochez **Peut valider** en face de son nom, dans **Comptes du cabinet**. Ce droit couvre aussi le verrouillage d'une période de TVA. Il est retiré par défaut, y compris aux comptes créés avant cette version.
 
+### Travailler à deux sur la même écriture
+
+Si un collègue modifie une écriture en brouillard pendant que vous l'avez ouverte, ZLCompta refuse votre enregistrement et vous prévient. Votre saisie reste affichée. Le bouton **Ouvrir la version actuelle** montre ce que votre collègue a enregistré. La validation et la suppression sont protégées de la même façon.
+
+### Accès et signature
+
 Les profils « Dirigeant » n'ont pas encore d'accès web. La piste d'audit est signée du nom de la personne connectée.
 
 ## Sauvegardes

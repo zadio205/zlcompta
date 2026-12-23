@@ -1,5 +1,5 @@
 from datetime import date
-from typing import List, Optional
+from typing import Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, TypeAdapter
 from sqlalchemy.orm import Session
@@ -13,6 +13,7 @@ from ..schemas import (
     JournalCreate,
     JournalEntryCreate,
     JournalEntryOut,
+    JournalEntryUpdate,
     JournalOut,
     LettrageRequest,
 )
@@ -188,14 +189,22 @@ def post_entry(company_id: int, payload: JournalEntryCreate, db: Session = Depen
     return create_journal_entry(db, company_id, payload, create_missing_accounts=False)
 
 
+@router.get("/entries/{entry_id}", response_model=JournalEntryOut)
+def get_entry(company_id: int, entry_id: int, db: Session = Depends(get_db)):
+    entry = db.query(JournalEntry).filter(JournalEntry.id == entry_id, JournalEntry.company_id == company_id).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="Écriture introuvable.")
+    return entry
+
+
 @router.put("/entries/{entry_id}", response_model=JournalEntryOut)
-def put_entry(company_id: int, entry_id: int, payload: JournalEntryCreate, db: Session = Depends(get_db)):
-    return update_open_entry(db, company_id, entry_id, payload)
+def put_entry(company_id: int, entry_id: int, payload: JournalEntryUpdate, db: Session = Depends(get_db)):
+    return update_open_entry(db, company_id, entry_id, payload, payload.expected_version)
 
 
 @router.delete("/entries/{entry_id}")
-def del_entry(company_id: int, entry_id: int, db: Session = Depends(get_db)):
-    return delete_open_entry(db, company_id, entry_id)
+def del_entry(company_id: int, entry_id: int, expected_version: Optional[str] = None, db: Session = Depends(get_db)):
+    return delete_open_entry(db, company_id, entry_id, expected_version)
 
 
 @router.post("/entries/guided", response_model=JournalEntryOut)
@@ -210,11 +219,12 @@ class ExtourneReq(BaseModel):
 
 class ValidateBatchReq(BaseModel):
     entry_ids: List[int]
+    versions: Dict[int, str] = {}  # version affichée de chaque écriture : celle qui a changé depuis n'est pas validée
 
 
 @router.post("/entries/{entry_id}/validate", response_model=JournalEntryOut)
-def post_validate_entry(company_id: int, entry_id: int, db: Session = Depends(get_db)):
-    return validate_entry(db, company_id, entry_id)
+def post_validate_entry(company_id: int, entry_id: int, expected_version: Optional[str] = None, db: Session = Depends(get_db)):
+    return validate_entry(db, company_id, entry_id, expected_version=expected_version)
 
 
 @router.post("/entries/{entry_id}/extourne", response_model=JournalEntryOut)
@@ -222,7 +232,7 @@ def post_extourne_entry(company_id: int, entry_id: int, payload: ExtourneReq, db
     return extourne_entry(db, company_id, entry_id, payload.extourne_date, payload.validate_immediately)
 
 
-def _validate_in_order(db: Session, company_id: int, *criteria) -> dict:
+def _validate_in_order(db: Session, company_id: int, *criteria, versions: Optional[Dict[int, str]] = None) -> dict:
     """Valide par ordre de date : la suite des numéros définitifs suit alors la chronologie."""
     require_validation_right("Validation des écritures")
     ids = [
@@ -234,7 +244,7 @@ def _validate_in_order(db: Session, company_id: int, *criteria) -> dict:
     validated, errors = 0, []
     for entry_id in ids:
         try:
-            validate_entry(db, company_id, entry_id)
+            validate_entry(db, company_id, entry_id, expected_version=(versions or {}).get(entry_id))
             validated += 1
         except HTTPException as exc:
             db.rollback()
@@ -245,7 +255,7 @@ def _validate_in_order(db: Session, company_id: int, *criteria) -> dict:
 @router.post("/entries/validate-batch")
 def post_validate_batch(company_id: int, payload: ValidateBatchReq, db: Session = Depends(get_db)):
     return _validate_in_order(
-        db, company_id, JournalEntry.id.in_(payload.entry_ids), JournalEntry.status != "VALIDE"
+        db, company_id, JournalEntry.id.in_(payload.entry_ids), JournalEntry.status != "VALIDE", versions=payload.versions
     )
 
 

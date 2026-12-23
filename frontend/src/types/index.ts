@@ -119,6 +119,8 @@ export interface JournalEntry {
   valid_date?: string
   source: string
   paf_hash?: string
+  /** Empreinte du contenu affiché, à renvoyer pour ne pas écraser la modification d'un collègue. */
+  version: string
   lines: EntryLine[]
 }
 

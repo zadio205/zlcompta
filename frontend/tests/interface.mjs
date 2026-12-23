@@ -114,6 +114,41 @@ try {
     await page.locator('.fixed th:visible, .fixed label:visible').first().waitFor()
   })
 
+  await step('Écriture modifiée par un collègue : rien n’est écrasé sans le dire', async () => {
+    await page.reload({ waitUntil: 'networkidle' })
+    await openYear()
+    await open('Saisie & Journaux')
+    const [company] = await fetch(`${base}/api/companies`).then((r) => r.json())
+    const year = company.fiscal_years.find((y) => y.millesime === 2025)
+    const entries = `${base}/api/companies/${company.id}/entries`
+    const line = (account_num, debit, credit) => ({ account_num, line_label: 'Essai', debit, credit })
+    const draft = {
+      fiscal_year_id: year.id, journal_code: 'OD', ecriture_date: '2025-12-31', piece_ref: 'DEUX', label: 'Origine',
+      lines: [line('616000', 10, 0), line('512000', 0, 10)],
+    }
+    const send = (url, method, body) => fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json())
+    const { id } = await send(entries, 'POST', draft)
+    const read = () => fetch(`${entries}/${id}`).then((r) => r.json())
+    const search = main.getByPlaceholder('Pièce, libellé, compte, montant…')
+    await search.fill('DEUX')
+    await main.locator('tbody tr', { hasText: 'Origine' }).first().click()
+    const editor = page.locator('.fixed', { hasText: 'DEUX' }).first()
+    const label = editor.locator('input[value="Origine"]').first()
+    await label.waitFor()
+    await send(`${entries}/${id}`, 'PUT', { ...draft, label: 'Version du collègue' })
+    await label.fill('Ma version')
+    await editor.getByRole('button', { name: /^Enregistrer/ }).first().click()
+    await editor.getByText(/a été modifiée entre-temps/).waitFor()
+    problems.splice(0, problems.length, ...problems.filter((p) => !p.startsWith('409 PUT'))) // refus attendu
+    assert.equal((await read()).label, 'Version du collègue')
+    await editor.getByRole('button', { name: 'Ouvrir la version actuelle' }).click()
+    await editor.locator('input[value="Version du collègue"]').first().fill('Version commune')
+    await editor.getByRole('button', { name: /^Enregistrer/ }).first().click()
+    await editor.waitFor({ state: 'detached' })
+    assert.equal((await read()).label, 'Version commune')
+    await page.reload({ waitUntil: 'networkidle' })
+  })
+
   await step('Saisie en mode pièce : les écritures du mois s’affichent', async () => {
     await page.reload({ waitUntil: 'networkidle' })
     await openYear()

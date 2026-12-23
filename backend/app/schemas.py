@@ -212,6 +212,11 @@ class JournalEntryCreate(ApiModel):
     lines: List[EntryLineCreate]
 
 
+class JournalEntryUpdate(JournalEntryCreate):
+    # `version` lue à l'ouverture de l'écriture. Sans elle (script), la modification passe sans ce contrôle
+    expected_version: Optional[str] = None
+
+
 class GuidedInvoiceCreate(ApiModel):
     fiscal_year_id: int
     operation_type: str  # ACHAT, VENTE, BANQUE
@@ -268,6 +273,7 @@ class JournalEntryOut(ApiModel):
     source: str
     reversal_of_id: Optional[int] = None
     paf_hash: Optional[str]
+    version: str = ""
     lines: List[EntryLineOut] = []
 
     class Config:

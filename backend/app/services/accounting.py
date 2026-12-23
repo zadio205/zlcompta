@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, lazyload
 from ..auth.context import may_validate, require_validation_right
 from ..database import fold_text, take_write_lock
 from ..pcg_data import DEFAULT_JOURNALS
-from ..models import Account, CommercialDoc, EntryLine, FacturXInvoice, FiscalYear, GedDocument, Journal, JournalEntry, ThirdParty
+from ..models import Account, CommercialDoc, EntryLine, FacturXInvoice, FiscalYear, GedDocument, Journal, JournalEntry, ThirdParty, entry_version
 from ..schemas import GuidedInvoiceCreate, JournalEntryCreate
 from .paf import EVENT_RENUMBERING, EVENT_VALIDATION, append_audit_block, append_audit_blocks, entry_seal_payload
 from .tva import find_vat_lock, is_vat_neutral
@@ -243,6 +243,15 @@ def _lock_entry(db: Session, company_id: int, entry_id: int) -> JournalEntry:
     return entry
 
 
+def _refuse_outdated(entry: JournalEntry, expected_version: Optional[str]) -> None:
+    """Refuse d'agir sur une écriture qu'un collègue a modifiée depuis son affichage. À appeler après `_lock_entry`."""
+    if expected_version and entry.version != expected_version:
+        raise HTTPException(
+            status_code=409,
+            detail=f"L'écriture {entry.ecriture_num} a été modifiée entre-temps, par un collègue ou dans une autre fenêtre. Rien n'a été enregistré.",
+        )
+
+
 def create_journal_entry(
     db: Session, company_id: int, data: JournalEntryCreate, *, commit: bool = True, ignore_vat_lock: bool = False,
     create_missing_accounts: bool = True,
@@ -328,11 +337,14 @@ def create_journal_entry(
     return entry
 
 
-def validate_entry(db: Session, company_id: int, entry_id: int, *, commit: bool = True) -> JournalEntry:
+def validate_entry(
+    db: Session, company_id: int, entry_id: int, *, commit: bool = True, expected_version: Optional[str] = None
+) -> JournalEntry:
     entry = _lock_entry(db, company_id, entry_id)
     require_validation_right("Validation d'une écriture")
     if entry.status == "VALIDE":
         return entry
+    _refuse_outdated(entry, expected_version)
     fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id, FiscalYear.company_id == company_id).first()
     if fy and fy.is_closed:
         raise HTTPException(status_code=400, detail="Exercice clôturé : validation interdite.")
@@ -1046,6 +1058,8 @@ def list_entries_data(
         entry = by_id.get(line.pop("entry_id"))
         if entry is not None:  # écriture ajoutée par un collègue entre les deux lectures
             entry["lines"].append(line)
+    for entry in entries:
+        entry["version"] = entry_version(entry, entry["lines"])
     return entries
 
 
@@ -1421,13 +1435,14 @@ def compute_financial_statements(db: Session, company_id: int, fiscal_year_id: i
     }
 
 
-def update_open_entry(db: Session, company_id: int, entry_id: int, data: JournalEntryCreate) -> JournalEntry:
+def update_open_entry(db: Session, company_id: int, entry_id: int, data: JournalEntryCreate, expected_version: Optional[str] = None) -> JournalEntry:
     entry = _lock_entry(db, company_id, entry_id)
     if entry.status == "VALIDE":
         raise HTTPException(
             status_code=400,
             detail="Intangibilité PAF/FEC : une écriture validée ne peut plus être modifiée (passez une contre-passation).",
         )
+    _refuse_outdated(entry, expected_version)
     fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
     if fy and fy.is_closed:
         raise HTTPException(status_code=400, detail="Exercice clôturé : modification interdite.")
@@ -1496,13 +1511,14 @@ def update_open_entry(db: Session, company_id: int, entry_id: int, data: Journal
     return entry
 
 
-def delete_open_entry(db: Session, company_id: int, entry_id: int) -> dict:
+def delete_open_entry(db: Session, company_id: int, entry_id: int, expected_version: Optional[str] = None) -> dict:
     entry = _lock_entry(db, company_id, entry_id)
     if entry.status == "VALIDE":
         raise HTTPException(
             status_code=400,
             detail="Intangibilité PAF/FEC : une écriture validée ne peut pas être supprimée.",
         )
+    _refuse_outdated(entry, expected_version)
     fy = db.query(FiscalYear).filter(FiscalYear.id == entry.fiscal_year_id).first()
     if fy and fy.is_closed:
         raise HTTPException(status_code=400, detail="Exercice clôturé : suppression interdite.")
