@@ -72,6 +72,10 @@ def _lire_operations(db: Session, company_id: int, compte: str, du: date, au: da
     return ops, devises
 
 
+def montants_des_operations(db: Session, company_id: int, compte: str, du: date, au: date) -> Dict[int, int]:
+    return {o.id: o.montant for o in _lire_operations(db, company_id, compte, du, au)[0]}
+
+
 def _cheque(op: Operation, ligne: Ligne) -> bool:
     texte = sans_accent(f"{op.libelle} {ligne.libelle} {ligne.piece}")
     return op.montant < 0 and any(m in texte for m in ("cheque", "chq", "chque"))

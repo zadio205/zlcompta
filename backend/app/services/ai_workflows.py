@@ -37,7 +37,7 @@ from .ged_ocr import (
     extract_invoice_ocr_from_bytes,
     normalize_siren,
 )
-from .missions import TYPES as MISSIONS, appliquer as appliquer_mission, lettrer_groupes
+from .missions import PERIME, TYPES as MISSIONS, appliquer as appliquer_mission, lettrer_groupes
 from .missions.lettrage import analyser as analyser_lettrage
 from .revision import compute_detailed_tva_cadrage
 from .revision_dossier_pdf import build_complete_revision_dossier_pdf
@@ -641,9 +641,12 @@ def apply_workflow_proposal(
         if "lettrage" in chosen:
             try:
                 groupes = (blocks.get("lettrage") or {}).get("groupes")
+                actuels = _estimate_lettrable_401_411(db, prop.company_id, prop.fiscal_year_id)[1]
                 if groupes is None:  # proposition préparée par une version précédente
-                    groupes = _estimate_lettrable_401_411(db, prop.company_id, prop.fiscal_year_id)[1]
-                faits = lettrer_groupes(db, prop.company_id, groupes)
+                    groupes = actuels
+                valables = [g for g in groupes if g in actuels]
+                faits = lettrer_groupes(db, prop.company_id, valables)
+                faits["refus"] = [PERIME] * (len(groupes) - len(valables)) + faits["refus"]
                 result_payload["lettrage"] = {
                     "matched_pairs": len(faits["faits"]),
                     "matched_lines": sum(f["matched_lines"] for f in faits["faits"]),

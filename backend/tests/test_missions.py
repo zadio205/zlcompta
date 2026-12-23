@@ -165,7 +165,7 @@ def test_ligne_modifiee_depuis_l_analyse(dossier):
         db.delete(db.get(EntryLine, b).entry)
         db.commit()
     bilan = valider(rep).json()["result"]
-    assert bilan["groupes_appliques"] == 0 and "supprimée" in bilan["refus"][0]
+    assert bilan["groupes_appliques"] == 0 and bilan["refus"] == [missions.PERIME]
     assert a not in lettrees(dossier[0])
 
 
@@ -257,6 +257,36 @@ def test_remise_groupee_validee_reste_reconnue(dossier):
     c = carte(pointer(dossier, "330"))
     assert c["groupes"] == [] and c["signalements"] == [] or [s["titre"] for s in c["signalements"]] == ["Opérations déjà comptabilisées"]
     assert c["en_banque_pas_en_compta"] == [] and c["etat"]["ecart"] == 0
+
+
+def test_operation_importee_apres_l_analyse(dossier):
+    """Le relevé complété entre l'analyse et la validation rend le cas douteux : la ligne n'est pas pointée."""
+    a, b = banque(dossier, "2025-01-10", 50), banque(dossier, "2025-01-10", 80)
+    operation(dossier[0], "2025-01-10", 50)
+    operation(dossier[0], "2025-01-10", 80)
+    rep = pointer(dossier, "130")
+    operation(dossier[0], "2025-01-11", 50)
+    bilan = valider(rep).json()["result"]
+    assert bilan["refus"] == [missions.PERIME] and pointees([a, b]) == {b} and bilan["controle_ok"]
+
+
+def test_operation_confirmee_puis_modifiee(dossier):
+    ligne = banque(dossier, "2025-01-10", 77)
+    op = operation(dossier[0], "2025-02-20", 77)
+    rep = pointer(dossier, "77")
+    with SessionLocal() as db:
+        db.get(BankTransaction, op).amount_cents = 7800
+        db.commit()
+    bilan = valider(rep, [carte(rep)["groupes"][0]["key"]]).json()["result"]
+    assert bilan["lignes_modifiees"] == 0 and "opération du relevé" in bilan["refus"][0] and pointees([ligne]) == set()
+
+
+def test_ecriture_ajoutee_apres_l_analyse_du_lettrage(dossier):
+    ecrire(dossier, "2025-01-10", "411000", 120, "ALPHA", "FA-1")
+    ecrire(dossier, "2025-02-10", "411000", -120, "ALPHA", "BQ")
+    rep = demander(dossier, "Lettre les clients")
+    ecrire(dossier, "2025-01-20", "411000", 120, "ALPHA", "FA-2")
+    assert valider(rep).json()["result"]["refus"] == [missions.PERIME] and lettrees(dossier[0]) == {}
 
 
 def test_date_eloignee_validee_reste_reconnue(dossier):

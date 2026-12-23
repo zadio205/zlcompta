@@ -336,6 +336,20 @@ def appliquer(db: Session, prop: AiWorkflowProposal, fy: FiscalYear, choix: Opti
     return _appliquer_pointage(db, prop, fy, contenu["contexte"], retenus)
 
 
+PERIME = "Le dossier a changé depuis l'analyse et ce cas n'est plus certain : relancez la mission."
+
+
+def _toujours_certains(groupes: Dict[str, dict], analyse: dict) -> tuple[Dict[str, dict], List[str]]:
+    """Écarte les groupes « certains » qu'une nouvelle écriture ou opération a rendus douteux. Un cas confirmé reste le choix de l'utilisateur."""
+    def identite(g: dict) -> tuple:
+        ops = g.get("operation_ids") or [o["operation_id"] for o in g.get("operations", [])]
+        return frozenset(g["ligne_ids"]), frozenset(ops)
+
+    actuels = {identite(g) for g in analyse["groupes"] if g["categorie"] == "CERTAIN"}
+    gardes = {k: g for k, g in groupes.items() if g["categorie"] != "CERTAIN" or identite(g) in actuels}
+    return gardes, [PERIME] * (len(groupes) - len(gardes))
+
+
 def lettrer_groupes(db: Session, company_id: int, groupes: Sequence[Sequence[int]]) -> dict:
     """Lettre chaque groupe. Un refus n'arrête pas les autres."""
     from ..accounting import apply_lettrage
@@ -365,8 +379,10 @@ def _appliquer_lettrage(db: Session, prop: AiWorkflowProposal, fy: FiscalYear, c
             par_compte[l.compte] = par_compte.get(l.compte, 0) + l.montant
         return par_compte
 
+    groupes, perimes = _toujours_certains(groupes, lettrage.analyser(db, prop.company_id, fy, contexte["comptes"]))
     avant = soldes()
     res = lettrer_groupes(db, prop.company_id, [g["ligne_ids"] for g in groupes.values()])
+    res["refus"] = perimes + res["refus"]
     if res["faits"]:
         append_audit_block(db, prop.company_id, "MISSION_LETTRAGE", f"{len(res['faits'])} groupes", {
             "proposition": prop.id, "groupes": [{"code": f["letter_code"], "ligne_ids": f["ligne_ids"], "montant": f["amount"]} for f in res["faits"]],
@@ -391,6 +407,11 @@ def _appliquer_pointage(db: Session, prop: AiWorkflowProposal, fy: FiscalYear, c
     from ..paf import append_audit_block
 
     take_write_lock(db, prop.company_id)
+    arrete, solde = date.fromisoformat(contexte["date_arrete"]), contexte["solde_releve_cents"]
+    liens = _liens_valides(db, prop.company_id)
+    actuelle = pointage.analyser(db, prop.company_id, fy, contexte["compte"], arrete, solde, liens)
+    groupes, refus = _toujours_certains(groupes, actuelle)
+    operations = pointage.montants_des_operations(db, prop.company_id, contexte["compte"], fy.start_date, arrete)
     attendu = {int(i): m for g in groupes.values() for i, m in g["attendu"].items()}
     lignes: Dict[int, EntryLine] = {}
     ids = list(attendu)
@@ -398,11 +419,14 @@ def _appliquer_pointage(db: Session, prop: AiWorkflowProposal, fy: FiscalYear, c
         lignes |= {l.id: l for l in db.query(EntryLine).join(JournalEntry, EntryLine.entry_id == JournalEntry.id).filter(
             JournalEntry.company_id == prop.company_id, JournalEntry.fiscal_year_id == fy.id,
             EntryLine.account_num == contexte["compte"], EntryLine.id.in_(ids[debut:debut + 500]))}
-    pointees, refus, appliques = [], [], []
+    pointees, appliques = [], []
     for cle, g in groupes.items():
         du_groupe = [lignes.get(i) for i in g["ligne_ids"]]
         if any(l is None or centimes(l.debit) - centimes(l.credit) != attendu[l.id] for l in du_groupe):
             refus.append("Une écriture a changé depuis l'analyse : relancez le pointage.")
+            continue
+        if g["operation_ids"] and sum(operations.get(i, 0) for i in g["operation_ids"]) != sum(attendu[i] for i in g["ligne_ids"]):
+            refus.append("Une opération du relevé a changé depuis l'analyse : relancez le pointage.")
             continue
         for l in du_groupe:
             l.is_pointed = True
@@ -414,14 +438,12 @@ def _appliquer_pointage(db: Session, prop: AiWorkflowProposal, fy: FiscalYear, c
         })
     db.commit()
     # Contrôle : le même calcul, refait sur les données enregistrées
-    liens = _liens_valides(db, prop.company_id) + [(g["ligne_ids"], g["operation_ids"]) for g in groupes.values()]
-    relu = pointage.analyser(
-        db, prop.company_id, fy, contexte["compte"], date.fromisoformat(contexte["date_arrete"]), contexte["solde_releve_cents"], liens,
-    )
+    liens += [(groupes[c]["ligne_ids"], groupes[c]["operation_ids"]) for c in appliques]
+    relu = pointage.analyser(db, prop.company_id, fy, contexte["compte"], arrete, solde, liens)
     ecart = relu["etat"]["ecart_cents"]
     return {
         "groupes_appliques": len(appliques), "cles": appliques, "lignes_modifiees": len(pointees), "refus": refus[:10], "refus_total": len(refus),
-        "ecart": ecart / 100, "controle_ok": ecart == contexte["ecart_cents"],
+        "ecart": ecart / 100, "controle_ok": ecart == actuelle["etat"]["ecart_cents"],
         "compte_rendu": f"{_pluriel(len(pointees), 'ligne pointée', 'lignes pointées')}. "
         + ("L'écart est nul : le solde du relevé est justifié." if not ecart else f"Écart restant : {euros(ecart)}."),
     }
