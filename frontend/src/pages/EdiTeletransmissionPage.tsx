@@ -24,7 +24,7 @@ import {
   Search,
 } from 'lucide-react'
 import { tvaPeriodCode, tvaPeriods } from '../utils/fiscalYear'
-import { api, fmtEur } from '../api/client'
+import { api, downloadBlobFromUrl, fmtEur } from '../api/client'
 import { LiasseZoneDrawer } from '../components/LiasseZoneDrawer'
 import {
   Company,
@@ -35,6 +35,7 @@ import {
   FiscalYear,
 } from '../types'
 import { recomputeFormsRealtime, resolveValidationTarget } from '../utils/formulaEval'
+import { PdfPreview } from '../components/PdfPreview'
 
 interface Props {
   company: Company
@@ -96,6 +97,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
 
   // États complémentaires (TVA, Paiement, Transmissions, Millésimes)
   const [tva, setTva] = useState<any>(null)
+  const [tvaPdfReady, setTvaPdfReady] = useState(false) // imprimé officiel rempli et affiché dans l'onglet TVA
   const [tvaPeriod, setTvaPeriod] = useState('') // vide : dernière période terminée
   const [tvaExig, setTvaExig] = useState<'DEBITS' | 'ENCAISSEMENTS'>('DEBITS')
   const [transmissions, setTransmissions] = useState<EdiTransmission[]>([])
@@ -193,6 +195,8 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
       current = false
     }
   }, [company.id, fy.id, tvaPeriod, tvaExig])
+
+  const tvaPdfUrl = tva ? api.getTvaPdfUrl(company.id, fy.id, tva.period_code, tva.exigibilite) : ''
 
   useEffect(() => {
     loadMeta()
@@ -1123,7 +1127,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                         {tx.procedure}
                       </span>
                       <span className="num font-bold">{tx.external_tracking_id || tx.interchange_ref}</span>
-                      <span className="text-[#5c7361]">{tx.form_code}</span>
+                      <span className="text-[#5c7361]">{[tx.form_code, tx.period_label].filter(Boolean).join(' • ')}</span>
                       <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${statusBadgeClasses(tx)}`}>
                         {tx.status_label || tx.status}
                       </span>
@@ -1137,12 +1141,22 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                           <RefreshCw className="w-3 h-3" /> Actualiser
                         </button>
                       )}
-                      <button
-                        onClick={() => setExpandedTxId(open ? null : tx.id)}
-                        className="px-2.5 py-1 rounded-lg bg-[#f5f8f1] dark:bg-forest-800 border border-[#dce6d2] font-semibold cursor-pointer"
-                      >
-                        {open ? 'Masquer JSON Pivot' : 'Voir Snapshot JSON'}
-                      </button>
+                      {tx.has_file && (
+                        <button
+                          onClick={() => downloadBlobFromUrl(api.getEdificasDownloadUrl(tx.id), `${tx.procedure}_${tx.id}.edi`).catch((err) => setErrMsg(err.message))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pistache-600 text-white font-semibold cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" /> Télécharger le fichier
+                        </button>
+                      )}
+                      {tx.pivot_json && (
+                        <button
+                          onClick={() => setExpandedTxId(open ? null : tx.id)}
+                          className="px-2.5 py-1 rounded-lg bg-[#f5f8f1] dark:bg-forest-800 border border-[#dce6d2] font-semibold cursor-pointer"
+                        >
+                          {open ? 'Masquer JSON Pivot' : 'Voir Snapshot JSON'}
+                        </button>
+                      )}
                       {tx.external_tracking_id && (
                         <a
                           href={api.getEdiReceiptUrl(tx.id)}
@@ -1155,13 +1169,13 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                       )}
                     </div>
                   </div>
-                  {open && (
+                  {open && tx.pivot_json && (
                     <div className="p-4 border-t border-[#eef3e8] dark:border-forest-800 bg-[#fafcf8] dark:bg-forest-950/60">
                       <div className="text-[10px] font-bold uppercase text-[#5c7361] mb-1">
-                        {tx.pivot_json ? 'Snapshot immuable EdiDeclarationPivot (JSON transmis)' : 'Payload EDIFACT D00B'}
+                        Snapshot immuable EdiDeclarationPivot (JSON transmis)
                       </div>
                       <pre className="p-3 rounded-xl bg-[#14291a] text-pistache-200 text-[10px] font-mono overflow-x-auto max-h-72">
-                        {tx.pivot_json ? JSON.stringify(tx.pivot_json, null, 2) : tx.edifact_payload || '—'}
+                        {JSON.stringify(tx.pivot_json, null, 2)}
                       </pre>
                     </div>
                   )}
@@ -1186,13 +1200,26 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                 <strong className="num">{fmtEur(tva.tva_deductible)}</strong> • Net à payer :{' '}
                 <strong className="num text-pistache-700">{fmtEur(tva.tva_a_payer)}</strong>
               </p>
+              <p className="text-xs text-[#5c7361]">
+                {tva.cerfa}
+                {tva.form_edition.status !== 'OFFICIELLE' && ` : ${tva.form_edition.label}`}
+              </p>
             </div>
-            <button
-              onClick={() => handleGenerateLegacy('EDI-TVA')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white text-xs font-semibold cursor-pointer"
-            >
-              <Send className="w-3.5 h-3.5" /> Générer le fichier EDI-TVA
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => downloadBlobFromUrl(tvaPdfUrl, `${tva.form_code}.pdf`).catch((err) => setErrMsg(err.message))}
+                disabled={!tvaPdfReady}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" /> Télécharger l'imprimé
+              </button>
+              <button
+                onClick={() => handleGenerateLegacy('EDI-TVA')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" /> Générer le fichier EDI-TVA
+              </button>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <label className="flex items-center gap-1.5 font-semibold">
@@ -1224,6 +1251,13 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
               {w}
             </div>
           ))}
+          <PdfPreview
+            url={tvaPdfUrl}
+            title={`Imprimé ${tva.form_code}`}
+            loadingLabel="Remplissage de l'imprimé…"
+            errorLabel="L'imprimé n'a pas pu être rempli."
+            onReady={setTvaPdfReady}
+          />
           <table className="w-full text-xs">
             <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase text-[#5c7361]">
               <tr>

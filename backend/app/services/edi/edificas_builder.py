@@ -1,7 +1,7 @@
 """
 Moteur de génération EDIFACT / EDIFICAS 2027 (`EdificasBuilderService`)
 conforme aux cahiers des charges officiels DGFiP / EDIFICAS :
-- EDI-TVA 2027 Volume V v26.00 (ET27V05, 01/12/2026) & Formulaire 3310-CA3 2027 V4 (02/12/2026) / 3517-S-CA12 V4 / T-IDENTIF
+- EDI-TVA 2027 Volume V v26.00 (ET27V05, 01/12/2026) & formulaires 3310-CA3 2027 V4 (02/12/2026) / 3517-S-CA12 V6 (21/12/2026) / T-IDENTIF
 - EDI-TDFC : cahier des charges DGFiP 2026 (volume IV, dictionnaires 2024 à 2026), voir `tdfc_format.py`.
   L'enveloppe entre l'entreprise et le partenaire EDI relève du volume V d'EDIFICAS, non vérifié faute d'accès.
 - Syntaxe stricte ISO 9735 version 3 :
@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from ...models import Company, EdiConfiguration, EdiSoftwareProfile, FiscalYear
 from ..liasse import LiasseBuilderService
+from ..payment_forms import CA3_EDI, CA12, CA12_EDI, vat_form
 from ..tva import compute_vat, default_period_code
 from . import tdfc_format as tdfc
 from .validator import EdiValidatorService
@@ -506,38 +507,15 @@ class EdificasBuilderService:
             .first()
         )
         vat = compute_vat(db, company_id, fiscal_year_id, period_code or default_period_code(company, fy), exigibilite)
-        taxable = [r for r in vat["by_rate"] if r["rate"] > 0]
-        base_00 = round(sum(r["base_ht"] for r in vat["by_rate"] if r["rate"] == 0), 2)
-        ca_imposable = round(sum(r["base_ht"] for r in taxable) - vat["intra_base"], 2)
-        tva_nette_due = vat["tva_a_payer"]
-        credit_tva = vat["credit_tva"]
-
-        is_ca12 = str(company.tva_regime or "").upper().startswith("CA12")
-        form_code = "3517-S-CA12" if is_ca12 else "3310-CA3"
-        edifact_form = "3517SCA12" if is_ca12 else "3310CA3"
-
-        # Mapping officiel PEDI 2027 issu de 3310 CA3 2027 01 01 V4.ods (DICO 3310CA3)
-        pedi_moa_pairs: List[Tuple[str, float]] = [
-            ("CA", ca_imposable),     # A1 : Ventes, prestations de services (HT)
-            ("DB", base_00),          # E2 : Autres opérations non imposables (HT)
-            ("CC", vat["intra_base"]),  # B2 : Acquisitions intracommunautaires (HT)
-        ]
-        # Une base et une taxe par taux, sur la ligne du territoire (08, 09, 9B, 10 et 11 pour l'outre-mer...)
-        for r in taxable:
-            pedi_moa_pairs += [(r["pedi_base"], r["base_ht"]), (r["pedi_tax"], r["tva_comptabilisee"])]
-        pedi_moa_pairs += [
-            ("GH", vat["tva_collectee"]),        # 16 : Total général de la TVA brute due
-            ("GJ", vat["intra_tva"]),  # 17 : dont TVA sur acquisitions intracommunautaires
-            ("HA", vat["tva_deductible_immo"]),         # 19 : TVA déductible sur immobilisations
-            ("HB", vat["tva_deductible_abs"]),          # 20 : TVA déductible sur autres biens et services
-            ("HD", vat["credit_reporte"]),   # 22 : Report du crédit précédent
-            ("HG", vat["tva_deductible_totale"]),   # 23 : Total TVA déductible
-            ("JA", credit_tva),       # 25 : Crédit de TVA
-            ("JC", credit_tva),       # 27 : Crédit à reporter
-            ("KA", tva_nette_due),    # TD : TVA due
-            ("ND", tva_nette_due),    # 28 : TVA nette due
-            ("KE", tva_nette_due),    # 32 : Total à payer
-        ]
+        # Le fichier reprend les cases de l'imprimé : mêmes lignes, mêmes montants arrondis à l'euro, mêmes totaux
+        form = vat_form(vat)
+        cells, is_ca12 = form["cells"], form["code"] == CA12
+        form_code, edifact_form, nil_return, codes = (
+            ("3517-S-CA12", "3517SCA12", "SD", CA12_EDI) if is_ca12 else ("3310-CA3", "3310CA3", "KF", CA3_EDI)
+        )
+        amounts = {code: cells[key] for key, code in codes.items() if key in cells}
+        # Ligne 58 de la CA12 : chaque acompte déclaré a sa case cochée et son année
+        instalments = [(tick, box, cells[key]) for tick, box, key in (("TB", "UB", "@JULY"), ("TD", "UD", "@DECEMBER")) if cells.get(key)]
 
         sw = _resolve_software_profile(db, company_id)
         now = datetime.now(timezone.utc)
@@ -573,23 +551,24 @@ class EdificasBuilderService:
             period_end_ymd=vat["end_date"].strftime("%Y%m%d"),
             rof=rof_tva,
             decl_ym=vat["end_date"].strftime("%Y%m"),
-            amount_due=tva_nette_due,
+            amount_due=form["to_pay"],
         )
         msg_segments.extend(id_segs)
 
-        non_zero_pairs = [(p, v) for p, v in pedi_moa_pairs if abs(v) >= 0.5]
-        if not non_zero_pairs:
-            # Déclaration néante officielle (KF/CCI = TBX:X)
+        if not any(amounts.values()):
+            # Déclaration néante officielle (KF/CCI pour la CA3, SD/CCI pour la CA12, valeur TBX:X)
             seq, blk = self._build_group_4_entry(
                 seq,
                 edifact_form,
-                "KF",
+                nil_return,
                 "CCI",
                 ["CCI+++TBX:LIS:211'", "CAV+X:TBX:211'"],
             )
             msg_segments.extend(blk)
         else:
-            for pedi_code, val in non_zero_pairs:
+            for pedi_code, val in amounts.items():
+                if not val:
+                    continue
                 seq, blk = self._build_group_4_entry(
                     seq,
                     edifact_form,
@@ -598,6 +577,11 @@ class EdificasBuilderService:
                     [f"MOA+ZZZ:{_fmt_edifact_amount(val, integer_only=True)}'"],
                 )
                 msg_segments.extend(blk)
+        for tick, year_code, year in instalments:
+            seq, blk = self._build_group_4_entry(seq, edifact_form, tick, "CCI", ["CCI+++TBX:LIS:211'", "CAV+X:TBX:211'"])
+            msg_segments.extend(blk)
+            seq, blk = self._build_group_4_entry(seq, edifact_form, year_code, "DTM", [f"DTM+ZZZ:{year}:602'"])
+            msg_segments.extend(blk)
 
         edi_content, ung_block = self._assemble_interchange(
             sender_siret=sender_siret,
@@ -631,8 +615,8 @@ class EdificasBuilderService:
             "form_code_summary": form_code,
             "period_label": period_label or f"{form_code} {vat['period_label']}",
             "period_code": vat["period_code"],
-            "amount_due": tva_nette_due,
-            "credit_tva": credit_tva,
-            "zones_ca3": {p: v for p, v in pedi_moa_pairs},
+            "amount_due": form["to_pay"],
+            "credit_tva": form["credit"],
+            "zones": amounts,
             "validation_report": validation_report,
         }

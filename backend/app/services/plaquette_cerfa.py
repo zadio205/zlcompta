@@ -17,7 +17,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Flowable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy.orm import Session
-from ..cerfa_editions import cerfa_label, edition_for_year
+from ..cerfa_editions import FILING_DELAY, cerfa_label, edition_for_year, filing_edition
 from ..millesimes import get_millesime, list_millesimes, load_modular_schemas
 from ..models import Company, EdiTransmission, FiscalYear, FixedAsset
 from .accounting import compute_financial_statements, compute_liasse_balance
@@ -62,6 +62,11 @@ def _associate_rows(company: Company) -> List[dict]:
             "cols": [f"{pct:.1f} %".replace(".", ","), str(a.get("shares_count") or ""), _eur(amount)],
         })
     return rows or [{"code": "F1", "label": "Associés à renseigner dans la fiche client", "value": 0.0, "cols": ["", "", ""]}]
+
+
+def _form_edition(code: str, liasse_edition: dict, fy: FiscalYear, millesime: int) -> dict:
+    """Édition d'un formulaire : le relevé de solde d'IS suit sa propre date de dépôt, les autres celle de la liasse."""
+    return filing_edition(code, fy.end_date, millesime - fy.millesime) if code in FILING_DELAY else liasse_edition
 
 
 def _compute_form_data_map(
@@ -299,6 +304,8 @@ def _compute_form_data_map(
                     for ln in tf.get("lines", [])
                 ],
             }
+    if "2572-SD" in tax_by_code:
+        engine_res["values"]["2572-SD"] = tax_by_code["2572-SD"]["cells"]
     return forms_data, engine_res
 
 
@@ -343,7 +350,7 @@ def _catalog_and_values(
             continue
         applicable_codes.add(fdef["code"])
         c_base = fdef.get("cerfa_base", "")
-        cerfa_full = cerfa_label(fdef["code"], edition["edition"]) or (
+        cerfa_full = cerfa_label(fdef["code"], _form_edition(fdef["code"], edition, fy, eff_millesime)["edition"]) or (
             f"Cerfa {revs.get(c_base, c_base)}" if c_base and c_base[0].isdigit() else c_base
         )
         fdata = data_map.get(fdef["code"], {"summary_value": "—", "columns": ["Zone", "Libellé", "Montant"], "rows": []})
@@ -441,11 +448,16 @@ def build_cerfa_plaquette_pdf(
     company = db.query(Company).filter(Company.id == company_id).first()
     fiscal_year = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id).first()
     writer = PdfWriter()
-    for official, group in groupby(forms, key=lambda f: has_official_form(f["code"], edition["edition"])):
+
+    def source(f: dict) -> Optional[dict]:
+        wanted = _form_edition(f["code"], edition, fiscal_year, cat["effective_millesime"])
+        return wanted if has_official_form(f["code"], wanted["edition"]) else None
+
+    for form_edition, group in groupby(forms, key=source):
         batch = list(group)
-        if official:
+        if form_edition:
             part = render_official_forms(
-                [f["code"] for f in batch], edition, values, company, fiscal_year,
+                [f["code"] for f in batch], form_edition, values, company, fiscal_year,
                 associates=company_associates(company), accountant=accountant_display_name(db, company) or "",
             )
         else:

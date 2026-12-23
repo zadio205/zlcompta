@@ -1012,9 +1012,9 @@ def run_closing_and_liasse_precheck(
     has_xn = any(ln.get("code") == "2058A-XN" for ln in (f_2058.get("lines") or []))
     resultat_fiscal = _lval("2054-2059", "2058A-XN", rf_fallback) if has_xn else rf_fallback
 
-    is_brut = _lval("2572-SD", "I-A05")
+    is_brut = forms_by_code["2572-SD"]["totals"]["is_brut"]
     credits_impot = round(float((forms_by_code.get("2069-RCI-SD") or {}).get("amount_due") or 0.0), 2)
-    is_net = _lval("2572-SD", "SOLDE")
+    is_net = forms_by_code["2572-SD"]["totals"]["balance"]
 
     # Contrôles DGFiP sur l'ensemble des formulaires
     dgfip_ok = 0

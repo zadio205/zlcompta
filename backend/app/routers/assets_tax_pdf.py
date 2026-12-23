@@ -13,6 +13,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
+from ..cerfa_editions import filing_edition
 from ..database import get_db
 from ..auth.context import current_user
 from ..models import Company, FacturXInvoice, FiscalYear, FixedAsset, LocalUser, TaxFormAdjustment
@@ -26,9 +27,10 @@ from ..services.assets import (
     import_assets_from_tabular_file,
     is_non_depreciable_account,
 )
+from ..services.cerfa_officiel import render_official_forms
 from ..services.closing import allocate_result, check_pre_closing, close_fiscal_year_and_open_next
 from ..services.continuous import run_auto_depreciation
-from ..services.edi import compute_liasse_fiscale, compute_tva_declaration
+from ..services.edi import build_tva_pdf, compute_liasse_fiscale
 from ..services.cii import InvalidInvoice, parse_cii
 from ..services.facturx import import_facturx_xml, import_warnings
 from ..services.pdf_engine import _eur, build_facturx_hybrid_pdf, build_table_pdf, extract_facturx_from_pdf
@@ -391,6 +393,10 @@ def download_tax_form_pdf(company_id: int, form_code: str, fiscal_year_id: int =
     form = next((f for f in data["forms"] if f["code"].lower() == form_code.lower()), None)
     if not form:
         raise HTTPException(status_code=404, detail=f"Formulaire {form_code} introuvable.")
+    if form["code"] == "2572-SD":
+        fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id).first()
+        pdf = render_official_forms(["2572-SD"], filing_edition("2572-SD", fy.end_date), {"2572-SD": form["cells"]}, company, fy)
+        return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="2572-SD-{data["millesime"]}.pdf"'})
     pdf = build_table_pdf(
         title=f"FORMULAIRE DGFiP {form['code']} — {form['title']}",
         subtitle=f"Millésime {data['millesime']} • Filière {form['edi_channel']}",
@@ -468,8 +474,7 @@ def download_statement_pdf(
                 rows_l.append([t["form"], c["code"], c["label"], _eur(c["value"])])
         pdf = build_table_pdf(f"LIASSE FISCALE {liasse['form_set']}", f"Millésime {fy.millesime}", hdr, ["Tableau", "Code", "Rubrique", "Montant"], rows_l)
     else:
-        tva = compute_tva_declaration(db, company_id, fiscal_year_id)
-        pdf = build_table_pdf(f"DÉCLARATION DE TVA — {tva['form']}", f"Millésime {fy.millesime}", hdr, ["Ligne", "Désignation", "Montant"], [[l["code"], l["label"], _eur(l["amount"])] for l in tva["lines"]])
+        pdf, _name = build_tva_pdf(db, company_id, fiscal_year_id)
 
     return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{doc_type}-{fy.millesime}.pdf"'})
 

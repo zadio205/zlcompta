@@ -1362,6 +1362,7 @@ def _execute_agent_tool(
         deficits = round(float(adj.get("deficits_anterieurs") or 0.0), 2)
         rf_fallback = round(resultat_comptable + reintegrations - deductions - deficits, 2)
         f_2054_2059 = forms_by_code.get("2054-2059") or {}
+        is_slip = forms_by_code["2572-SD"]["totals"]
         has_xn = any(ln.get("code") == "2058A-XN" for ln in (f_2054_2059.get("lines") or []))
         resultat_fiscal = _line_val("2054-2059", "2058A-XN", rf_fallback) if has_xn else rf_fallback
 
@@ -1372,12 +1373,12 @@ def _execute_agent_tool(
             "deductions_fiscales": deductions,
             "deficits_anterieurs": deficits,
             "resultat_fiscal": resultat_fiscal,
-            "is_taux_reduit_15": _line_val("2572-SD", "I-A02"),
-            "is_taux_normal_25": _line_val("2572-SD", "I-A01"),
-            "is_brut": _line_val("2572-SD", "I-A05"),
-            "credits_impot_imputes": _line_val("2572-SD", "II-B"),
-            "acomptes_is_verses": _line_val("2572-SD", "II-D"),
-            "solde_is_a_payer": _line_val("2572-SD", "SOLDE"),
+            "is_taux_reduit_15": is_slip["is_reduced"],
+            "is_taux_normal_25": is_slip["is_normal"],
+            "is_brut": is_slip["is_brut"],
+            "credits_impot_imputes": -is_slip["credits"],
+            "acomptes_is_verses": -is_slip["instalments"],
+            "solde_is_a_payer": is_slip["balance"],
             "total_credits_reductions_impot": round(float((forms_by_code.get("2069-RCI-SD") or {}).get("amount_due") or 0.0), 2),
             "detail_credits_impot": {
                 "cir": _line_val("2069-RCI-SD", "CIR"),

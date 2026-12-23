@@ -8,17 +8,19 @@ Gère :
 """
 import hashlib
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
-from ...cerfa_editions import edition_for_year
+from ...cerfa_editions import cerfa_label, edition_for_year, filing_edition
 from ...millesimes import get_millesime
 from ...models import Company, EdiConfiguration, EdiTransmission, FiscalYear, TaxFormAdjustment
 from ..accounting import compute_liasse_balance
 from ..liasse_engine import evaluate_liasse_from_millesime, validate_selected_forms_or_raise
 from ..cabinet import company_legal_context
+from ..cerfa_officiel import render_official_forms
 from ..paf import append_audit_block
+from ..payment_forms import CA12, vat_form
 from ..tva import compute_vat, default_period_code, format_eur
 from .transmission_status import STATUS_GENERATED
 
@@ -232,42 +234,21 @@ def compute_tva_declaration(
     if not company or not fy:
         raise HTTPException(status_code=404, detail="Dossier ou exercice introuvable.")
     vat = compute_vat(db, company_id, fiscal_year_id, period_code or default_period_code(company, fy), exigibilite)
-    taxable = [r for r in vat["by_rate"] if r["rate"] > 0]
-    exempt = round(sum(r["base_ht"] for r in vat["by_rate"] if r["rate"] == 0), 2)
-
-    lines = [
-        {"code": "A1", "label": "Ventes, prestations de services (Base HT)", "amount": round(sum(r["base_ht"] for r in taxable) - vat["intra_base"], 2)},
-    ]
-    if vat["intra_base"]:
-        lines.append({"code": "B2", "label": "Acquisitions intracommunautaires (Base HT)", "amount": vat["intra_base"]})
-    if exempt:
-        lines.append({"code": "E2", "label": "Opérations non imposables (Base HT)", "amount": exempt})
-    for r in taxable:
-        lines.append({
-            "code": r["ca3_line"],
-            "label": f"{r['ca3_label']} — TVA brute",
-            "base": r["base_ht"],
-            "amount": r["tva_comptabilisee"],
-        })
-    lines.append({"code": "16", "label": "Total de la TVA brute due", "amount": vat["tva_collectee"]})
-    if vat["intra_tva"]:
-        lines.append({"code": "17", "label": "Dont TVA sur acquisitions intracommunautaires", "amount": vat["intra_tva"]})
-    lines += [
-        {"code": "19", "label": "Biens constituant des immobilisations (TVA déductible)", "amount": vat["tva_deductible_immo"]},
-        {"code": "20", "label": "Autres biens et services (TVA déductible)", "amount": vat["tva_deductible_abs"]},
-        {"code": "22", "label": "Report du crédit de TVA de la période précédente", "amount": vat["credit_reporte"]},
-        {"code": "23", "label": "Total de la TVA déductible", "amount": vat["tva_deductible_totale"]},
-        {"code": "25", "label": "Crédit de TVA (si ligne 23 > ligne 16)", "amount": vat["credit_tva"]},
-        {"code": "28", "label": "TVA nette due (si ligne 16 > ligne 23)", "amount": vat["tva_a_payer"]},
-        {"code": "32", "label": "TOTAL À PAYER", "amount": vat["tva_a_payer"]},
-    ]
+    form = vat_form(vat)
+    edition = filing_edition(form["code"], vat["end_date"])
     warnings = list(vat["warnings"])
     if abs(vat["ecart_collectee"]) >= 5.0:
         warnings.append(
             f"La TVA comptabilisée s'écarte de {format_eur(vat['ecart_collectee'])} de la TVA calculée sur le chiffre d'affaires : voir le cadrage en Révision."
         )
+    # La CA12 déduit les acomptes déjà payés ; la CA3 n'en a pas
+    instalments = vat["acomptes_44581"] if form["code"] == CA12 else 0.0
+    net = round(vat["tva_a_payer"] - vat["credit_tva"] - instalments, 2)
     return {
-        "form": "CA12 (Régime Simplifié Annuel)" if company.tva_regime == "CA12" else "CA3 (3310-CA3)",
+        "form": "CA12 (3517-S-SD)" if form["code"] == CA12 else "CA3 (3310-CA3-SD)",
+        "form_code": form["code"],
+        "cerfa": cerfa_label(form["code"], edition["edition"]),
+        "form_edition": edition,
         "tva_regime": company.tva_regime,
         "millesime": fy.millesime,
         "siren": company.siren,
@@ -275,51 +256,63 @@ def compute_tva_declaration(
         "period_label": vat["period_label"],
         "exigibilite": vat["exigibilite"],
         "warnings": warnings,
-        "lines": lines,
+        "lines": form["lines"],
         "tva_collectee": vat["tva_collectee"],
         "tva_deductible": vat["tva_deductible_totale"],
-        "tva_a_payer": vat["tva_a_payer"],
-        "credit_tva": vat["credit_tva"],
+        "tva_a_payer": max(0.0, net),
+        "credit_tva": max(0.0, -net),
+        "total_a_payer": form["to_pay"],
+        "credit_a_reporter": form["credit"],
     }
+
+
+def build_tva_pdf(
+    db: Session,
+    company_id: int,
+    fiscal_year_id: int,
+    period_code: Optional[str] = None,
+    exigibilite: str = "DEBITS",
+) -> Tuple[bytes, str]:
+    """Déclaration de TVA sur l'imprimé officiel, et nom du fichier."""
+    company = db.query(Company).filter(Company.id == company_id).first()
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    if not company or not fy:
+        raise HTTPException(status_code=404, detail="Dossier ou exercice introuvable.")
+    if (company.tva_regime or "").upper().startswith("FRANCHISE"):
+        raise HTTPException(status_code=400, detail="Ce dossier est en franchise de TVA : il n'a pas de déclaration à déposer.")
+    vat = compute_vat(db, company_id, fiscal_year_id, period_code or default_period_code(company, fy), exigibilite)
+    form = vat_form(vat)
+    edition = filing_edition(form["code"], vat["end_date"])
+    pdf = render_official_forms([form["code"]], edition, {form["code"]: form["cells"]}, company, fy)
+    return pdf, f"{form['code']}-{vat['start_date']:%Y%m%d}-{vat['end_date']:%Y%m%d}.pdf"
+
+
+def _edi_config(db: Session, company_id: int) -> Optional[EdiConfiguration]:
+    return (
+        db.query(EdiConfiguration)
+        .filter(or_(EdiConfiguration.company_id == company_id, EdiConfiguration.company_id.is_(None)), EdiConfiguration.is_active)
+        .order_by(EdiConfiguration.company_id.is_(None), EdiConfiguration.updated_at.desc())
+        .first()
+    )
 
 
 def build_tdfc_file(db: Session, company_id: int, fiscal_year_id: int, selected_forms: Optional[List[str]] = None) -> dict:
     """Fichier EDI-TDFC au format DGFiP, le même que celui de l'écran de télétransmission."""
     from .edificas_builder import EdificasBuilderService  # import tardif : ce module dépend de la liasse
 
-    config = (
-        db.query(EdiConfiguration)
-        .filter(or_(EdiConfiguration.company_id == company_id, EdiConfiguration.company_id.is_(None)), EdiConfiguration.is_active)
-        .order_by(EdiConfiguration.company_id.is_(None), EdiConfiguration.updated_at.desc())
-        .first()
-    )
     return EdificasBuilderService().build_tdfc_edi(
-        db, company_id, fiscal_year_id, config=config, selected_forms=selected_forms, validate=False
+        db, company_id, fiscal_year_id, config=_edi_config(db, company_id), selected_forms=selected_forms, validate=False
     )
 
 
-def _build_edifact_tva(company: Company, fy: FiscalYear, tva: dict, period_label: str, ref: str) -> str:
-    now = datetime.utcnow()
-    dt = now.strftime("%y%m%d:%H%M")
-    form_code = "CA12" if company.tva_regime == "CA12" else "CA3"
-    segments = [
-        "UNA:+.? '",
-        f"UNB+UNOC:3+{company.siren}:14+DGFIP-TVA:14+{dt}+{ref}++TVA-{fy.millesime}'",
-        f"UNH+1+INFENT:D:00B:UN:TVA{str(fy.millesime)[-2:]}1'",
-        f"BGM+{form_code}+{ref}+9'",
-        f"DTM+137:{now.strftime('%Y%m%d')}:102'",
-        f"FTX+PRD+++{period_label}'",
-        f"NAD+DT+{company.siren}::107++{company.name.upper()[:35]}++{company.city}++{company.postal_code}+FR'",
-    ]
-    for l in tva["lines"]:
-        if "base" in l:
-            segments.append(f"MOA+BHT{l['code']}:{int(round(l['base']))}:EUR'")
-        segments.append(f"MOA+TVA{l['code']}:{int(round(l['amount']))}:EUR'")
-    segments.append(f"FII+OR+{company.iban}:{company.name.upper()[:25]}+{company.bic}'")
-    seg_count = len(segments) - 1
-    segments.append(f"UNT+{seg_count}+1'")
-    segments.append(f"UNZ+1+{ref}'")
-    return "\n".join(segments)
+def build_tva_file(db: Session, company_id: int, fiscal_year_id: int, period_code: str, exigibilite: str) -> dict:
+    """Fichier EDI-TVA au format DGFiP, le même que celui de l'écran de télétransmission."""
+    from .edificas_builder import EdificasBuilderService  # import tardif, comme pour la liasse
+
+    return EdificasBuilderService().build_tva_edi(
+        db, company_id, fiscal_year_id, config=_edi_config(db, company_id), validate=False,
+        period_code=period_code, exigibilite=exigibilite,
+    )
 
 
 def _build_edifact_paiement(
@@ -375,9 +368,9 @@ def generate_edi_transmission(
     elif procedure == "EDI-TVA":
         tva = compute_tva_declaration(db, company_id, fiscal_year_id, period_code, exigibilite)
         period_label = tva["period_label"]
-        payload = _build_edifact_tva(company, fy, tva, period_label, ref)
-        form_code = "CA12" if company.tva_regime == "CA12" else "CA3"
-        amount_due = tva["tva_a_payer"]
+        built = build_tva_file(db, company_id, fiscal_year_id, tva["period_code"], exigibilite)
+        payload, ref, amount_due = built["content"], built["interchange_ref"], built["amount_due"]
+        form_code = "CA12" if tva["form_code"] == CA12 else "CA3"
     else:
         liasse = compute_liasse_fiscale(db, company_id, fiscal_year_id)
         tva = compute_tva_declaration(db, company_id, fiscal_year_id, period_code, exigibilite)

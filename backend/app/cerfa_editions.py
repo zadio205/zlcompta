@@ -1,5 +1,5 @@
 """
-Éditions des formulaires officiels de la liasse.
+Éditions des formulaires officiels de la liasse, de la TVA et du solde d'IS.
 
 Le millésime de ZLCompta est l'année de l'exercice (taux, seuils, plan comptable). L'édition est l'année imprimée sur le
 formulaire, celle de la campagne de dépôt : un exercice clos le 31 décembre 2025 se déclare sur l'édition 2026.
@@ -12,14 +12,17 @@ CERFA_NUMBERS: Dict[int, Dict[str, str]] = {
     2024: {
         "11084": "11084*25", "11085": "11085*26", "15949": "15949*06", "15948": "15948*06",
         "11176": "11176*26", "15945": "15945*06", "14349": "14349*14",
+        "10963": "10963*29", "11417": "11417*25", "12404": "12404*21",
     },
     2025: {
         "11084": "11084*26", "11085": "11085*27", "15949": "15949*07", "15948": "15948*07",
         "11176": "11176*27", "15945": "15945*07", "14349": "14349*15",
+        "10963": "10963*30", "11417": "11417*26", "12404": "12404*22",
     },
     2026: {
         "11084": "11084*28", "11085": "11085*28", "15949": "15949*08", "15948": "15948*08",
         "11176": "11176*28", "15945": "15945*08", "14349": "14349*16",
+        "10963": "10963*31", "11417": "11417*27", "12404": "12404*23",
     },
 }
 OFFICIAL_EDITIONS = tuple(sorted(CERFA_NUMBERS))
@@ -35,7 +38,10 @@ FORM_CERFA_BASE: Dict[str, str] = {
     "2065-SD": "11084", "2065-bis-SD": "11084", "2031-SD": "11085",
     "2035-SD": "11176", "2035-A-SD": "15945", "2035-B-SD": "15945", "2035-E-SD": "15945",
     "2072-S-SD": "", "2072-S-A1-SD": "", "2072-S-A2-SD": "", "2072-C-SD": "14349",
+    "3310-CA3-SD": "10963", "3517-S-SD": "11417", "2572-SD": "12404",
 }
+# Mois entre la fin de la période et le dépôt : la CA3 le mois suivant, la CA12 dans les trois mois, le 2572 le 15 du quatrième
+FILING_DELAY = {"3310-CA3-SD": 1, "3517-S-SD": 3, "2572-SD": 4}
 
 
 def natural_edition(end_date: date, tax_system: str) -> int:
@@ -65,6 +71,11 @@ def edition_for_year(end_date: date, tax_system: str, fy_millesime: int, millesi
     return edition_info(natural_edition(end_date, tax_system) + shift)
 
 
+def filing_edition(form_code: str, end_date: date, shift: int = 0) -> dict:
+    """Édition d'une déclaration de TVA ou d'un relevé de solde : celle de l'année où il se dépose."""
+    return edition_info(end_date.year + (end_date.month - 1 + FILING_DELAY[form_code]) // 12 + shift)
+
+
 def form_edition(millesime_cfg: dict) -> int:
     """Édition à appliquer aux cases ; sans exercice connu, celle d'une clôture au 31 décembre."""
     known = millesime_cfg.get("form_edition")
@@ -72,7 +83,7 @@ def form_edition(millesime_cfg: dict) -> int:
 
 
 def cerfa_label(form_code: str, edition: int) -> Optional[str]:
-    """Numéro Cerfa et édition d'un formulaire de la liasse, ou None pour un formulaire hors de cette liste."""
+    """Numéro Cerfa et édition d'un formulaire officiel, ou None pour un formulaire hors de cette liste."""
     if form_code not in FORM_CERFA_BASE:
         return None
     number = CERFA_NUMBERS[edition].get(FORM_CERFA_BASE[form_code])

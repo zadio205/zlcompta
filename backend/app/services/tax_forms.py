@@ -7,12 +7,16 @@ Moteur de Calcul du Catalogue Complet des Formulaires Fiscaux DGFiP (Millésimes
 - 2067-SD (Relevé des frais généraux)
 - Tableaux annexes liasse 2054, 2055, 2056, 2057, 2058-A/B/C, 2059-A
 """
+from datetime import date
+
 from sqlalchemy.orm import Session
 from ..database import get_or_create
 from ..models import Company, FiscalYear, TaxFormAdjustment
 from .accounting import compute_financial_statements, compute_liasse_balance
+from ..cerfa_editions import filing_edition
 from ..millesimes import get_millesime
 from .assets import get_assets_full_overview
+from .payment_forms import corporate_tax_balance
 from .tax_rules import corporate_tax, cvae, reduced_rate_cap, social_contribution, sponsorship_reduction, year_share
 
 
@@ -112,11 +116,11 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int, *, 
     is_brut = is_calc["total_is"]
     csb_33 = social_contribution(is_brut, turnover=ca, share=share, small_owner=small_owner)
     cebge_threshold = 1_500_000_000.0 if m >= 2026 else 1_000_000_000.0
-    cebge = round(is_brut * (0.412 if ca >= 3_000_000_000 else 0.206), 2) if (m >= 2025 and ca >= cebge_threshold) else 0.0
-    is_total_du = round(is_brut + csb_33 + cebge, 2)
-    credits_imputes = min(is_total_du, total_credits_2069_rci)
+    cebge_rate = 0.412 if ca >= 3_000_000_000 else 0.206
+    # Exercices clos à compter du 31 décembre 2025 (nouveautés du 2572, édition 2026)
+    cebge = round(is_brut * cebge_rate, 2) if (fy.end_date >= date(2025, 12, 31) and ca >= cebge_threshold) else 0.0
+    credits_imputes = min(is_brut, total_credits_2069_rci)  # sur l'IS seul : ni la contribution sociale, ni l'exceptionnelle
     creance_non_imputee = round(max(0.0, total_credits_2069_rci - credits_imputes), 2)
-    solde_is_net = round(is_total_du - credits_imputes - adj.acomptes_is_verses, 2)
 
     # 5. 2571-SD (Acomptes trimestriels IS : 3,75% / 6,25%)
     dispense_acomptes = is_brut < 3000.0
@@ -126,6 +130,15 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int, *, 
     remboursement_cir = round(min(creance_non_imputee, total_cir_cii), 2)
     remboursement_rad = round(min(1_000_000.0, adj.carry_back_rad), 2)
     total_2573 = round(remboursement_cir + remboursement_rad, 2)
+
+    balance = corporate_tax_balance(
+        edition=filing_edition("2572-SD", fy.end_date)["edition"],
+        base_normal=is_calc["tranche_normale_25"], tax_normal=is_calc["is_normal"],
+        base_reduced=is_calc["tranche_reduite_15"], tax_reduced=is_calc["is_reduced"],
+        sponsorship=reduction_mecenat, research=total_cir_cii, carry_back=remboursement_rad, instalments=adj.acomptes_is_verses,
+        social_base=max(0.0, is_brut - 763_000 * share) if csb_33 else 0.0, social=csb_33,
+        large_company={"turnover": ca / share, "base": is_brut, "rate": cebge_rate, "tax": cebge} if cebge else None,
+    )
 
     # 7. 1329-AC & 1329-DEF (CVAE)
     va = max(0.0, sig["valeur_ajoutee"])
@@ -177,17 +190,10 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int, *, 
             "code": "2572-SD",
             "title": "Relevé de Solde d'Impôt sur les Sociétés (IS)",
             "edi_channel": "EDI-PAIEMENT",
-            "amount_due": max(0.0, solde_is_net),
-            "lines": [
-                {"code": "I-A01", "label": "IS au taux normal (25 %)", "value": is_calc["is_normal"]},
-                {"code": "I-A02", "label": "IS au taux réduit PME (15 % ≤ 42 500 €)", "value": is_calc["is_reduced"]},
-                {"code": "I-A05", "label": "Total IS brut", "value": is_brut},
-                {"code": "CSB", "label": "Contribution sociale 3,3 % (si CA ≥ 7,63 M€ & IS > 763 k€)", "value": csb_33},
-                {"code": "CEBGE", "label": f"Contribution exceptionnelle GE (Millésime {m})", "value": cebge},
-                {"code": "II-B", "label": "Imputation créances & crédits d'impôt (CIR/CII/Mécénat)", "value": -credits_imputes},
-                {"code": "II-D", "label": "Acomptes IS déjà versés (2571-SD)", "value": -adj.acomptes_is_verses},
-                {"code": "SOLDE", "label": "SOLDE D'IS À PAYER (ou excédent si négatif)", "value": solde_is_net},
-            ],
+            "amount_due": balance["cells"]["11"],
+            "lines": balance["lines"],
+            "cells": balance["cells"],
+            "totals": balance["totals"],
         },
         {
             "code": "2573-SD",

@@ -73,6 +73,7 @@ class Page:
     def __init__(self, page):
         self.width, self.height = float(page.width), float(page.height)
         self.vert, self.horiz = [], []
+        self.outlines = [(o["x0"], o["top"], o["x1"], o["bottom"]) for o in page.curves if len(o.get("pts", [])) == 6]
         for o in page.lines + page.rects + page.curves:
             x0, x1, top, bottom = o["x0"], o["x1"], o["top"], o["bottom"]
             if x1 - x0 < 2.2 and bottom - top > 3:
@@ -177,6 +178,19 @@ class Page:
                     c = self.cell(sum(boxes[0]) / 2, y)
                     return {"y": [c[1], c[3]], "x": [round((a + b) / 2, 1) for a, b in boxes]}
         return None
+
+    def tax_office_row(self, phrase: str) -> Dict[str, list]:
+        """« SIE, numéro de dossier, clé » : la valeur s'écrit sous chaque titre, dans sa case ou dans celle du dessous."""
+        w = self.find(phrase)
+        titles = [q for q in self.words if w and abs(q["bottom"] - w["bottom"]) < 2.5 and q["x0"] >= w["x0"] - 1]
+        out = {}
+        for key, title in (("@SIE_CODE", "SIE"), ("@TAX_FILE", "dossier"), ("@TAX_FILE_KEY", "Clé")):
+            q = next((q for q in titles if q["text"] == title), None)
+            if q:
+                x, y = (q["x0"] + q["x1"]) / 2, (q["top"] + q["bottom"]) / 2
+                own = next((o for o in self.outlines if o[0] < x < o[2] and o[1] < y < o[3]), None)
+                out[key] = [own[0], q["bottom"], own[2], own[3]] if own else self.cell(x, self.cell(x, y)[3] + 4)
+        return out
 
     def date_boxes(self, phrase: str) -> Optional[dict]:
         """Huit carrés de date imprimés comme des caractères sous le libellé."""
@@ -376,6 +390,12 @@ def uncoded_zones(form: str, pages: List[Page], edition: int) -> tuple:
         put("@NAME", [x, w["top"] - 6, x + 270, w["bottom"] - 4])
         put("@ADDRESS", [x, w["bottom"] - 2, x + 270, w["bottom"] + 10])
         put("@SIREN_TEXT", p.inline("N° SIREN", width=90))
+        if kind == "S":  # le 2072-C n'a pas de cadre pour le service
+            w = p.find("Adresse du service où il")
+            put("@SIE_ADDRESS", [x, w["top"] - 6, x + 270, w["top"] + 46])
+            office = p.tax_office_row("SIE N° de dossier")
+            for key in ("@SIE_CODE", "@TAX_FILE", "@TAX_FILE_KEY"):
+                put(key, office.get(key))
         for key, label in (("@A1_COUNT", f"2072-{kind}-A1 :"), ("@A2_COUNT", f"2072-{kind}-A2 :")):
             put(key, p.inline(label, width=22))
         q = pages[1]

@@ -369,11 +369,11 @@ def test_edificas_dom_corse_export_arithmetic_and_forensic():
 
             # 1. EDIFICAS DOM + Export + Arithmétique
             edi = EdificasBuilderService().build_tva_edi(db, co.id, fy.id, period_code="ANNUEL")
-            pedi_dict = edi["zones_ca3"]
+            pedi_dict = edi["zones"]
             assert pedi_dict["FM"] == 1000.0  # DOM 8.5% Base
             assert pedi_dict["GM"] == 85.0    # DOM 8.5% TVA
             assert pedi_dict["DB"] == 500.0   # Export / exonéré 0% (zone E2 unifiée)
-            assert pedi_dict["GH"] == 85.0 + 25.50  # Total général TVA brute collectée
+            assert pedi_dict["GH"] == 85 + 26  # Total général TVA brute collectée
             assert edi["validation_report"]["is_valid"] is True
             assert edi["syntax_check"]["valid"] is True
 

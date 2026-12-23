@@ -38,7 +38,9 @@ Les formulaires 2065, 2031, 2050 à 2059, 2033, 2035 et 2072 sont imprimés sur 
 
 L'édition s'affiche en haut de l'écran Plaquette. Tant que la DGFiP n'a pas publié l'édition d'un exercice, ou que votre version de ZLCompta ne la contient pas, la dernière édition connue est utilisée et chaque page porte la mention **provisoire**.
 
-Certaines cases restent vides, car la comptabilité ne donne pas l'information : échéances à moins ou plus d'un an, part des ventes à l'exportation, plus-values des tableaux 2059-A à 2059-D, répartition par immeuble de la 2072, revenus mobiliers de la ligne 2 de la 2031. Complétez-les avant le dépôt. Les autres annexes (2067, 2069, 257x) gardent la mise en page de ZLCompta.
+Les déclarations de TVA (**3310-CA3-SD** et **3517-S-SD**) et le relevé de solde d'IS (**2572-SD**) sont aussi imprimés sur les pages de la DGFiP. Leur édition est celle de l'année du dépôt : la CA3 de décembre 2025, la CA12 et le 2572 d'un exercice clos le 31 décembre 2025 utilisent l'édition 2026.
+
+Certaines cases restent vides, car la comptabilité ne donne pas l'information : échéances à moins ou plus d'un an, part des ventes à l'exportation, plus-values des tableaux 2059-A à 2059-D, répartition par immeuble de la 2072, revenus mobiliers de la ligne 2 de la 2031. Complétez-les avant le dépôt. Les autres annexes (2067, 2069, 2571, 2573) gardent la mise en page de ZLCompta.
 
 ## Éditer la liasse
 
@@ -56,6 +58,12 @@ La plaquette annuelle comprend la page de garde, l'attestation (NP 2300) et l'an
 
 Onglet **EDI-TVA** : choisissez la période et l'exigibilité. Par défaut, ZLCompta propose la dernière période terminée. Chaque taux a sa ligne, avec sa base HT. Le crédit de TVA est repris du compte 44567, donc de la dernière déclaration comptabilisée.
 
+La déclaration s'affiche sur l'imprimé officiel rempli : **3310-CA3-SD** au régime réel normal, **3517-S-SD** (CA12) au régime simplifié. **Télécharger l'imprimé** l'enregistre en PDF. Les montants y sont arrondis à l'euro, et chaque total additionne les lignes arrondies. Sur la CA12, les acomptes versés viennent du compte 44581 : ceux payés de juin à novembre vont sur l'acompte de juillet, les autres sur celui de décembre.
+
+Le fichier EDI-TVA reprend les cases de l'imprimé, avec les codes officiels du formulaire (3310-CA3-SD ou 3517-S-SD).
+
+À compléter à la main si le dossier est concerné : les exportations et les livraisons intracommunautaires (ZLCompta porte toutes les ventes sans TVA en « Autres opérations non imposables »), les taxes assimilées, les accises et les demandes de remboursement.
+
 ## Télétransmettre (EDI-TDFC, EDI-TVA, EDI-PAIEMENT)
 
 **Contrôler & télétransmettre** :
@@ -67,7 +75,7 @@ Onglet **EDI-TVA** : choisissez la période et l'exigibilité. Par défaut, ZLCo
 
 Statuts d'une transmission : **Brouillon (.edi)**, **Envoyé (ADS)**, **Accepté (ACS)**, **Rejeté (ARS)**.
 
-**Générer le fichier EDI** dans la plaquette, et les fichiers EDI-TVA et EDI-PAIEMENT, restent sur votre poste. Ils portent la mention **Fichier généré, non transmis** : le dépôt reste à faire.
+**Générer le fichier EDI** dans la plaquette, et les fichiers EDI-TVA et EDI-PAIEMENT, restent sur votre poste. Ils portent la mention **Fichier généré, non transmis** : téléchargez-les depuis l'onglet **Historique**, le dépôt reste à faire.
 
 :::tip
 Un mode de test local permet de simuler une acceptation ou un rejet, sans rien envoyer à la DGFiP. Ces lignes portent la mention **Simulation, rien n'a été envoyé**.
