@@ -11,6 +11,7 @@ L'application en base ne se fait que sur clic utilisateur explicite (écritures 
 from __future__ import annotations
 
 import json
+import threading
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
@@ -599,17 +600,31 @@ def simulate_revision_workflow_proposal(
 # 3. APPLICATION / REJET D'UNE PROPOSITION VALIDÉE
 # ==============================================================================
 
+# Une proposition enregistre plusieurs opérations à la suite : le verrou de la base est rendu entre deux. Celui-ci tient du
+# contrôle « en attente » jusqu'au statut final. Il suffit car un seul processus applique les propositions.
+_DECISION = threading.Lock()
+
+
+def _pending_proposal(db: Session, proposal_id: int) -> AiWorkflowProposal:
+    prop = db.query(AiWorkflowProposal).filter(AiWorkflowProposal.id == proposal_id).populate_existing().first()
+    if not prop:
+        raise HTTPException(status_code=404, detail="Proposition de workflow introuvable.")
+    if prop.status != "PENDING":
+        raise HTTPException(status_code=400, detail=f"Cette proposition a déjà été traitée (statut : {prop.status}).")
+    return prop
+
+
 def apply_workflow_proposal(
     db: Session,
     proposal_id: int,
     selected_actions: Optional[List[str]] = None,
 ) -> dict:
-    prop = db.query(AiWorkflowProposal).filter(AiWorkflowProposal.id == proposal_id).first()
-    if not prop:
-        raise HTTPException(status_code=404, detail="Proposition de workflow introuvable.")
-    if prop.status != "PENDING":
-        raise HTTPException(status_code=400, detail=f"Cette proposition a déjà été traitée (statut : {prop.status}).")
+    with _DECISION:  # un double clic passerait toutes les écritures deux fois
+        return _apply_pending_proposal(db, proposal_id, selected_actions)
 
+
+def _apply_pending_proposal(db: Session, proposal_id: int, selected_actions: Optional[List[str]]) -> dict:
+    prop = _pending_proposal(db, proposal_id)
     fy = db.query(FiscalYear).filter(FiscalYear.id == prop.fiscal_year_id, FiscalYear.company_id == prop.company_id).first()
     if not fy:
         raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
@@ -741,15 +756,12 @@ def apply_workflow_proposal(
 
 
 def reject_workflow_proposal(db: Session, proposal_id: int) -> dict:
-    prop = db.query(AiWorkflowProposal).filter(AiWorkflowProposal.id == proposal_id).first()
-    if not prop:
-        raise HTTPException(status_code=404, detail="Proposition de workflow introuvable.")
-    if prop.status != "PENDING":
-        raise HTTPException(status_code=400, detail=f"Cette proposition a déjà été traitée (statut : {prop.status}).")
-    prop.status = "REJECTED"
-    prop.decided_at = datetime.utcnow()
-    db.commit()
-    return {"ok": True, "proposal_id": prop.id, "workflow_type": prop.workflow_type, "status": prop.status}
+    with _DECISION:  # une proposition en cours d'application ne peut plus être rejetée
+        prop = _pending_proposal(db, proposal_id)
+        prop.status = "REJECTED"
+        prop.decided_at = datetime.utcnow()
+        db.commit()
+        return {"ok": True, "proposal_id": prop.id, "workflow_type": prop.workflow_type, "status": prop.status}
 
 
 # ==============================================================================

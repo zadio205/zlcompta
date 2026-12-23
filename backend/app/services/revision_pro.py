@@ -420,6 +420,7 @@ def generate_cutoff_prorata_with_extourne(
             source="REVISION_CUTOFF",
             lines=lines,
         ),
+        commit=False,
     )
     append_audit_block(
         db=db,
@@ -491,6 +492,7 @@ def generate_cutoff_prorata_with_extourne(
                 source="REVISION_CUTOFF_EXTOURNE",
                 lines=reversed_lines,
             ),
+            commit=False,
         )
         extourne_num = ext_entry.ecriture_num
         next_fy_label = next_fy.label
@@ -1118,6 +1120,7 @@ def post_doubtful_receivable_od(
                     {"account_num": cli_acc, "comp_aux_num": aux_num_cd, "comp_aux_lib": c_name, "line_label": f"Virement 416 {c_name}", "debit": 0.0, "credit": round(amount_ttc, 2)},
                 ],
             ),
+            commit=False,
         )
         reclass_num = e_reclass.ecriture_num
 
@@ -1140,6 +1143,7 @@ def post_doubtful_receivable_od(
                     {"account_num": "491000", "comp_aux_num": aux_num_cd, "comp_aux_lib": c_name, "line_label": f"Dépréciation client {c_name}", "debit": 0.0, "credit": depreciation},
                 ],
             ),
+            commit=False,
         )
         depr_num = e_depr.ecriture_num
     elif act == "REPRISE":
@@ -1161,6 +1165,7 @@ def post_doubtful_receivable_od(
                     {"account_num": "781740", "line_label": f"Reprise dépréciation créance {c_name}", "debit": 0.0, "credit": depreciation},
                 ],
             ),
+            commit=False,
         )
         depr_num = e_rep.ecriture_num
     elif act == "IRRECOUVRABLE":
@@ -1186,6 +1191,7 @@ def post_doubtful_receivable_od(
                 source="REVISION_CREANCE_DOUTEUSE",
                 lines=irrec_lines,
             ),
+            commit=False,
         )
         depr_num = e_irr.ecriture_num
 
@@ -1352,6 +1358,7 @@ def post_stock_variation_od(
                 source="REVISION_STOCK",
                 lines=lines,
             ),
+            commit=False,
         )
         append_audit_block(
             db=db,
@@ -1395,6 +1402,7 @@ def post_stock_variation_od(
                 source="REVISION_STOCK_DEPRECIATION",
                 lines=depr_lines,
             ),
+            commit=False,
         )
         append_audit_block(
             db=db,
