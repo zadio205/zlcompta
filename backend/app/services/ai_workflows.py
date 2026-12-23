@@ -37,7 +37,7 @@ from .ged_ocr import (
     extract_invoice_ocr_from_bytes,
     normalize_siren,
 )
-from .missions import PERIME, TYPES as MISSIONS, appliquer as appliquer_mission, lettrer_groupes
+from .missions import PERIME, SANS_EXERCICE, TYPES as MISSIONS, appliquer as appliquer_mission, lettrer_groupes
 from .missions.lettrage import analyser as analyser_lettrage
 from .revision import compute_detailed_tva_cadrage
 from .revision_dossier_pdf import build_complete_revision_dossier_pdf
@@ -613,7 +613,7 @@ def apply_workflow_proposal(
     fy = db.query(FiscalYear).filter(FiscalYear.id == prop.fiscal_year_id, FiscalYear.company_id == prop.company_id).first()
     if not fy:
         raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
-    if fy.is_closed:
+    if fy.is_closed and prop.workflow_type not in SANS_EXERCICE:
         raise HTTPException(status_code=400, detail="Exercice clôturé : application impossible.")
 
     raw_items = _safe_json_loads(prop.items_json, [] if prop.workflow_type == "GED_BATCH" else {})

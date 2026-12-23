@@ -1069,7 +1069,7 @@ class AiWorkflowProposal(Base):
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
     fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
-    workflow_type = Column(String(40), nullable=False, index=True)  # GED_BATCH | REVISION_PREP | MISSION_LETTRAGE | MISSION_POINTAGE
+    workflow_type = Column(String(40), nullable=False, index=True)  # GED_BATCH | REVISION_PREP | MISSION_… (services/missions)
     status = Column(String(20), default="PENDING", index=True)  # PENDING | APPLIED | REJECTED
     title = Column(String(250), nullable=False, default="")
     summary_json = Column(Text, default="{}")

@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronRight, Loader2 } from 'lucide-react'
+import { AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, Copy, Loader2 } from 'lucide-react'
 
 interface MissionLine {
   ligne_id: number
@@ -27,6 +27,14 @@ interface MissionGroup {
   montant: number
   lignes: MissionLine[]
   operations?: BankOperation[]
+  ecriture?: { compte: string; libelle: string; debit: number; credit: number }[]
+}
+
+interface MissionCheck {
+  etat: 'OK' | 'BLOQUANT' | 'A_JUSTIFIER' | 'NON_VERIFIABLE'
+  titre: string
+  detail: string
+  conseil: string
 }
 
 interface MissionSignal {
@@ -34,11 +42,19 @@ interface MissionSignal {
   tiers?: string
   detail: string
   conseil: string
+  lignes?: MissionLine[]
 }
 
 export interface MissionAction {
   type: string
-  mission?: 'MISSION_LETTRAGE' | 'MISSION_POINTAGE'
+  mission?: string
+  bouton?: string
+  verdict?: string
+  favorable?: boolean
+  controles?: MissionCheck[]
+  tableau?: { libelle: string; montant?: number; nombre?: number }[]
+  messages?: { titre: string; texte: string }[]
+  suites?: { libelle: string; demande: string }[]
   proposal_id?: number
   title?: string
   groupes?: MissionGroup[]
@@ -62,6 +78,8 @@ interface CardProps {
   state: { status: string; busy?: boolean; error?: string; result?: any }
   onApply: (keys: string[]) => void
   onReject: () => void
+  onSend: (message: string) => void
+  sending: boolean
 }
 
 const eur = (v: number) => `${v.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`
@@ -99,6 +117,47 @@ const Lines: React.FC<{ lignes: MissionLine[]; operations?: BankOperation[] }> =
   </ul>
 )
 
+const Entry: React.FC<{ lignes: NonNullable<MissionGroup['ecriture']> }> = ({ lignes }) => (
+  <span className={`${muted} block mt-1 rounded-md bg-[#f6f9f2] dark:bg-forest-800 px-2 py-1`}>
+    <span className="block font-semibold">Écriture proposée</span>
+    {lignes.map((l, i) => (
+      <span key={i} className="flex justify-between gap-2">
+        <span className="min-w-0 break-words">
+          {l.compte} · {l.libelle}
+        </span>
+        <span className="num shrink-0">{l.debit ? `D ${eur(l.debit)}` : `C ${eur(l.credit)}`}</span>
+      </span>
+    ))}
+  </span>
+)
+
+const Message: React.FC<{ titre: string; texte: string }> = ({ titre, texte }) => {
+  const [copie, setCopie] = useState('')
+  const copier = () =>
+    navigator.clipboard.writeText(texte).then(
+      () => setCopie('Copié'),
+      () => setCopie('Copie refusée : sélectionnez le texte'),
+    )
+  return (
+    <div className="px-2.5 py-1.5 text-[10.5px] space-y-1">
+      <div className="flex items-start justify-between gap-2">
+        <strong className="min-w-0 break-words">{titre}</strong>
+        <button type="button" onClick={copier} aria-label={`Copier : ${titre}`} className="shrink-0 inline-flex items-center gap-1 text-pistache-800 dark:text-pistache-300 font-semibold cursor-pointer">
+          <Copy className="w-3 h-3" /> <span role="status">{copie || 'Copier'}</span>
+        </button>
+      </div>
+      <div className="whitespace-pre-wrap break-words">{texte}</div>
+    </div>
+  )
+}
+
+const CHECKS: [MissionCheck['etat'], string, string][] = [
+  ['BLOQUANT', 'Bloquants', 'text-red-700 dark:text-red-300'],
+  ['A_JUSTIFIER', 'À justifier', 'text-amber-800 dark:text-amber-300'],
+  ['NON_VERIFIABLE', 'Non vérifiables', ''],
+  ['OK', 'Conformes', 'text-emerald-800 dark:text-emerald-300'],
+]
+
 const Section: React.FC<{ title: string; count: number; open?: boolean; children: React.ReactNode }> = ({ title, count, open, children }) =>
   count > 0 ? (
     <details open={open} className={`group ${frame}`}>
@@ -110,12 +169,12 @@ const Section: React.FC<{ title: string; count: number; open?: boolean; children
     </details>
   ) : null
 
-export const MissionCard: React.FC<CardProps> = ({ action, state, onApply, onReject }) => {
+export const MissionCard: React.FC<CardProps> = ({ action, state, onApply, onReject, onSend, sending }) => {
   const groups = action.groupes || []
   const sure = groups.filter((g) => g.categorie === 'CERTAIN')
   const doubtful = groups.filter((g) => g.categorie === 'A_CONFIRMER')
   const [selected, setSelected] = useState<string[]>(() => sure.map((g) => g.key))
-  const isPointage = action.mission === 'MISSION_POINTAGE'
+  const button = action.bouton || (action.mission === 'MISSION_POINTAGE' ? 'Pointer la sélection' : 'Lettrer la sélection')
   const pending = state.status === 'PENDING' && Boolean(action.proposal_id)
   const locked = !pending || state.busy
   const allSure = sure.every((g) => selected.includes(g.key))
@@ -138,10 +197,11 @@ export const MissionCard: React.FC<CardProps> = ({ action, state, onApply, onRej
       <span className="min-w-0 flex-1">
         <span className="flex justify-between gap-2 font-semibold">
           <span className="min-w-0 break-words">{g.tiers}</span>
-          <span className="num shrink-0">{eur(g.montant)}</span>
+          {g.montant > 0 && <span className="num shrink-0">{eur(g.montant)}</span>}
         </span>
         <span className="block break-words">{g.motif}</span>
         <Lines lignes={g.lignes} operations={g.operations} />
+        {(g.ecriture || []).length > 0 && <Entry lignes={g.ecriture!} />}
       </span>
     </label>
   )
@@ -159,6 +219,46 @@ export const MissionCard: React.FC<CardProps> = ({ action, state, onApply, onRej
           </span>
         )}
       </div>
+
+      {action.verdict && (
+        <div
+          className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+            action.favorable
+              ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+              : 'bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200'
+          }`}
+        >
+          {action.verdict}
+        </div>
+      )}
+
+      {(action.tableau || []).length > 0 && (
+        <table className="w-full text-[10.5px]">
+          <tbody>
+            {action.tableau!.map((t) => (
+              <tr key={t.libelle}>
+                <td className="py-0.5 pr-2">{t.libelle}</td>
+                <td className="num text-right whitespace-nowrap">{t.montant === undefined ? t.nombre : eur(t.montant)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      {CHECKS.map(([etat, titre, color]) => {
+        const checks = (action.controles || []).filter((c) => c.etat === etat)
+        return (
+          <Section key={etat} title={titre} count={checks.length} open={etat !== 'OK'}>
+            {checks.map((c) => (
+              <div key={c.titre} className="px-2.5 py-1.5 text-[10.5px] break-words">
+                <strong className={color}>{c.titre}</strong>
+                {c.detail && <div>{c.detail}</div>}
+                {c.conseil && <div className={muted}>{c.conseil}</div>}
+              </div>
+            ))}
+          </Section>
+        )
+      })}
 
       {action.etat && (
         <table className="w-full text-[10.5px]">
@@ -195,8 +295,19 @@ export const MissionCard: React.FC<CardProps> = ({ action, state, onApply, onRej
               <strong>{s.tiers ? `${s.titre}, ${s.tiers}` : s.titre}</strong>
               <div>{s.detail}</div>
               <div className={muted}>{s.conseil}</div>
+              {(s.lignes || []).length > 0 && (
+                <details>
+                  <summary className={`${muted} cursor-pointer`}>Voir les lignes ({s.lignes!.length})</summary>
+                  <Lines lignes={s.lignes!} />
+                </details>
+              )}
             </div>
           </div>
+        ))}
+      </Section>
+      <Section title="Messages à copier, rien n'est envoyé" count={(action.messages || []).length}>
+        {(action.messages || []).map((m, i) => (
+          <Message key={i} titre={m.titre} texte={m.texte} />
         ))}
       </Section>
       <Section title="En comptabilité, pas en banque" count={(action.en_compta_pas_en_banque || []).length}>
@@ -237,7 +348,7 @@ export const MissionCard: React.FC<CardProps> = ({ action, state, onApply, onRej
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-[11px] font-bold hover:opacity-90 cursor-pointer disabled:opacity-50"
           >
             {state.busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-            {isPointage ? 'Pointer' : 'Lettrer'} la sélection ({selected.length})
+            {button} ({selected.length})
           </button>
           <button
             type="button"
@@ -247,6 +358,22 @@ export const MissionCard: React.FC<CardProps> = ({ action, state, onApply, onRej
           >
             Annuler
           </button>
+        </div>
+      )}
+
+      {(action.suites || []).length > 0 && (
+        <div className="flex flex-wrap gap-1.5 pt-0.5">
+          {action.suites!.map((s) => (
+            <button
+              key={s.demande}
+              type="button"
+              disabled={sending}
+              onClick={() => onSend(s.demande)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#dce6d2] dark:border-forest-700 text-[10.5px] font-semibold hover:border-pistache-500 cursor-pointer disabled:opacity-50"
+            >
+              {s.libelle} <ArrowRight className="w-3 h-3 shrink-0" />
+            </button>
+          ))}
         </div>
       )}
     </section>

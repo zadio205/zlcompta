@@ -85,6 +85,20 @@ const fmtEur = (v: number | undefined | null) =>
 const QUICK_PROMPTS = [
   { label: 'Lettrer clients et fournisseurs', prompt: 'Lettre les clients et les fournisseurs' },
   { label: 'Pointer la banque', prompt: 'Pointe la banque' },
+  { label: 'Vider le 471', prompt: 'Vide le 471' },
+  { label: 'Pièces manquantes', prompt: 'Quelles pièces manquent ?' },
+  { label: 'Saisir les factures en attente', prompt: 'Saisis les factures en attente' },
+  { label: 'Relancer les clients', prompt: 'Prépare les relances' },
+  { label: 'Contrôler la TVA', prompt: 'Contrôle la TVA' },
+  { label: 'Réviser par cycle', prompt: 'Fais la révision du dossier' },
+  { label: 'Écritures d’inventaire', prompt: 'Prépare les écritures d’inventaire' },
+  { label: 'Amortissements', prompt: 'Passe les amortissements' },
+  { label: 'Emprunts', prompt: 'Contrôle les emprunts' },
+  { label: 'Crédit-bail', prompt: 'Contrôle le crédit-bail' },
+  { label: 'Prêt à clôturer ?', prompt: 'Le dossier est-il prêt à clôturer ?' },
+  { label: 'Contrôler la liasse', prompt: 'Contrôle la liasse' },
+  { label: 'Contrôler le FEC', prompt: 'Contrôle le FEC' },
+  { label: 'Point commercial', prompt: 'Prépare mon point commercial' },
   { label: 'Simuler saisie lot GED', prompt: 'Simule la saisie en lot de toutes les factures en attente dans la GED sans rien enregistrer.' },
   { label: 'Préparer révision complète', prompt: 'Prépare la révision complète du dossier (lettrage, amortissements, cut-off, créances douteuses, TVA, 471 et banque) en simulation.' },
   { label: 'Points en suspens & mail client', prompt: 'Liste les points en suspens du dossier, rédige un brouillon d’email pour le client et prépare le PDF récapitulatif.' },
@@ -951,6 +965,8 @@ export const AiAgentDrawer: React.FC<Props> = ({
                               state={proposalStates[pid] || { status: 'PENDING' }}
                               onApply={(keys) => applyMission(pid, keys)}
                               onReject={() => handleRejectProposal(pid)}
+                              onSend={sendMessage}
+                              sending={sending}
                             />
                           )
                         if (a.type === 'MISSION_FORM')

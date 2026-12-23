@@ -63,6 +63,7 @@ class Ligne:
     montant: int  # centimes, débit positif
     pointee: bool
     a_nouveau: bool
+    lettree: bool = False
     ref: str = ""
     citees: frozenset = field(default_factory=frozenset)
 
@@ -114,7 +115,7 @@ def lire_lignes(
             tiers=(ln.comp_aux_num or "").strip(), nom_tiers=(ln.comp_aux_lib or ln.comp_aux_num or "").strip(),
             date=quand, piece=piece or "", libelle=ln.line_label or titre or "", montant=montant,
             pointee=bool(ln.is_pointed), a_nouveau=(journal or "").upper() in ("AN", "RAN", "ANO"),
-            ref=reference(piece), citees=references(ln.line_label, titre, piece),
+            lettree=bool(ln.ecriture_let), ref=reference(piece), citees=references(ln.line_label, titre, piece),
         ))
     return lignes
 

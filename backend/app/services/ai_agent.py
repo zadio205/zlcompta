@@ -2190,13 +2190,8 @@ def _mission_turn(
     model: str,
 ) -> dict:
     """ZLCompta exécute la mission ; le modèle connecté, s'il y en a un, ne fait qu'expliquer le résultat."""
-    if mission["type"] == missions.LETTRAGE:
-        outil, args = "run_auto_lettrage", {"comptes": mission["comptes"]}
-        res = missions.lancer_lettrage(db, company, fy, mission["comptes"])
-    else:
-        outil = "mission_pointage"
-        args = {"compte": mission["compte"], "date_arrete": str(mission["date_arrete"] or ""), "solde_cents": mission["solde"]}
-        res = missions.lancer_pointage(db, company, fy, mission["compte"], mission["date_arrete"], mission["solde"])
+    outil, args = missions.outil(mission)
+    res = missions.lancer(db, company, fy, mission)
 
     explication, raison = "", ""
     if res["statut"] in ("A_VALIDER", "RIEN_A_VALIDER") and model:

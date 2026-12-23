@@ -147,7 +147,7 @@ try {
     await page.reload({ waitUntil: 'networkidle' })
   })
 
-  await step('Agent IA : lettrage et pointage attendent la validation', async () => {
+  await step('Agent IA : les missions attendent la validation', async () => {
     await openYear()
     await page.getByTitle("Ouvrir l'Agent IA multi-modules (Cloud & Local)").click()
     await page.getByRole('button', { name: 'Lettrer clients et fournisseurs' }).click()
@@ -160,6 +160,18 @@ try {
     await page.getByLabel('Solde du relevé').fill('1 000,00')
     await page.getByRole('button', { name: 'Analyser le pointage' }).click()
     await page.getByText(/Pointage 512\d+ au|Aucune opération bancaire n'est importée/).first().waitFor()
+    await page.getByPlaceholder(/Demandez une analyse/).fill('Passe les amortissements')
+    await page.getByPlaceholder(/Demandez une analyse/).press('Enter')
+    const assets = page.getByRole('region', { name: /^Immobilisations et amortissements/ })
+    await assets.getByText('Écriture proposée').first().waitFor()
+    await assets.getByRole('button', { name: /^Enregistrer la sélection/ }).click()
+    await assets.getByRole('status').getByText(/en brouillard, à relire/).waitFor()
+    await page.getByPlaceholder(/Demandez une analyse/).fill('Le dossier est-il prêt à clôturer ?')
+    await page.getByPlaceholder(/Demandez une analyse/).press('Enter')
+    const closing = page.getByRole('region', { name: /^Contrôle avant clôture/ })
+    await closing.getByText(/^Pas prêt à clôturer/).waitFor()
+    await closing.getByRole('button', { name: 'Contrôle la TVA' }).click()
+    await page.getByRole('region', { name: /^Contrôle de TVA/ }).getByText(/déclarations déposées reste à faire/).first().waitFor()
     await page.reload({ waitUntil: 'networkidle' })
   })
 
