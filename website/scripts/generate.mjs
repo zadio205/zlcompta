@@ -1,5 +1,6 @@
 // Génère les parties de la documentation qui se déduisent du code, avant chaque build :
-//   - src/generated/meta.json                      version de l'app (frontend/package.json)
+//   - src/generated/meta.json                      version de l'app : dernière GitHub Release publiée
+//                                                  (repli : frontend/package.json)
 //   - src/content/docs/concepts/glossaire.md       depuis GLOSSARY.md
 //   - src/content/docs/ia/connecteur-mcp.md        depuis docs/MCP.md (une seule source à maintenir)
 //   - src/content/docs/ia/outils-mcp.md            depuis backend/app/mcp_server/tools.py
@@ -35,8 +36,35 @@ const frDate = (iso) =>
 
 console.log('Génération de la documentation ZLCompta…');
 
-// 1. Version --------------------------------------------------------------------------
-const version = JSON.parse(readFileSync(join(root, 'frontend/package.json'), 'utf8')).version;
+// 1. Version ------------------------------------------------------------------------
+// La version affichée est celle de la dernière Release publiée sur GitHub : elle suit
+// donc chaque publication, même si frontend/package.json n'a pas été incrémenté.
+const releases = await (async () => {
+  let releases = null;
+  try {
+    const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'zlcompta-docs' };
+    if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+    const r = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=100`, { headers });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    releases = (await r.json()).filter((x) => !x.draft);
+  } catch (e) {
+    try {
+      // Repli : CLI GitHub authentifiée (poste de développement).
+      releases = JSON.parse(execFileSync('gh', ['api', `repos/${REPO}/releases?per_page=100`], { stdio: ['ignore', 'pipe', 'ignore'] }).toString()).filter((x) => !x.draft);
+    } catch {
+      console.warn(`  ! Releases GitHub indisponibles (${e.message}) : page Nouveautés minimale.`);
+    }
+  }
+  return releases;
+})();
+const pkgVersion = JSON.parse(readFileSync(join(root, 'frontend/package.json'), 'utf8')).version;
+const latest = (releases || [])
+  .filter((r) => !r.prerelease && r.published_at)
+  .sort((a, b) => b.published_at.localeCompare(a.published_at))[0];
+const version = process.env.DOCS_VERSION?.replace(/^v/, '') || latest?.tag_name.replace(/^v/, '') || pkgVersion;
+if (latest && latest.tag_name.replace(/^v/, '') !== pkgVersion) {
+  console.warn(`  ! frontend/package.json indique ${pkgVersion}, la dernière Release est ${latest.tag_name} : la doc affiche ${version}.`);
+}
 write('src/generated/meta.json', JSON.stringify({ version, generatedAt: new Date().toISOString() }, null, 2) + '\n');
 
 // 2. Glossaire ------------------------------------------------------------------------
@@ -96,21 +124,6 @@ write('src/generated/meta.json', JSON.stringify({ version, generatedAt: new Date
 
 // 4. Nouveautés (GitHub Releases) -----------------------------------------------------
 {
-  let releases = null;
-  try {
-    const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'zlcompta-docs' };
-    if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-    const r = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=100`, { headers });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    releases = (await r.json()).filter((x) => !x.draft);
-  } catch (e) {
-    try {
-      // Repli : CLI GitHub authentifiée (poste de développement).
-      releases = JSON.parse(execFileSync('gh', ['api', `repos/${REPO}/releases?per_page=100`], { stdio: ['ignore', 'pipe', 'ignore'] }).toString()).filter((x) => !x.draft);
-    } catch {
-      console.warn(`  ! Releases GitHub indisponibles (${e.message}) : page Nouveautés minimale.`);
-    }
-  }
   let md = `---\ntitle: Nouveautés\ndescription: Historique des versions de ZLCompta, repris des notes de publication GitHub.\nsidebar:\n  order: 1\n  badge: { text: auto, variant: success }\ntableOfContents:\n  maxHeadingLevel: 2\n---\n${GEN}\n\n`;
   md += `Version actuelle : **${version}**. Chaque version publiée sur [GitHub Releases](https://github.com/${REPO}/releases) apparaît ici automatiquement, avec ses notes de publication.\n`;
   if (releases?.length) {

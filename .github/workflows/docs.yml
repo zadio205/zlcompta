@@ -1,5 +1,6 @@
 # Documentation ZLCompta (website/) : construite à chaque PR, publiée sur GitHub Pages
-# à chaque Release, à chaque fusion sur main qui touche la doc, ou à la demande.
+# à chaque Release (relancée sur main), à chaque fusion sur main qui touche la doc,
+# chaque lundi (filet de sécurité) ou à la demande.
 name: Docs
 
 on:
@@ -15,6 +16,8 @@ on:
       - 'backend/app/mcp_server/**'
       - '.github/workflows/docs.yml'
   pull_request:
+  schedule:
+    - cron: '0 5 * * 1'
   workflow_dispatch:
     inputs:
       screenshots:
@@ -30,6 +33,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Une Release s'exécute sur son tag (ex. v0.0.3), que l'environnement github-pages
+  # refuse de déployer (seule la branche main y est autorisée). On relance donc la
+  # publication sur main, avec les captures, ce qui reprend la nouvelle version.
+  release:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Publier la doc depuis main pour ${{ github.event.release.tag_name }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main -f screenshots=true
+
   # Rappel non bloquant : un écran modifié sans page de doc modifiée.
   check:
     if: github.event_name == 'pull_request'
@@ -53,6 +70,7 @@ jobs:
           fi
 
   build:
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     env:
       DOCS_SITE: ${{ vars.DOCS_SITE }}
@@ -88,7 +106,7 @@ jobs:
       # Captures : à chaque Release ou à la demande. En cas d'échec, les captures
       # déjà présentes dans le dépôt sont utilisées.
       - name: Captures d'écran de l'application
-        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.screenshots)
+        if: github.event_name == 'workflow_dispatch' && inputs.screenshots
         continue-on-error: true
         run: |
           (cd frontend && npm ci)
@@ -107,7 +125,7 @@ jobs:
           path: website/dist
 
   deploy:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'release'
     needs: build
     runs-on: ubuntu-latest
     permissions:

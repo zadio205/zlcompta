@@ -13,7 +13,7 @@ La documentation vit dans le dossier `website/` du dépôt, à côté du code. E
 
 | Page | Source |
 |---|---|
-| Numéro de version (en haut de chaque page) | `frontend/package.json` |
+| Numéro de version (en haut de chaque page) | Dernière GitHub Release publiée (repli : `frontend/package.json`) |
 | [Nouveautés](../nouveautes/) | Notes des GitHub Releases |
 | [Connecteur IA (MCP)](../../ia/connecteur-mcp/) | `docs/MCP.md` |
 | [Référence des outils MCP](../../ia/outils-mcp/) | `backend/app/mcp_server/tools.py` |
@@ -45,7 +45,8 @@ sidebar:
 
 Le workflow `.github/workflows/docs.yml` construit et publie le site sur GitHub Pages :
 
-- à chaque **publication d'une Release** (le même geste que pour le `.dmg` et l'installeur Windows) ;
+- à chaque **publication d'une Release** (le même geste que pour le `.dmg` et l'installeur Windows) : le workflow relance la publication sur `main`, seule branche autorisée à déployer sur GitHub Pages, et refait les captures ;
+- chaque lundi matin, par sécurité ;
 - à chaque fusion sur `main` qui touche `website/`, `docs/` ou `GLOSSARY.md` ;
 - à la demande, depuis l'onglet Actions (**Run workflow**).
 
