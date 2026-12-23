@@ -121,6 +121,20 @@ def _is_simulated_move(tx: BankTransaction) -> bool:
     )
 
 
+def _check_entry_numbers(db: Session, company: Company, clean: bool) -> List[dict]:
+    """Numéros en double. Contrôlés aussi dans les dossiers de démonstration : un seul doublon prive toute la base de l'index unique."""
+    items: List[dict] = []
+    duplicates = renumber_duplicate_entries(db, company.id, apply=clean)
+    for key, code, label, action in (
+        ("fixable", "NUMEROS_EN_DOUBLE", "Numéros portés par plusieurs écritures validées", "CORRIGER"),
+        ("closed", "NUMEROS_EN_DOUBLE_CLOTURE", "Numéros en double dans un exercice clôturé", "VERIFIER"),
+    ):
+        if duplicates[key]:
+            nums = ", ".join(sorted(set(duplicates[key]))[:5])
+            items.append({"code": code, "label": f"{label} : {nums}", "count": len(duplicates[key]), "action": action})
+    return items
+
+
 def _check_company(db: Session, company: Company, clean: bool) -> List[dict]:
     items: List[dict] = []
 
@@ -218,26 +232,21 @@ def _check_company(db: Session, company: Company, clean: bool) -> List[dict]:
         examples = ", ".join(f"{num} ({code})" for num, code in alone[:5])
         add("LETTRAGE_SEUL", f"Lignes lettrées sans contrepartie, à délettrer si la facture reste due : {examples}", len(alone), "VERIFIER")
 
-    duplicates = renumber_duplicate_entries(db, company.id, apply=clean)
-    if duplicates["fixable"]:
-        nums = ", ".join(sorted(set(duplicates["fixable"]))[:5])
-        add("NUMEROS_EN_DOUBLE", f"Numéros portés par plusieurs écritures validées : {nums}", len(duplicates["fixable"]))
-    if duplicates["closed"]:
-        nums = ", ".join(sorted(set(duplicates["closed"]))[:5])
-        add("NUMEROS_EN_DOUBLE_CLOTURE", f"Numéros en double dans un exercice clôturé : {nums}", len(duplicates["closed"]), "VERIFIER")
-    return items
+    return items + _check_entry_numbers(db, company, clean)
 
 
 def run_checkup(db: Session, *, clean: bool = False, company_id: Optional[int] = None) -> dict:
-    """Liste les données supposées de chaque dossier réel et, sur demande, les remet à zéro."""
+    """Liste les données supposées des dossiers réels et les numéros en double de tous, et les corrige sur demande."""
     query = db.query(Company).order_by(Company.id.asc())
     if company_id is not None:
         query = query.filter(Company.id == company_id)
     dossiers = []
     for company in query.all():
-        if is_demo_company(company) or company.archived_at:  # lecture seule : contrôlé une fois désarchivé
+        if company.archived_at:  # lecture seule : contrôlé une fois désarchivé
             continue
-        items = _check_company(db, company, clean)
+        # Les données simulées d'un dossier de démonstration sont voulues, pas ses numéros en double
+        check = _check_entry_numbers if is_demo_company(company) else _check_company
+        items = check(db, company, clean)
         if not items:
             continue
         dossiers.append({"company_id": company.id, "company_name": company.name, "items": items})
