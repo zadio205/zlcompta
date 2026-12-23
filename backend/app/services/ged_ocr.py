@@ -676,7 +676,7 @@ def book_ged_documents_batch(
         is_sale = journal_code == "VE" or account_num.startswith("7")
         is_immo = account_num.startswith(("20", "21", "23"))
         is_credit_note = bool(item.get("is_credit_note") if item.get("is_credit_note") is not None else ocr.get("is_credit_note", False))
-        aux_code = f"{'CLI' if is_sale else 'FRN'}-{siren or doc.id}"
+        aux_code = str(item.get("comp_aux_num") or "").strip() or f"{'CLI' if is_sale else 'FRN'}-{siren or doc.id}"
         doc_kind_lbl = "Avoir" if is_credit_note else "Facture"
         entry_label = f"{doc_kind_lbl} {invoice_number} — {supplier_name}"
 

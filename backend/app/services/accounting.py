@@ -618,7 +618,8 @@ def _line_key(l) -> tuple:
     return l.account_num, l.comp_aux_num or "", round(l.debit or 0.0, 2), round(l.credit or 0.0, 2)
 
 
-def apply_lettrage(db: Session, company_id: int, line_ids: List[int], letter_code: Optional[str] = None) -> dict:
+def apply_lettrage(db: Session, company_id: int, line_ids: List[int], letter_code: Optional[str] = None, *, commit: bool = True) -> dict:
+    """Avec `commit=False`, l'appelant enregistre lui-même le lettrage avec l'écriture qui le permet."""
     take_write_lock(db, company_id)  # une des écritures peut être en cours de suppression
     rows_check = (
         db.query(EntryLine, FiscalYear)
@@ -663,7 +664,7 @@ def apply_lettrage(db: Session, company_id: int, line_ids: List[int], letter_cod
     for l in lines:
         l.ecriture_let = code
         l.date_let = today
-    db.commit()
+    db.commit() if commit else db.flush()
     return {"letter_code": code, "date_let": str(today), "matched_lines": len(lines), "amount": total_d}
 
 

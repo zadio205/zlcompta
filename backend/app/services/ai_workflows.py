@@ -21,7 +21,6 @@ from ..models import (
     AiWorkflowProposal,
     BankTransaction,
     Company,
-    EntryLine,
     FiscalYear,
     FixedAsset,
     GedDocument,
@@ -38,7 +37,8 @@ from .ged_ocr import (
     extract_invoice_ocr_from_bytes,
     normalize_siren,
 )
-from .imports_mass import auto_lettrage_mass
+from .missions import PERIME, SANS_EXERCICE, TYPES as MISSIONS, appliquer as appliquer_mission, lettrer_groupes
+from .missions.lettrage import analyser as analyser_lettrage
 from .revision import compute_detailed_tva_cadrage
 from .revision_dossier_pdf import build_complete_revision_dossier_pdf
 from .revision_pro import (
@@ -92,53 +92,18 @@ def _count_unreconciled_bank(db: Session, company_id: int) -> tuple[int, float, 
     return len(txs), total_abs, txs
 
 
-def _estimate_lettrable_401_411(db: Session, company_id: int, fiscal_year_id: int) -> dict:
-    """Estime en lecture seule les lignes 401/411 ouvertes et les groupes/paires lettrables exactement."""
-    lines = (
-        db.query(EntryLine)
-        .join(JournalEntry, EntryLine.entry_id == JournalEntry.id)
-        .filter(
-            JournalEntry.company_id == company_id,
-            JournalEntry.fiscal_year_id == fiscal_year_id,
-            (EntryLine.ecriture_let.is_(None)) | (EntryLine.ecriture_let == ""),
-            (EntryLine.account_num.like("401%")) | (EntryLine.account_num.like("411%")),
-        )
-        .all()
-    )
-    groups: Dict[tuple[str, str], List[EntryLine]] = {}
-    for ln in lines:
-        key = (ln.account_num or "", (ln.comp_aux_num or "").strip())
-        groups.setdefault(key, []).append(ln)
-
-    candidate_pairs = 0
-    candidate_lines = 0
-    candidate_amount = 0.0
-    for _key, grp in groups.items():
-        if len(grp) < 2:
-            continue
-        debits = [ln for ln in grp if float(ln.debit or 0.0) > 0.01]
-        credits = [ln for ln in grp if float(ln.credit or 0.0) > 0.01]
-        used_c = set()
-        for d_ln in debits:
-            d_val = round(float(d_ln.debit or 0.0), 2)
-            for idx, c_ln in enumerate(credits):
-                if idx in used_c:
-                    continue
-                c_val = round(float(c_ln.credit or 0.0), 2)
-                if abs(d_val - c_val) < 0.02:
-                    used_c.add(idx)
-                    candidate_pairs += 1
-                    candidate_lines += 2
-                    candidate_amount = round(candidate_amount + d_val, 2)
-                    break
-
+def _estimate_lettrable_401_411(db: Session, company_id: int, fiscal_year_id: int) -> tuple[dict, List[List[int]]]:
+    """Lignes 401/411 ouvertes et groupes certains de la mission Lettrage (lecture seule). Les cas douteux n'y sont pas."""
+    res = analyser_lettrage(db, company_id, db.get(FiscalYear, fiscal_year_id))
+    certains = [g["ligne_ids"] for g in res["groupes"] if g["categorie"] == "CERTAIN"]
     return {
-        "open_lines_count": len(lines),
-        "candidate_pairs": candidate_pairs,
-        "candidate_lines": candidate_lines,
-        "candidate_amount": round(candidate_amount, 2),
-        "actionable": candidate_pairs > 0,
-    }
+        "open_lines_count": res["lignes_non_lettrees"],
+        "candidate_pairs": len(certains),
+        "candidate_lines": res["lignes_certaines"],
+        "candidate_amount": res["montant_certain_cents"] / 100,
+        "to_confirm_count": res["a_confirmer"],
+        "actionable": bool(certains),
+    }, certains
 
 
 def _serialize_proposal(p: AiWorkflowProposal) -> dict:
@@ -379,13 +344,14 @@ def simulate_revision_workflow_proposal(
     include_creances_douteuses: bool = True,
 ) -> dict:
     # A. Estimation lettrage 401/411
-    lettrage_est = _estimate_lettrable_401_411(db, company.id, fy.id) if include_lettrage else {
+    lettrage_est, lettrage_groupes = _estimate_lettrable_401_411(db, company.id, fy.id) if include_lettrage else ({
         "open_lines_count": 0,
         "candidate_pairs": 0,
         "candidate_lines": 0,
         "candidate_amount": 0.0,
+        "to_confirm_count": 0,
         "actionable": False,
-    }
+    }, [])
 
     # B. Estimation dotations aux amortissements
     amort_info = {
@@ -509,11 +475,11 @@ def simulate_revision_workflow_proposal(
     stored_blocks: Dict[str, Any] = {}
     selectable_blocks: List[dict] = []
     if lettrage_est["actionable"]:
-        stored_blocks["lettrage"] = {"enabled": True, **lettrage_est}
+        stored_blocks["lettrage"] = {"enabled": True, **lettrage_est, "groupes": lettrage_groupes}
         selectable_blocks.append({
             "key": "lettrage",
-            "label": f"Lettrage automatique 401/411 ({lettrage_est['candidate_pairs']} paire(s))",
-            "detail": f"{lettrage_est['candidate_lines']} lignes à lettrer",
+            "label": f"Lettrage 401/411 : {lettrage_est['candidate_pairs']} groupe(s) certain(s)",
+            "detail": f"{lettrage_est['candidate_lines']} lignes à lettrer, {lettrage_est['to_confirm_count']} cas à confirmer à part",
             "amount": lettrage_est["candidate_amount"],
         })
     if amort_info["actionable"]:
@@ -647,7 +613,7 @@ def apply_workflow_proposal(
     fy = db.query(FiscalYear).filter(FiscalYear.id == prop.fiscal_year_id, FiscalYear.company_id == prop.company_id).first()
     if not fy:
         raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
-    if fy.is_closed:
+    if fy.is_closed and prop.workflow_type not in SANS_EXERCICE:
         raise HTTPException(status_code=400, detail="Exercice clôturé : application impossible.")
 
     raw_items = _safe_json_loads(prop.items_json, [] if prop.workflow_type == "GED_BATCH" else {})
@@ -674,7 +640,19 @@ def apply_workflow_proposal(
 
         if "lettrage" in chosen:
             try:
-                result_payload["lettrage"] = auto_lettrage_mass(db, prop.company_id, prop.fiscal_year_id)
+                groupes = (blocks.get("lettrage") or {}).get("groupes")
+                actuels = _estimate_lettrable_401_411(db, prop.company_id, prop.fiscal_year_id)[1]
+                if groupes is None:  # proposition préparée par une version précédente
+                    groupes = actuels
+                valables = [g for g in groupes if g in actuels]
+                faits = lettrer_groupes(db, prop.company_id, valables)
+                faits["refus"] = [PERIME] * (len(groupes) - len(valables)) + faits["refus"]
+                result_payload["lettrage"] = {
+                    "matched_pairs": len(faits["faits"]),
+                    "matched_lines": sum(f["matched_lines"] for f in faits["faits"]),
+                    "matched_amount": round(sum(f["amount"] for f in faits["faits"]), 2),
+                    "errors": faits["refus"][:5],
+                }
             except Exception as exc:
                 result_payload["lettrage"] = {"error": str(exc)}
 
@@ -741,6 +719,8 @@ def apply_workflow_proposal(
             result_payload["creances_douteuses"] = {"posted_count": posted_dr, "errors_count": len(errors_dr), "errors": errors_dr[:5]}
 
         result_payload["applied_blocks"] = chosen
+    elif prop.workflow_type in MISSIONS:
+        result_payload = appliquer_mission(db, prop, fy, selected_actions)
     else:
         raise HTTPException(status_code=400, detail=f"Type de workflow inconnu : {prop.workflow_type}")
 
