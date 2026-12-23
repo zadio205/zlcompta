@@ -79,15 +79,11 @@ def vat_is_annual(company: Company) -> bool:
     return (company.tva_regime or "").upper().startswith("CA12")
 
 
-def _instalment(paid: date, start: date, end: date) -> Tuple[int, int, bool]:
-    """
-    Acompte de la CA12 (7 pour juillet, 12 pour décembre), son année, et si la date ne correspond à aucun des deux.
-    L'année doit être celle du début ou de la fin de l'exercice, sinon le dépôt EDI est rejeté (contrôle 134).
-    """
+def _instalment(paid: date) -> Tuple[int, int]:
+    """Acompte de la CA12 auquel se rattache un paiement : 7 pour juillet, 12 pour décembre, et son année."""
     if 6 <= paid.month <= 11:
-        return 7, paid.year, False
-    year = paid.year if paid.month == 12 else paid.year - 1
-    return (12, year, False) if year >= start.year else (12, end.year, True)
+        return 7, paid.year
+    return 12, paid.year if paid.month == 12 else paid.year - 1
 
 
 def resolve_tva_period_bounds(fy: FiscalYear, period_code: str) -> Tuple[date, date, str]:
@@ -375,7 +371,7 @@ def compute_vat(
     declared_4455 = 0.0
     instalments = {7: 0.0, 12: 0.0}
     instalment_years: Dict[int, int] = {}
-    late_instalments = False
+    previous_instalment = 0.0  # acompte de décembre d'avant l'exercice : il se déduit de la déclaration précédente
     cash_info = {"unpaid_ht": 0.0, "unlettered_receipts": 0.0, "receipts_on_opening": 0.0}
 
     def add_sale(entry: JournalEntry, share: float) -> None:
@@ -413,10 +409,12 @@ def compute_vat(
             elif opening:
                 continue  # soldes de l'an dernier : déjà déclarés ou dus au titre d'une période passée
             elif acc.startswith("44581"):
-                month, year, late = _instalment(entry.ecriture_date, start, end)
-                instalments[month] += net
-                instalment_years[month] = year
-                late_instalments |= late
+                month, year = _instalment(entry.ecriture_date)
+                if year < start.year:
+                    previous_instalment += net
+                else:
+                    instalments[month] += net
+                    instalment_years[month] = year
             elif acc.startswith("44562"):
                 deductible["immo"] += net
             elif acc.startswith(("44566", "44564")):
@@ -502,8 +500,11 @@ def compute_vat(
         warnings.append(
             f"{format_eur(cash_info['receipts_on_opening'])} d'encaissements soldent des à-nouveaux : ajoutez à la main la TVA de ces factures de l'exercice précédent."
         )
-    if late_instalments and vat_is_annual(company):
-        warnings.append("Un acompte de TVA (compte 44581) a été payé avant juin : vérifiez qu'il concerne bien cet exercice et non le précédent.")
+    if abs(previous_instalment) >= 0.01 and vat_is_annual(company):
+        warnings.append(
+            f"{format_eur(previous_instalment)} passés au compte 44581 avant juin ne sont pas déduits : ils semblent concerner l'acompte de décembre "
+            f"{start.year - 1}, à déduire de la déclaration précédente. S'ils concernent bien cet exercice, corrigez la déclaration à la main."
+        )
     return {
         "company": company,
         "fiscal_year": fy,

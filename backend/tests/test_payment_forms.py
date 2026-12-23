@@ -207,10 +207,11 @@ def test_ca3_edi_file_carries_the_boxes_of_the_form(client):
 @pytest.mark.parametrize("closing, paid, box, year, warned", [
     ("2025-12-31", "2025-06-30", "acompte_juillet", 2025, False),
     ("2025-12-31", "2025-12-24", "acompte_decembre", 2025, False),
-    ("2025-12-31", "2025-01-05", "acompte_decembre", 2025, True),  # sans doute l'acompte de décembre 2024
+    ("2025-12-31", "2025-01-05", None, None, True),  # acompte de décembre 2024 : déduit de la déclaration précédente
     ("2026-06-30", "2026-01-05", "acompte_decembre", 2025, False),  # exercice décalé : décembre est dans l'exercice
 ])
 def test_each_instalment_goes_to_its_month(client, closing, paid, box, year, warned):
+    from app.services.payment_forms import vat_form
     from app.services.tva import compute_vat
 
     company = new_company(client)
@@ -223,7 +224,10 @@ def test_each_instalment_goes_to_its_month(client, closing, paid, box, year, war
     post_entry(client, cid, fid, paid, [("445810", 300.0), ("512000", -300.0)], journal_code="BQ")
     with SessionLocal() as db:
         vat = compute_vat(db, cid, fid, "ANNUEL")
-        assert vat[box] == {"amount": 300.0, "year": year} and vat["acomptes_44581"] == 300.0
+        if box:
+            assert vat[box] == {"amount": 300.0, "year": year} and vat["acomptes_44581"] == 300.0
+        else:
+            assert vat["acomptes_44581"] == 0 and vat_form(vat)["cells"]["30"] == 0
         assert any("44581" in w for w in vat["warnings"]) is warned
 
 

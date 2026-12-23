@@ -58,7 +58,7 @@ La plaquette annuelle comprend la page de garde, l'attestation (NP 2300) et l'an
 
 Onglet **EDI-TVA** : choisissez la période et l'exigibilité. Par défaut, ZLCompta propose la dernière période terminée. Chaque taux a sa ligne, avec sa base HT. Le crédit de TVA est repris du compte 44567, donc de la dernière déclaration comptabilisée.
 
-La déclaration s'affiche sur l'imprimé officiel rempli : **3310-CA3-SD** au régime réel normal, **3517-S-SD** (CA12) au régime simplifié. **Télécharger l'imprimé** l'enregistre en PDF. Les montants y sont arrondis à l'euro, et chaque total additionne les lignes arrondies. Sur la CA12, les acomptes versés viennent du compte 44581 : ceux payés de juin à novembre vont sur l'acompte de juillet, les autres sur celui de décembre.
+La déclaration s'affiche sur l'imprimé officiel rempli : **3310-CA3-SD** au régime réel normal, **3517-S-SD** (CA12) au régime simplifié. **Télécharger l'imprimé** l'enregistre en PDF. Les montants y sont arrondis à l'euro, et chaque total additionne les lignes arrondies. Sur la CA12, les acomptes versés viennent du compte 44581 : ceux payés de juin à novembre vont sur l'acompte de juillet, les autres sur celui de décembre. Un paiement de janvier à mai qui correspond au mois de décembre d'avant l'exercice n'est pas déduit, et un avertissement l'indique.
 
 Le fichier EDI-TVA reprend les cases de l'imprimé, avec les codes officiels du formulaire (3310-CA3-SD ou 3517-S-SD).
 
