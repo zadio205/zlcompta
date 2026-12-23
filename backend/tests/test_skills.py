@@ -1,5 +1,6 @@
 """Skills par mission (dossier skills/) : cohérence avec le serveur MCP et parcours complets sur le dossier de démonstration."""
 import re
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,7 @@ from starlette.testclient import TestClient as StarletteClient
 from app.database import SessionLocal
 from app.main import app
 from app.mcp_server.server import build_http_app
-from app.models import FiscalYear
+from app.models import CrmProspect, EntryLine, FiscalYear, JournalEntry
 from test_mcp_server import BASE, McpSession, _create_pat
 
 SKILLS = sorted((Path(__file__).resolve().parents[2] / "skills").glob("*/SKILL.md"))
@@ -172,3 +173,151 @@ def test_inventaire_accrual_and_reversal_cancel_out(mcp):
             {"compte": debit, "libelle": "CCA", "debit": 1611.78}, {"compte": credit, "libelle": "CCA", "credit": 1611.78}]))
     solde = [_ok(s.call("balance_generale", company_id=s.cid, fiscal_year_id=fid, compte_prefixe="486"))["lignes"][0]["solde_net"] for fid in (s.fid, next_year)]
     assert solde == [1611.78, -1611.78]
+
+
+def _refused(result, text):
+    ok, err = result
+    assert not ok and text in err, err
+
+
+def test_immobilisations_skill_scenario(mcp):
+    """Un bien sans fiche apparaît en écart ; les dotations se passent une fois ; une reprise sans provision au 145 est arrêtée."""
+    s = mcp
+    ids = dict(company_id=s.cid, fiscal_year_id=s.fid)
+    _ok(s.call("saisir_ecriture", **ids, journal="OD", date_ecriture="2025-09-15", piece_ref="FA-PC", libelle="Station", lignes=[
+        {"compte": "218300", "libelle": "Station", "debit": 3600}, {"compte": "467000", "libelle": "Station", "credit": 3600}]))
+
+    def gaps():
+        data = _ok(s.call("immobilisations", **ids))
+        return data["dotations_a_passer"]["total"], {r["account_num"]: r["ecart"] for r in data["rapprochement"] if r["status"] != "OK"}
+
+    assert gaps()[1]["218300"] == -3600
+    sheet = dict(company_id=s.cid, nom="Station", compte="218300", date_mise_en_service="2025-09-15", valeur_ht=3600, duree_annees=3)
+    assert _ok(s.call("creer_immobilisation", **sheet))["compte_amortissement"] == "281830"
+    _refused(s.call("creer_immobilisation", **sheet), "déjà au fichier")
+
+    preview = _ok(s.call("comptabiliser_dotations", **ids, simulation=True))
+    assert next(l["debit"] for l in preview["lignes"] if l["line_label"].startswith("Dotation amortissement Station")) == round(1200 * 106 / 360, 2)
+    assert "145" in preview["blocage"]
+    _refused(s.call("comptabiliser_dotations", **ids), "145")
+    assert _ok(s.call("comptabiliser_dotations", **ids, avec_derogatoire=False))["created"]
+    assert not _ok(s.call("comptabiliser_dotations", **ids, avec_derogatoire=False))["created"]
+    total, left = gaps()
+    assert total == 0 and "218300" not in left and "281830" not in left and "681120" not in left
+
+
+def test_emprunt_and_credit_bail_skill_scenarios(mcp):
+    s = mcp
+    ids = dict(company_id=s.cid, fiscal_year_id=s.fid)
+    schedule = [{"installment": n, "due_date": f"2025-{n + 9:02d}-10" if n < 4 else f"2026-{n - 3:02d}-10", "principal_part": 500, "interest_part": 31}
+                for n in range(1, 7)]
+    loan = s.api.post(f"/api/companies/{s.cid}/v3/loans", json=dict(
+        name="Prêt test", lender="Banque", principal=3000, annual_rate=4, duration_months=6, start_date="2025-10-10", account_loan="164100",
+        custom_schedule=schedule)).json()["id"]
+    booking = dict(ids, emprunt_id=loan)
+    result = _ok(s.call("comptabiliser_echeances_emprunt", **booking, numeros=[1, 2, 3, 4], simulation=True))
+    assert [e["installment"] for e in result["echeances"]] == [1, 2, 3] and [r["echeance"] for r in result["refusees"]] == [4]
+    assert len(_ok(s.call("comptabiliser_echeances_emprunt", **booking, numeros=[1, 2, 3]))["comptabilisees"]) == 3
+    again = _ok(s.call("comptabiliser_echeances_emprunt", **booking, numeros=[1]))
+    assert not again["comptabilisees"] and "déjà comptabilisée" in again["refusees"][0]["motif"]
+    r = s.api.post(f"/api/companies/{s.cid}/v3/loans/{loan}/book-installment", params={"fiscal_year_id": s.fid, "installment_num": 1})
+    assert r.status_code == 400 and "déjà comptabilisée" in r.text
+
+    assert _ok(s.call("comptabiliser_icne", **booking))["icne"] == 21.0  # 31 € × 21 jours sur 31
+    _refused(s.call("comptabiliser_icne", **booking), "déjà passés")
+    seen = next(e for e in _ok(s.call("emprunts", **ids))["emprunts"] if e["id"] == loan)
+    assert seen["crd_fin_exercice"] == 1500 == seen["repartition_capital_restant"]["moins_1_an"]
+    assert seen["icne_ecriture"] and [e["installment"] for e in seen["echeances"]] == [1, 2, 3]
+
+    contract = s.api.post(f"/api/companies/{s.cid}/v3/leasings", json=dict(
+        name="Utilitaire", lessor="Bailleur", start_date="2025-10-05", duration_months=48, monthly_rent_ht=620, residual_purchase_option=1500)).json()["id"]
+    booking = dict(ids, contrat_id=contract)
+    result = _ok(s.call("comptabiliser_loyers_credit_bail", **booking, numeros=[1, 2, 3, 4]))
+    assert len(result["comptabilisees"]) == 3 and [r["echeance"] for r in result["refusees"]] == [4]
+    assert "déjà comptabilisée" in _ok(s.call("comptabiliser_loyers_credit_bail", **booking, numeros=[2]))["refusees"][0]["motif"]
+    data = _ok(s.call("credits_bails", **ids))
+    c = next(x for x in data["contrats"] if x["id"] == contract)
+    assert data["rapprochement_612"]["ecart"] == 0
+    assert (c["remaining_lt_1y"], c["remaining_1_to_5y"], c["total_off_balance_commitment"]) == (12 * 620, 33 * 620, 45 * 620 + 1500)
+
+
+def test_liasse_skill_scenario(mcp):
+    """Le résultat fiscal se refait à la main et ne bouge pas quand l'impôt est comptabilisé."""
+    s = mcp
+    ids = dict(company_id=s.cid, fiscal_year_id=s.fid)
+    old = _ok(s.call("liasse_fiscale", **ids))
+    assert not old["controles"]["bloquants_en_echec"]
+    total = old["retraitements"]["reintegrations_fiscales"] + 135
+    _refused(s.call("enregistrer_retraitements_fiscaux", **ids, justification="x", reintegrations=-5), "positifs")
+    saved = _ok(s.call("enregistrer_retraitements_fiscaux", **ids, justification="+ 135 € d'amende (658000)", reintegrations=total))
+    net = _ok(s.call("etats_financiers", **ids))["compte_de_resultat"]["resultat_net"]
+    assert saved["resultat_fiscal"] == round(old["resultat_fiscal"] + 135, 2) == round(net + total, 2)
+
+    tax = saved["impot"]["calcule"]
+    _ok(s.call("saisir_ecriture", **ids, journal="OD", date_ecriture="2025-12-31", piece_ref="IS", libelle="IS", lignes=[
+        {"compte": "695000", "libelle": "IS", "debit": tax}, {"compte": "444000", "libelle": "IS", "credit": tax}]))
+    after = _ok(s.call("liasse_fiscale", **ids))
+    assert after["resultat_fiscal"] == saved["resultat_fiscal"] and after["impot"]["comptabilise_695"] == tax
+    assert "IS_NON_CONCORDANT" not in {p["code"] for p in after["points_a_regler"]}
+    cells = {c["case"]: c["valeur"] for c in _ok(s.call("liasse_fiscale", **ids, formulaire="2058-A"))["cases"]}
+    assert cells["XN"] == after["resultat_fiscal"]
+    assert _ok(s.call("detail_case_liasse", **ids, formulaire="2058-A", case="XN"))["source_zones"]
+
+
+def test_crm_skill_scenario(mcp):
+    s = mcp
+    review = _ok(s.call("revue_crm", company_id=s.cid))
+    text = str(review)
+    with SessionLocal() as db:
+        for p in db.query(CrmProspect).filter(CrmProspect.company_id == s.cid):
+            assert not any(v and v in text for v in (p.email, p.telephone, p.contact_email)), "coordonnée dans la revue"
+    target = next(o for o in review["opportunites_a_relancer"] if "aucune action prévue" in o["motifs"])
+    task = dict(company_id=s.cid, titre="Appeler", echeance="2099-01-05", prospect_id=target["prospect_id"])
+    _ok(s.call("creer_tache_crm", **task))
+    _refused(s.call("creer_tache_crm", **task), "déjà ouverte")
+    _refused(s.call("creer_tache_crm", company_id=s.cid, titre="x", echeance="2099-01-05"), "soit prospect_id")
+    _refused(s.call("noter_echange_crm", company_id=s.cid, type_echange="appel", objet="x", date_echange="2099-01-01", prospect_id=target["prospect_id"]), "une fois passé")
+    stages = review["pipeline"]["etapes"]
+    won = next(e["etape_id"] for e in stages if e["nature"] == "gagnee")
+    _refused(s.call("deplacer_opportunite_crm", company_id=s.cid, opportunite_id=target["opportunite_id"], etape_id=won), "gagnée ou perdue")
+    after = _ok(s.call("revue_crm", company_id=s.cid))["opportunites_a_relancer"]
+    assert not any(o["opportunite_id"] == target["opportunite_id"] and "aucune action prévue" in o["motifs"] for o in after)
+
+
+def test_new_writes_refused_on_closed_year(mcp):
+    s = mcp
+    ids = dict(company_id=s.cid, fiscal_year_id=s.fid)
+    with SessionLocal() as db:
+        db.get(FiscalYear, s.fid).is_closed = True
+        db.commit()
+    try:
+        for tool, args in (("comptabiliser_dotations", {}), ("comptabiliser_echeances_emprunt", {"emprunt_id": 1, "numeros": [1]}),
+                           ("comptabiliser_icne", {"emprunt_id": 1}), ("enregistrer_retraitements_fiscaux", {"justification": "x", "reintegrations": 1})):
+            _refused(s.call(tool, **ids, **args), "lôtur")
+    finally:
+        with SessionLocal() as db:
+            db.get(FiscalYear, s.fid).is_closed = False
+            db.commit()
+    assert _ok(s.call("verifier_piste_audit", company_id=s.cid))["verification"]["is_intact"]
+
+
+def test_fec_skill_scenario(mcp):
+    """Aucune nature d'anomalie n'est masquée par le nombre de brouillards."""
+    s = mcp
+    ids = dict(company_id=s.cid, fiscal_year_id=s.fid)
+    before = _ok(s.call("controler_fec", **ids))
+    assert before["errors_count"] == 0 and before["is_balanced"] and not before["dgfip_compliant"]
+    drafts = _ok(s.call("rechercher_ecritures", **ids, statut="OUVERTE", limite=500))["ecritures"]
+    assert before["warnings_by_type"]["BROUILLARD"]["count"] == len(drafts) > 15
+    with SessionLocal() as db:  # une écriture validée ne se modifie plus : on en ajoute une, mal numérotée et mal imputée
+        day = date(2025, 12, 30)
+        db.add(JournalEntry(
+            company_id=s.cid, fiscal_year_id=s.fid, journal_code="AC", journal_label="Achats", ecriture_num="AC-2025-00999", ecriture_date=day,
+            piece_ref="", piece_date=day, label="Anomalies", status="VALIDE", valid_date=day,
+            lines=[EntryLine(account_num="99X", account_label="?", line_label="x", debit=10, credit=0),
+                   EntryLine(account_num="401000", account_label="Fournisseurs", line_label="x", debit=0, credit=9)],
+        ))
+        db.commit()
+    after = _ok(s.call("controler_fec", **ids))
+    assert any("déséquilibrée" in e for e in after["errors"]) and any("Rupture" in g for g in after["numbering_gaps"])
+    assert {"BROUILLARD", "PIECE_REF_VIDE", "COMPTE_HORS_PCG"} <= set(after["warnings_by_type"])

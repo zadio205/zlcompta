@@ -2,8 +2,8 @@
 
 Trois périmètres :
 - zlcompta:lecture  → consultation (aucune modification) ;
-- zlcompta:revision → notes / statuts de révision, questions client, pointage ;
-- zlcompta:saisie   → écritures en brouillard, lettrage, rapprochement bancaire.
+- zlcompta:revision → notes / statuts de révision, questions client, pointage, suivi CRM ;
+- zlcompta:saisie   → écritures en brouillard, lettrage, rapprochement bancaire, immobilisations, retraitements fiscaux.
 
 Garde-fous :
 - chaque appel est contrôlé (périmètre + dossiers autorisés) et journalisé (mcp_call_logs) ;
@@ -34,13 +34,20 @@ from ..models import (
     AuditChainBlock,
     BankTransaction,
     Company,
+    CrmActivity,
+    CrmOpportunity,
+    CrmPipelineStage,
+    CrmProspect,
+    CrmTask,
     EntryLine,
     FiscalYear,
+    FixedAsset,
     GedDocument,
     Journal,
     JournalEntry,
     McpCallLog,
     RevisionCycle,
+    ThirdParty,
 )
 from ..schemas import ApiModel, EntryLineCreate, JournalEntryCreate
 from ..services.accounting import (
@@ -53,8 +60,23 @@ from ..services.accounting import (
     create_journal_entry,
     unlettrage_lines,
 )
+from ..services.assets import create_fixed_asset, depreciation_lines, get_assets_full_overview
 from ..services.banking import book_bank_transaction, get_bank_reconciliation_state
+from ..services.continuous import run_auto_depreciation
+from ..services.crm_mzc import move_opportunity_stage
+from ..services.crm_review import review_crm
+from ..services.fec import generate_fec
+from ..services.liasse_review import liasse_cell, liasse_form, review_liasse
+from ..services.loans_analytics import (
+    book_leasing_rent,
+    book_loan_icne,
+    book_loan_installment,
+    get_leasings_overview,
+    get_loans_overview,
+    loan_maturities,
+)
 from ..services.paf import append_audit_block, verify_audit_chain
+from ..services.tax_forms import get_or_create_adjustment
 from ..services.tva import find_vat_lock, is_vat_neutral
 from ..services.revision import (
     get_account_workpaper,
@@ -207,6 +229,55 @@ def _entry_dict(e: JournalEntry, with_lines: bool = True) -> dict:
     if with_lines:
         d["lignes"] = [_line_dict(l) for l in e.lines]
     return d
+
+
+def _in_months(month: str, fy: FiscalYear) -> bool:
+    year, num = (int(x) for x in month.split("-")[:2])
+    return (fy.start_date.year, fy.start_date.month) <= (year, num) <= (fy.end_date.year, fy.end_date.month)
+
+
+def _book_installments(db: Session, p: Principal, fy: FiscalYear, schedule: list, numbers: list, dry_run: bool, event: str, reference: str, book: Callable) -> dict:
+    """Passe des échéances une par une : celles qui sont refusées sont rendues avec leur motif, les autres sont enregistrées."""
+    if fy.is_closed:
+        raise ToolError(f"{fy.label} est clôturé : écritures interdites.")
+    rows = {int(r["installment"]): r for r in schedule}
+    wanted = sorted(set(numbers))
+    if not wanted:
+        raise ToolError("Indiquez au moins un numéro d'échéance.")
+    done, refused = [], []
+    for n in wanted:
+        row = rows.get(n)
+        if row is None:
+            refused.append({"echeance": n, "motif": "échéance inconnue"})
+        elif not _in_months(row["month"], fy):
+            refused.append({"echeance": n, "motif": f"échéance de {row['month']}, hors de {fy.label}"})
+        elif row["booked"]:
+            refused.append({"echeance": n, "motif": f"déjà comptabilisée (écriture {row['booked_ecriture_num']})"})
+        elif dry_run:
+            done.append(row)
+        else:
+            try:
+                done.append(book(n))
+            except (ValueError, HTTPException) as e:
+                db.rollback()
+                refused.append({"echeance": n, "motif": str(getattr(e, "detail", e))})
+    if dry_run:
+        return {"simulation": True, "echeances": done, "refusees": refused}
+    out = {"comptabilisees": done, "refusees": refused}
+    if done:
+        out["audit_hash"] = _audit(db, p, fy.company_id, event, reference, {"ecritures": [d["ecriture_num"] for d in done]})
+    return out
+
+
+def _crm_target(db: Session, company_id: int, prospect_id: Optional[int], client_id: Optional[int]) -> None:
+    if (prospect_id is None) == (client_id is None):
+        raise ToolError("Indiquez soit prospect_id, soit client_id.")
+    if prospect_id is not None:
+        found = db.query(CrmProspect.id).filter(CrmProspect.id == prospect_id, CrmProspect.company_id == company_id, CrmProspect.anonymise_le.is_(None)).first()
+    else:
+        found = db.query(ThirdParty.id).filter(ThirdParty.id == client_id, ThirdParty.company_id == company_id, ThirdParty.party_type == "CLIENT").first()
+    if not found:
+        raise ToolError("Prospect ou client introuvable dans ce dossier (voir revue_crm).")
 
 
 # --------------------------------------------------------------------------------------
@@ -602,6 +673,113 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
 
         return _run("verifier_piste_audit", SCOPE_LECTURE, company_id, {"company_id": company_id}, fn)
 
+    @mcp.tool(title="Immobilisations", annotations=READ)
+    def immobilisations(company_id: int, fiscal_year_id: int) -> dict:
+        """Fichier des immobilisations de l'exercice : biens, dotation, cumul et valeur nette, sorties, rapprochement avec les comptes
+        20/21/28/681/145, et dotations qui restent à comptabiliser."""
+
+        def fn(db: Session, p: Principal):
+            fy = _fy(db, company_id, fiscal_year_id)
+            data = get_assets_full_overview(db, company_id, fiscal_year_id)
+            active = db.query(FixedAsset).filter(FixedAsset.company_id == company_id, FixedAsset.is_active.is_(True)).order_by(FixedAsset.id.asc()).all()
+            lines, total = depreciation_lines(db, fy, active)
+            return {
+                "exercice": fy.label, "cloture": bool(fy.is_closed), "synthese": data["summary"],
+                "biens": [{k: v for k, v in b.items() if k != "plan"} for b in data["inventory"]],
+                "sorties": data["disposals"], "rapprochement": data["reconciliation"],
+                "dotations_a_passer": {"total": total, "lignes": lines},
+            }
+
+        return _run("immobilisations", SCOPE_LECTURE, company_id, {"company_id": company_id, "fiscal_year_id": fiscal_year_id}, fn)
+
+    @mcp.tool(title="Emprunts", annotations=READ)
+    def emprunts(company_id: int, fiscal_year_id: int, tableau_complet: bool = False) -> dict:
+        """Emprunts du dossier : échéances de l'exercice (toutes avec tableau_complet=true) et écriture de chacune, capital restant dû et sa
+        répartition par échéance, intérêts courus à la clôture, écart avec le compte 164."""
+        args = {"company_id": company_id, "fiscal_year_id": fiscal_year_id, "tableau_complet": tableau_complet}
+
+        def fn(db: Session, p: Principal):
+            fy = _fy(db, company_id, fiscal_year_id)
+            data = get_loans_overview(db, company_id, fiscal_year_id)
+            accrued = dict(
+                db.query(JournalEntry.piece_ref, JournalEntry.ecriture_num)
+                .filter(JournalEntry.company_id == company_id, JournalEntry.fiscal_year_id == fiscal_year_id, JournalEntry.piece_ref.like("ICNE-EMP-%"))
+                .all()
+            )
+            out = []
+            for loan in data["loans"]:
+                rows = loan.pop("schedule")
+                loan["repartition_capital_restant"] = loan_maturities(rows, fy.end_date) if loan["crd_fin_exercice"] else None
+                loan["icne_ecriture"] = accrued.get(f"ICNE-EMP-{loan['id']}")
+                loan["echeances"] = [r for r in rows if tableau_complet or _in_months(r["month"], fy)]
+                out.append(loan)
+            return {"exercice": fy.label, "cloture": bool(fy.is_closed), "emprunts": out, "rapprochement_164": data["reconciliation_164"]}
+
+        return _run("emprunts", SCOPE_LECTURE, company_id, args, fn)
+
+    @mcp.tool(title="Crédits-bails", annotations=READ)
+    def credits_bails(company_id: int, fiscal_year_id: int, tableau_complet: bool = False) -> dict:
+        """Contrats de crédit-bail : loyers de l'exercice et écriture de chacun, engagements restants (moins d'un an, un à cinq ans, plus de
+        cinq ans), option d'achat, amortissement théorique, écart avec le compte 612."""
+        args = {"company_id": company_id, "fiscal_year_id": fiscal_year_id, "tableau_complet": tableau_complet}
+
+        def fn(db: Session, p: Principal):
+            fy = _fy(db, company_id, fiscal_year_id)
+            data = get_leasings_overview(db, company_id, fiscal_year_id)
+            for c in data["contracts"]:
+                c["echeances"] = [r for r in c.pop("schedule") if tableau_complet or _in_months(r["month"], fy)]
+            return {"exercice": fy.label, "cloture": bool(fy.is_closed), "contrats": data["contracts"], "synthese": data["summary"],
+                    "rapprochement_612": data["reconciliation_612"]}
+
+        return _run("credits_bails", SCOPE_LECTURE, company_id, args, fn)
+
+    @mcp.tool(title="Contrôler le FEC", annotations=READ)
+    def controler_fec(company_id: int, fiscal_year_id: int) -> dict:
+        """Génère le FEC (18 colonnes, article A. 47 A-1 du LPF) et rend le rapport de contrôle : erreurs, ruptures de numérotation, anomalies
+        regroupées par nature, premières lignes. Le fichier lui-même se télécharge dans ZLCompta."""
+
+        def fn(db: Session, p: Principal):
+            _fy(db, company_id, fiscal_year_id)
+            _filename, content, report = generate_fec(db, company_id, fiscal_year_id)
+            report.pop("warnings")
+            return {**report, "errors": report["errors"][:50], "errors_count": len(report["errors"]), "preview": content.splitlines()[:4]}
+
+        return _run("controler_fec", SCOPE_LECTURE, company_id, {"company_id": company_id, "fiscal_year_id": fiscal_year_id}, fn)
+
+    @mcp.tool(title="Liasse fiscale", annotations=READ)
+    def liasse_fiscale(company_id: int, fiscal_year_id: int, formulaire: Optional[str] = None) -> dict:
+        """Liasse calculée depuis la balance : formulaires, contrôles DGFiP, résultat fiscal, impôt, retraitements, cases modifiées à la main et
+        points à régler avant dépôt. Avec formulaire (ex. '2058-A-SD'), les cases renseignées de ce formulaire."""
+        args = {"company_id": company_id, "fiscal_year_id": fiscal_year_id, "formulaire": formulaire}
+
+        def fn(db: Session, p: Principal):
+            _fy(db, company_id, fiscal_year_id)
+            return liasse_form(db, company_id, fiscal_year_id, formulaire) if formulaire else review_liasse(db, company_id, fiscal_year_id)
+
+        return _run("liasse_fiscale", SCOPE_LECTURE, company_id, args, fn)
+
+    @mcp.tool(title="Origine d'une case de la liasse", annotations=READ)
+    def detail_case_liasse(company_id: int, fiscal_year_id: int, formulaire: str, case: str) -> dict:
+        """Comptes, sens et formule qui composent une case de la liasse, avec sa valeur calculée et sa valeur retenue."""
+        args = {"company_id": company_id, "fiscal_year_id": fiscal_year_id, "formulaire": formulaire, "case": case}
+
+        def fn(db: Session, p: Principal):
+            _fy(db, company_id, fiscal_year_id)
+            return liasse_cell(db, company_id, fiscal_year_id, formulaire, case)
+
+        return _run("detail_case_liasse", SCOPE_LECTURE, company_id, args, fn)
+
+    @mcp.tool(title="Revue du CRM", annotations=READ)
+    def revue_crm(company_id: int, jours_sans_echange: int = 30) -> dict:
+        """Suivi commercial du cabinet tenu dans ce dossier : pipeline par étape, opportunités à relancer, prospects sans opportunité,
+        propositions en attente ou expirées, tâches en retard, réclamations, clients à risque. Sans coordonnées ni notes personnelles."""
+        args = {"company_id": company_id, "jours_sans_echange": jours_sans_echange}
+
+        def fn(db: Session, p: Principal):
+            return review_crm(db, company_id, max(1, min(int(jours_sans_echange), 365)))
+
+        return _run("revue_crm", SCOPE_LECTURE, company_id, args, fn)
+
     # ============================ RÉVISION ============================
 
     @mcp.tool(title="Annoter un compte (révision)", annotations=WRITE)
@@ -715,6 +893,92 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
             return {"ajoutee": stamp, "audit_hash": h}
 
         return _run("ajouter_note_dossier", SCOPE_REVISION, company_id, {"company_id": company_id, "note": note}, fn)
+
+    @mcp.tool(title="Créer une tâche CRM", annotations=WRITE)
+    def creer_tache_crm(
+        company_id: int,
+        titre: str,
+        echeance: date,
+        prospect_id: Optional[int] = None,
+        client_id: Optional[int] = None,
+        description: str = "",
+        priorite: Literal["basse", "normale", "haute"] = "normale",
+    ) -> dict:
+        """Ajoute une tâche de suivi sur un prospect ou un client du CRM. Rien n'est envoyé. Refusé si la même tâche est déjà ouverte."""
+        args = {k: v for k, v in locals().items()}
+
+        def fn(db: Session, p: Principal):
+            _crm_target(db, company_id, prospect_id, client_id)
+            if not titre.strip():
+                raise ToolError("Le titre de la tâche est vide.")
+            same = db.query(CrmTask).filter(
+                CrmTask.company_id == company_id, CrmTask.prospect_id == prospect_id, CrmTask.third_party_id == client_id,
+                CrmTask.titre == titre.strip()[:200], CrmTask.fait.is_(False),
+            ).first()
+            if same:
+                raise ToolError(f"Cette tâche est déjà ouverte (tâche {same.id}, échéance {same.echeance}).")
+            task = CrmTask(company_id=company_id, prospect_id=prospect_id, third_party_id=client_id, titre=titre.strip()[:200],
+                           description=description.strip(), echeance=echeance, priorite=priorite)
+            db.add(task)
+            db.flush()
+            h = _audit(db, p, company_id, "MCP_CRM_TACHE", f"tache-{task.id}", {"prospect_id": prospect_id, "client_id": client_id, "echeance": str(echeance)})
+            return {"tache_id": task.id, "titre": task.titre, "echeance": str(echeance), "audit_hash": h}
+
+        return _run("creer_tache_crm", SCOPE_REVISION, company_id, args, fn)
+
+    @mcp.tool(title="Noter un échange CRM", annotations=WRITE)
+    def noter_echange_crm(
+        company_id: int,
+        type_echange: Literal["appel", "email", "rendez_vous", "compte_rendu", "note"],
+        objet: str,
+        date_echange: date,
+        contenu: str = "",
+        sens: Literal["sortant", "entrant"] = "sortant",
+        prospect_id: Optional[int] = None,
+        client_id: Optional[int] = None,
+    ) -> dict:
+        """Consigne un échange qui a eu lieu avec un prospect ou un client (visible du cabinet seulement). N'envoie aucun message."""
+        args = {k: v for k, v in locals().items()}
+
+        def fn(db: Session, p: Principal):
+            _crm_target(db, company_id, prospect_id, client_id)
+            if not objet.strip():
+                raise ToolError("L'objet de l'échange est vide.")
+            if date_echange > date.today():
+                raise ToolError("Un échange se note une fois passé : créez plutôt une tâche.")
+            act = CrmActivity(company_id=company_id, prospect_id=prospect_id, third_party_id=client_id, type_activite=type_echange,
+                              sens=sens if type_echange in ("appel", "email") else "", objet=objet.strip()[:200], contenu=contenu.strip(),
+                              debut=datetime.combine(date_echange, datetime.min.time()), visibilite="interne", created_by_name=p.actor_name[:150])
+            db.add(act)
+            db.flush()
+            h = _audit(db, p, company_id, "MCP_CRM_ECHANGE", f"echange-{act.id}", {"prospect_id": prospect_id, "client_id": client_id, "type": type_echange})
+            return {"echange_id": act.id, "objet": act.objet, "date": str(date_echange), "audit_hash": h}
+
+        return _run("noter_echange_crm", SCOPE_REVISION, company_id, args, fn)
+
+    @mcp.tool(title="Déplacer une opportunité", annotations=WRITE_IDEMPOTENT)
+    def deplacer_opportunite_crm(company_id: int, opportunite_id: int, etape_id: int) -> dict:
+        """Change l'étape d'une opportunité en cours (etape_id vient de revue_crm). Déclarer une affaire gagnée ou perdue reste humain."""
+        args = {"company_id": company_id, "opportunite_id": opportunite_id, "etape_id": etape_id}
+
+        def fn(db: Session, p: Principal):
+            opp = db.query(CrmOpportunity).filter(CrmOpportunity.id == opportunite_id, CrmOpportunity.company_id == company_id).first()
+            if not opp:
+                raise ToolError(f"Opportunité {opportunite_id} introuvable dans ce dossier.")
+            stages = {s.id: s for s in db.query(CrmPipelineStage).filter(CrmPipelineStage.company_id == company_id).all()}
+            if etape_id not in stages:
+                raise ToolError(f"Étape {etape_id} introuvable (voir revue_crm).")
+            before = stages.get(opp.stage_id)
+            if stages[etape_id].nature != "en_cours" or (before and before.nature != "en_cours"):
+                raise ToolError("Une affaire gagnée ou perdue se déclare dans ZLCompta : l'IA ne déplace que les opportunités en cours.")
+            if opp.stage_id == etape_id:
+                return {"opportunite_id": opp.id, "etape": stages[etape_id].nom, "message": "Opportunité déjà à cette étape : rien n'a été modifié."}
+            res = move_opportunity_stage(db, company_id, opportunite_id, etape_id, actor=p.actor_name[:150])
+            h = _audit(db, p, company_id, "MCP_CRM_ETAPE", f"opportunite-{opportunite_id}", {"avant": before.nom if before else None, "apres": res["stage_nom"]})
+            return {"opportunite_id": opportunite_id, "etape_avant": before.nom if before else None, "etape": res["stage_nom"],
+                    "probabilite": res["probabilite"], "audit_hash": h}
+
+        return _run("deplacer_opportunite_crm", SCOPE_REVISION, company_id, args, fn)
 
     # ============================ SAISIE ============================
 
@@ -856,6 +1120,162 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
             return {**res, "audit_hash": h}
 
         return _run("rapprocher_operation_bancaire", SCOPE_SAISIE, company_id, args, fn)
+
+    @mcp.tool(title="Créer une fiche d'immobilisation", annotations=WRITE)
+    def creer_immobilisation(
+        company_id: int,
+        nom: str,
+        compte: str,
+        date_mise_en_service: date,
+        valeur_ht: float,
+        duree_annees: int,
+        methode: Literal["LINEAIRE", "DEGRESSIF", "DEROGATOIRE", "NON_AMORTISSABLE"] = "LINEAIRE",
+        valeur_residuelle: float = 0.0,
+        numero_serie: str = "",
+    ) -> dict:
+        """Ajoute au fichier des immobilisations un bien déjà comptabilisé en classe 2. Ne passe aucune écriture.
+        Refusé si un bien de même compte, même date et même valeur existe déjà."""
+        args = {k: v for k, v in locals().items()}
+
+        def fn(db: Session, p: Principal):
+            if not nom.strip():
+                raise ToolError("Le nom du bien est vide.")
+            twin = db.query(FixedAsset).filter(
+                FixedAsset.company_id == company_id, FixedAsset.asset_account == compte.strip(),
+                FixedAsset.acquisition_date == date_mise_en_service, FixedAsset.acquisition_value == valeur_ht,
+            ).first()
+            if twin:
+                raise ToolError(f"Bien déjà au fichier : « {twin.name} » (fiche {twin.id}).")
+            if not db.query(Account).filter(Account.company_id == company_id, Account.number == compte.strip()).first():
+                raise ToolError(f"Compte {compte} absent du plan du dossier (voir plan_comptable).")
+            asset = create_fixed_asset(db, company_id, {
+                "name": nom.strip()[:200], "serial_number": numero_serie[:80], "asset_account": compte, "expense_account": "",
+                "acquisition_date": date_mise_en_service, "acquisition_value": valeur_ht, "residual_value": valeur_residuelle,
+                "useful_life_years": duree_annees, "method": methode,
+            })
+            h = _audit(db, p, company_id, "MCP_IMMOBILISATION", f"immo-{asset.id}",
+                       {"nom": asset.name, "compte": asset.asset_account, "valeur": valeur_ht, "duree": duree_annees, "methode": asset.method})
+            return {"immobilisation_id": asset.id, "nom": asset.name, "compte": asset.asset_account, "compte_amortissement": asset.depreciation_account,
+                    "compte_dotation": asset.expense_account, "methode": asset.method, "audit_hash": h}
+
+        return _run("creer_immobilisation", SCOPE_SAISIE, company_id, args, fn)
+
+    @mcp.tool(title="Comptabiliser les dotations aux amortissements", annotations=WRITE_IDEMPOTENT)
+    def comptabiliser_dotations(company_id: int, fiscal_year_id: int, simulation: bool = False, avec_derogatoire: bool = True) -> dict:
+        """Passe en brouillard les dotations de l'exercice qui manquent encore (journal OD, dernier jour). Un second appel ne passe rien de plus.
+        Refusé si une reprise rendrait le compte 145 débiteur : avec_derogatoire=false passe alors les seules dotations économiques.
+        simulation=true montre les lignes sans enregistrer."""
+        args = {"company_id": company_id, "fiscal_year_id": fiscal_year_id, "simulation": simulation, "avec_derogatoire": avec_derogatoire}
+
+        def fn(db: Session, p: Principal):
+            fy = _fy(db, company_id, fiscal_year_id)
+            if fy.is_closed:
+                raise ToolError(f"{fy.label} est clôturé : comptabilisation des dotations interdite.")
+            active = db.query(FixedAsset).filter(FixedAsset.company_id == company_id, FixedAsset.is_active.is_(True)).order_by(FixedAsset.id.asc()).all()
+            lines, total = depreciation_lines(db, fy, active, avec_derogatoire)
+            reversal = round(sum(l["debit"] for l in lines if l["account_num"].startswith("145")), 2)
+            available = round(-sum(r["solde_net"] for r in compute_trial_balance(db, company_id, fiscal_year_id) if r["account_num"].startswith("145")), 2)
+            blocked = (
+                f"Reprise dérogatoire de {reversal:.2f} € impossible : le compte 145 n'a que {available:.2f} € au crédit. Vérifiez son à-nouveau, "
+                "ou passez les seules dotations économiques avec avec_derogatoire=false."
+            ) if reversal > available + 0.01 else None
+            if simulation:
+                return {"simulation": True, "total": total, "lignes": lines, "blocage": blocked}
+            if blocked:
+                raise ToolError(blocked)
+            res = run_auto_depreciation(db, company_id, fiscal_year_id, avec_derogatoire)
+            if not res["created"]:
+                return res
+            h = _audit(db, p, company_id, "MCP_DOTATIONS", res["ecriture_num"], {"ecriture_id": res["entry_id"], "total": res["total_depreciation"]})
+            return {**res, "audit_hash": h}
+
+        return _run("comptabiliser_dotations", SCOPE_SAISIE, company_id, args, fn)
+
+    @mcp.tool(title="Comptabiliser des échéances d'emprunt", annotations=WRITE)
+    def comptabiliser_echeances_emprunt(company_id: int, fiscal_year_id: int, emprunt_id: int, numeros: list[int], simulation: bool = False) -> dict:
+        """Passe en brouillard des échéances d'emprunt (capital, intérêts, assurance, banque). Une échéance déjà passée ici est refusée ; vérifiez
+        d'abord que le prélèvement n'est pas déjà comptabilisé depuis la banque. simulation=true montre les montants sans enregistrer."""
+        args = {"company_id": company_id, "fiscal_year_id": fiscal_year_id, "emprunt_id": emprunt_id, "numeros": numeros, "simulation": simulation}
+
+        def fn(db: Session, p: Principal):
+            fy = _fy(db, company_id, fiscal_year_id)
+            loan = next((x for x in get_loans_overview(db, company_id, fiscal_year_id)["loans"] if x["id"] == emprunt_id), None)
+            if not loan:
+                raise ToolError(f"Emprunt {emprunt_id} introuvable dans ce dossier.")
+            return _book_installments(db, p, fy, loan["schedule"], numeros, simulation, "MCP_ECHEANCE_EMPRUNT", f"emprunt-{emprunt_id}",
+                                      lambda n: book_loan_installment(db, company_id, emprunt_id, fiscal_year_id, n))
+
+        return _run("comptabiliser_echeances_emprunt", SCOPE_SAISIE, company_id, args, fn)
+
+    @mcp.tool(title="Comptabiliser les intérêts courus", annotations=WRITE)
+    def comptabiliser_icne(company_id: int, fiscal_year_id: int, emprunt_id: int) -> dict:
+        """Passe en brouillard les intérêts courus non échus d'un emprunt au dernier jour de l'exercice (montant : outil emprunts).
+        Refusé s'ils sont déjà passés. L'extourne de l'exercice suivant se saisit avec saisir_ecriture."""
+        args = {"company_id": company_id, "fiscal_year_id": fiscal_year_id, "emprunt_id": emprunt_id}
+
+        def fn(db: Session, p: Principal):
+            _fy(db, company_id, fiscal_year_id)
+            try:
+                res = book_loan_icne(db, company_id, emprunt_id, fiscal_year_id)
+            except ValueError as e:
+                raise ToolError(str(e)) from e
+            h = _audit(db, p, company_id, "MCP_ICNE", res["ecriture_num"], {"emprunt_id": emprunt_id, "montant": res["icne"]})
+            return {**res, "audit_hash": h}
+
+        return _run("comptabiliser_icne", SCOPE_SAISIE, company_id, args, fn)
+
+    @mcp.tool(title="Comptabiliser des loyers de crédit-bail", annotations=WRITE)
+    def comptabiliser_loyers_credit_bail(company_id: int, fiscal_year_id: int, contrat_id: int, numeros: list[int], simulation: bool = False) -> dict:
+        """Passe en brouillard des loyers de crédit-bail (charge HT, TVA, crédit-bailleur). Un loyer déjà passé ici est refusé ; vérifiez d'abord
+        que la facture du crédit-bailleur n'est pas déjà saisie. simulation=true montre les montants sans enregistrer."""
+        args = {"company_id": company_id, "fiscal_year_id": fiscal_year_id, "contrat_id": contrat_id, "numeros": numeros, "simulation": simulation}
+
+        def fn(db: Session, p: Principal):
+            fy = _fy(db, company_id, fiscal_year_id)
+            contract = next((x for x in get_leasings_overview(db, company_id, fiscal_year_id)["contracts"] if x["id"] == contrat_id), None)
+            if not contract:
+                raise ToolError(f"Contrat {contrat_id} introuvable dans ce dossier.")
+            return _book_installments(db, p, fy, contract["schedule"], numeros, simulation, "MCP_LOYER_CREDIT_BAIL", f"credit-bail-{contrat_id}",
+                                      lambda n: book_leasing_rent(db, company_id, contrat_id, fiscal_year_id, n))
+
+        return _run("comptabiliser_loyers_credit_bail", SCOPE_SAISIE, company_id, args, fn)
+
+    @mcp.tool(title="Enregistrer les retraitements fiscaux", annotations=WRITE_IDEMPOTENT)
+    def enregistrer_retraitements_fiscaux(
+        company_id: int,
+        fiscal_year_id: int,
+        justification: str,
+        reintegrations: Optional[float] = None,
+        deductions: Optional[float] = None,
+        deficits_anterieurs: Optional[float] = None,
+        acomptes_is: Optional[float] = None,
+    ) -> dict:
+        """Remplace les totaux de retraitements extracomptables de la liasse (les montants omis ne changent pas). justification : le détail,
+        compte par compte, conservé dans la piste d'audit. Retourne les valeurs avant et après, le résultat fiscal et l'impôt."""
+        args = {k: v for k, v in locals().items()}
+
+        def fn(db: Session, p: Principal):
+            if _fy(db, company_id, fiscal_year_id).is_closed:
+                raise ToolError("Exercice clôturé : modification des retraitements interdite.")
+            if not justification.strip():
+                raise ToolError("Indiquez le détail des retraitements dans justification.")
+            wanted = {"reintegrations_fiscales": reintegrations, "deductions_fiscales": deductions,
+                      "deficits_anterieurs": deficits_anterieurs, "acomptes_is_verses": acomptes_is}
+            wanted = {k: round(v, 2) for k, v in wanted.items() if v is not None}
+            if not wanted:
+                raise ToolError("Indiquez au moins un montant.")
+            if any(v < 0 for v in wanted.values()):
+                raise ToolError("Les montants sont positifs : une déduction va dans deductions.")
+            adj = get_or_create_adjustment(db, company_id, fiscal_year_id)
+            before = {k: getattr(adj, k) or 0.0 for k in wanted}
+            for k, v in wanted.items():
+                setattr(adj, k, v)
+            db.flush()
+            h = _audit(db, p, company_id, "MCP_RETRAITEMENTS_FISCAUX", f"exercice-{fiscal_year_id}", {"avant": before, "apres": wanted, "justification": justification[:1500]})
+            after = review_liasse(db, company_id, fiscal_year_id)
+            return {"avant": before, "apres": wanted, "resultat_fiscal": after["resultat_fiscal"], "impot": after["impot"], "audit_hash": h}
+
+        return _run("enregistrer_retraitements_fiscaux", SCOPE_SAISIE, company_id, args, fn)
 
 
 def register_prompts(mcp: MCPServer) -> None:

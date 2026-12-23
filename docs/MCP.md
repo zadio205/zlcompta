@@ -92,15 +92,28 @@ publique, servie **à la racine d'un sous-domaine** (ex. `https://mcp.moncabinet
 | lecture | `rapprochement_bancaire` | Solde 512 vs relevé, opérations à comptabiliser |
 | lecture | `lister_pieces` | Pièces GED + résumé OCR |
 | lecture | `dossier_revision`, `feuille_travail_compte` | Dossier de travail, cycles, feuille par compte/tiers |
+| lecture | `immobilisations` | Biens, dotations à passer, rapprochement 20/21/28/681/145 |
+| lecture | `emprunts` | Échéances, capital restant dû, intérêts courus, écart avec le 164 |
+| lecture | `credits_bails` | Loyers, engagements restants, écart avec le 612 |
+| lecture | `controler_fec` | Rapport de contrôle du FEC (sans le fichier) |
+| lecture | `liasse_fiscale`, `detail_case_liasse` | Contrôles, résultat fiscal, impôt, points à régler ; origine d'une case |
+| lecture | `revue_crm` | Pipeline, relances, propositions, tâches en retard (sans coordonnées) |
 | lecture | `verifier_piste_audit` | Intégrité PAF + derniers événements |
 | révision | `annoter_compte` | Note (ajoutée, horodatée, signée), statut, question/réponse client |
 | révision | `mettre_a_jour_cycle_revision` | Statut et commentaire d'un cycle |
 | révision | `pointer_lignes` | Pointer / dépointer des lignes |
 | révision | `ajouter_note_dossier` | Note interne sur le dossier |
+| révision | `creer_tache_crm`, `noter_echange_crm` | Tâche ou échange passé sur un prospect ou un client, rien n'est envoyé |
+| révision | `deplacer_opportunite_crm` | Change l'étape d'une opportunité en cours (gagnée ou perdue reste humain) |
 | saisie | `saisir_ecriture` | Écriture en brouillard, contrôle partie double, mode simulation |
 | saisie | `rattacher_piece` | Rattache une pièce GED à l'écriture qu'elle justifie |
 | saisie | `lettrer`, `delettrer` | Lettrage / délettrage |
 | saisie | `rapprocher_operation_bancaire` | Comptabilise une opération bancaire importée (journal BQ) |
+| saisie | `creer_immobilisation` | Fiche d'un bien déjà comptabilisé, sans écriture |
+| saisie | `comptabiliser_dotations` | Dotations manquantes de l'exercice, en brouillard, une seule fois |
+| saisie | `comptabiliser_echeances_emprunt`, `comptabiliser_icne` | Échéances et intérêts courus d'un emprunt, en brouillard |
+| saisie | `comptabiliser_loyers_credit_bail` | Loyers de crédit-bail, en brouillard |
+| saisie | `enregistrer_retraitements_fiscaux` | Totaux des retraitements de la liasse, avec justification |
 
 Deux *prompts* sont fournis : `reviser_compte` et `apurer_471`.
 

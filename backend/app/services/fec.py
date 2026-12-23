@@ -152,6 +152,16 @@ def _generate_fec_core(
     errors.extend(num_errors)
     warnings.extend(num_warnings)
 
+    issues: Dict[str, dict] = {}
+
+    def _warn(kind: str, reference: str, message: str) -> None:
+        """Une nature d'anomalie = un total et quelques exemples, pour qu'aucune n'en masque une autre."""
+        warnings.append(message)
+        issue = issues.setdefault(kind, {"count": 0, "examples": []})
+        issue["count"] += 1
+        if len(issue["examples"]) < 10:
+            issue["examples"].append(reference)
+
     def _clean_fec(val: str) -> str:
         return (val or "").replace("\t", " ").replace("|", " ").replace("\r", " ").replace("\n", " ").strip()
 
@@ -165,10 +175,12 @@ def _generate_fec_core(
             errors.append(f"Numéro d'écriture FEC en doublon : {entry.ecriture_num}.")
         seen_nums.add(entry.ecriture_num)
         if not (entry.piece_ref or "").strip():
-            warnings.append(f"Écriture {entry.ecriture_num} sans référence de pièce (PieceRef vide).")
+            _warn("PIECE_REF_VIDE", entry.ecriture_num, f"Écriture {entry.ecriture_num} sans référence de pièce (PieceRef vide).")
+        if entry.journal_code in ("AN", "RAN") and entry.ecriture_date != fy.start_date:
+            _warn("A_NOUVEAU_TARDIF", entry.ecriture_num, f"À-nouveau {entry.ecriture_num} daté du {entry.ecriture_date} : à expliquer dans le descriptif.")
         if entry.status != "VALIDE" or not entry.valid_date:
             draft_count += 1
-            warnings.append(f"Écriture {entry.ecriture_num} en brouillard (ValidDate absente — à valider avant contrôle fiscal).")
+            _warn("BROUILLARD", entry.ecriture_num, f"Écriture {entry.ecriture_num} en brouillard (ValidDate absente — à valider avant contrôle fiscal).")
         if entry.ecriture_date < fy.start_date or entry.ecriture_date > fy.end_date:
             errors.append(f"Écriture {entry.ecriture_num} hors dates d'exercice ({entry.ecriture_date}).")
 
@@ -176,8 +188,10 @@ def _generate_fec_core(
             line_count += 1
             total_debit += l.debit
             total_credit += l.credit
+            if not re.match(r"[1-8]\d\d", l.account_num or ""):
+                _warn("COMPTE_HORS_PCG", l.account_num or entry.ecriture_num, f"Compte {l.account_num} hors plan comptable sur {entry.ecriture_num}.")
             if (l.ecriture_let or "") and not l.date_let:
-                warnings.append(f"Ligne lettrée ({l.ecriture_let}) sans DateLet sur {entry.ecriture_num}.")
+                _warn("LETTRAGE_SANS_DATE", entry.ecriture_num, f"Ligne lettrée ({l.ecriture_let}) sans DateLet sur {entry.ecriture_num}.")
             row = [
                 _clean_fec(entry.journal_code),
                 _clean_fec(entry.journal_label),
@@ -237,6 +251,8 @@ def _generate_fec_core(
         "errors": errors,
         "warnings": warnings[:15],
         "warnings_count": len(warnings),
+        "numbering_gaps": num_warnings,
+        "warnings_by_type": issues,
         "attached_documents_count": attached_documents_count,
         "attached_entries_count": len(attached_entries_ids),
         "missing_documents_count": missing_documents_count,

@@ -26,12 +26,23 @@ def get_or_create_adjustment(db: Session, company_id: int, fiscal_year_id: int) 
     )
 
 
-def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int) -> dict:
+def read_adjustment(db: Session, company_id: int, fiscal_year_id: int) -> TaxFormAdjustment:
+    """Retraitements enregistrés, sinon une fiche à zéro qui n'est pas ajoutée à la base."""
+    row = db.query(TaxFormAdjustment).filter(
+        TaxFormAdjustment.company_id == company_id, TaxFormAdjustment.fiscal_year_id == fiscal_year_id
+    ).first()
+    if row:
+        return row
+    zeros = {c.name: 0 for c in TaxFormAdjustment.__table__.columns if c.name not in ("id", "company_id", "fiscal_year_id")}
+    return TaxFormAdjustment(company_id=company_id, fiscal_year_id=fiscal_year_id, **zeros)
+
+
+def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int, *, read_only: bool = False) -> dict:
     company = db.query(Company).filter(Company.id == company_id).first()
     fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
     stmts = compute_financial_statements(db, company_id, fiscal_year_id)
     assets = get_assets_full_overview(db, company_id, fiscal_year_id)
-    adj = get_or_create_adjustment(db, company_id, fiscal_year_id)
+    adj = (read_adjustment if read_only else get_or_create_adjustment)(db, company_id, fiscal_year_id)
 
     m = fy.millesime
     cr = stmts["compte_de_resultat"]

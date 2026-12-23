@@ -14,9 +14,15 @@ le [connecteur IA](../docs/MCP.md). Le skill décrit la méthode, ZLCompta fait 
 | [`zlcompta-controle-tva`](zlcompta-controle-tva/SKILL.md) | Taux, cadrage et TVA déductible à risque | lecture (+ révision pour la note) |
 | [`zlcompta-revision-cycle`](zlcompta-revision-cycle/SKILL.md) | Réviser un cycle et documenter les conclusions | révision |
 | [`zlcompta-inventaire`](zlcompta-inventaire/SKILL.md) | CCA, FNP, FAE, PCA et extournes | saisie |
+| [`zlcompta-immobilisations`](zlcompta-immobilisations/SKILL.md) | Fiches manquantes, dotations, rapprochement avec les comptes 2 et 28 | saisie |
+| [`zlcompta-emprunts`](zlcompta-emprunts/SKILL.md) | Justifier le 164, régulariser les échéances, passer les intérêts courus | saisie |
+| [`zlcompta-credit-bail`](zlcompta-credit-bail/SKILL.md) | Loyers du 612 sans doublon, engagements pour l'annexe | saisie |
+| [`zlcompta-fec`](zlcompta-fec/SKILL.md) | Dire si le FEC peut être remis, et quoi corriger | lecture |
+| [`zlcompta-liasse`](zlcompta-liasse/SKILL.md) | Relire la liasse, du résultat comptable au résultat fiscal et à l'impôt | saisie (lecture pour une relecture) |
+| [`zlcompta-crm`](zlcompta-crm/SKILL.md) | Revue du pipeline du cabinet et prochaines actions | révision |
 | [`zlcompta-controle-cloture`](zlcompta-controle-cloture/SKILL.md) | Dire si le dossier est prêt à clôturer, sans rien modifier | lecture |
 
-Pas de skill pour les immobilisations, les emprunts, la liasse, l'EDI, le FEC et la paie : le connecteur n'a pas encore d'outil pour ces missions.
+Pas de skill pour la télétransmission EDI et la paie : le connecteur n'a pas d'outil pour ces missions.
 
 ## Installer
 
