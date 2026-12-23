@@ -770,7 +770,8 @@ def generate_tva_od(
     - `mode == "REGULARISATION"` : comptabilise l'écart détecté entre TVA théorique et TVA collectée
       entre 445710 et 445800 (TVA à régulariser).
     """
-    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    take_write_lock(db, company_id)  # avant de lire les soldes : un double clic liquiderait la TVA deux fois
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).populate_existing().first()
     if not fy:
         raise HTTPException(status_code=404, detail="Exercice introuvable.")
 
@@ -830,6 +831,7 @@ def generate_tva_od(
                 source="TVA_REGUL",
                 lines=lines,
             ),
+            commit=False,
         )
         append_audit_block(
             db=db,
@@ -993,6 +995,7 @@ def generate_tva_od(
                 source="TVA_CA3",
                 lines=lines,
             ),
+            commit=False,
             ignore_vat_lock=True,  # solde la TVA déclarée sans la changer
         )
         append_audit_block(

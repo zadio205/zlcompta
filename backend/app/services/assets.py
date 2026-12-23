@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta
 from typing import List, Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from ..database import take_write_lock
 from ..models import Account, Company, EntryLine, FixedAsset, FiscalYear, JournalEntry
 from ..schemas import JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
@@ -615,12 +616,13 @@ def dispose_fixed_asset(
     Sortie d'une immobilisation : dotation jusqu'à la date de sortie, puis écriture de sortie, toutes deux en brouillard.
     `disposal_price` est hors taxes ; sans `tva_rate`, le taux normal du dossier s'applique (8,5 % à La Réunion).
     """
-    asset = db.query(FixedAsset).filter(FixedAsset.id == asset_id, FixedAsset.company_id == company_id).first()
+    take_write_lock(db, company_id)  # avant de lire la fiche : un double clic sortirait le bien deux fois
+    asset = db.query(FixedAsset).filter(FixedAsset.id == asset_id, FixedAsset.company_id == company_id).populate_existing().first()
     if not asset:
         raise HTTPException(status_code=404, detail="Immobilisation introuvable.")
     if not asset.is_active:
         raise HTTPException(status_code=400, detail="Immobilisation déjà sortie.")
-    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).populate_existing().first()
     if not fy:
         raise HTTPException(status_code=404, detail="Exercice introuvable.")
     if fy.is_closed:
@@ -680,6 +682,7 @@ def dispose_fixed_asset(
                     {**amort, "debit": 0.0 if up else amt, "credit": amt if up else 0.0},
                 ],
             ),
+            commit=False,
         )
 
     # Écriture de sortie PCG 2025 (ANC 2022-06 : 657000 VNC / 757000 Produit cession)
@@ -743,6 +746,7 @@ def dispose_fixed_asset(
             source="CESSION_IMMO",
             lines=lines,
         ),
+        commit=False,
     )
 
     pv_mv = round(disposal_price - vnc, 2)
