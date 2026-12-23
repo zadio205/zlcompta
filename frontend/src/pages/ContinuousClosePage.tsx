@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react'
-import { CheckCircle2, Circle, Play, Sparkles } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Circle, Loader2, Play, Sparkles } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { Company, FiscalYear } from '../types'
+import { ignoreSecondClick } from '../utils/doubleClick'
 
 interface Props {
   company: Company
@@ -11,6 +12,8 @@ interface Props {
 export const ContinuousClosePage: React.FC<Props> = ({ company, fy }) => {
   const [data, setData] = useState<any>(null)
   const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+  const [posting, setPosting] = useState<'' | 'CUTOFF' | 'DOTATIONS'>('')
   const [cutoffType, setCutoffType] = useState<'CCA' | 'PCA' | 'FNP' | 'FAE'>('CCA')
   const [baseAcc, setBaseAcc] = useState('616000')
   const [label, setLabel] = useState('Quote-part assurance N+1')
@@ -25,28 +28,48 @@ export const ContinuousClosePage: React.FC<Props> = ({ company, fy }) => {
   }, [company.id, fy.id])
 
   const handleRunDep = async () => {
-    const res = await api.runDepreciation(company.id, fy.id)
-    setMsg(
-      res.created
-        ? `Dotations aux amortissements générées (${res.ecriture_num}) : ${fmtEur(res.total_depreciation)}`
-        : res.message
-    )
-    load()
+    if (posting) return
+    setPosting('DOTATIONS')
+    setMsg('')
+    setErr('')
+    try {
+      const res = await api.runDepreciation(company.id, fy.id)
+      setMsg(
+        res.created
+          ? `Dotations aux amortissements générées (${res.ecriture_num}) : ${fmtEur(res.total_depreciation)}`
+          : res.message
+      )
+      load()
+    } catch (e: any) {
+      setErr(e.message || 'Erreur lors de la comptabilisation des dotations.')
+    } finally {
+      setPosting('')
+    }
   }
 
   const handleCutoff = async (e: React.FormEvent) => {
     e.preventDefault()
-    const res = await api.createCutoff(company.id, {
-      fiscal_year_id: fy.id,
-      cutoff_type: cutoffType,
-      cutoff_date: fy.end_date,
-      base_account: baseAcc,
-      label,
-      amount_ht: parseFloat(amount) || 0,
-      tva_rate: cutoffType === 'FNP' || cutoffType === 'FAE' ? 20 : 0,
-    })
-    setMsg(`OD de cut-off générée et scellée : ${res.ecriture_num} (${res.label})`)
-    load()
+    if (posting) return
+    setPosting('CUTOFF')
+    setMsg('')
+    setErr('')
+    try {
+      const res = await api.createCutoff(company.id, {
+        fiscal_year_id: fy.id,
+        cutoff_type: cutoffType,
+        cutoff_date: fy.end_date,
+        base_account: baseAcc,
+        label,
+        amount_ht: parseFloat(amount) || 0,
+        tva_rate: cutoffType === 'FNP' || cutoffType === 'FAE' ? 20 : 0,
+      })
+      setMsg(`OD de cut-off générée et scellée : ${res.ecriture_num} (${res.label})`)
+      load()
+    } catch (err: any) {
+      setErr(err.message || 'Erreur lors de la génération de l’OD de cut-off.')
+    } finally {
+      setPosting('')
+    }
   }
 
   if (!data) return <div className="p-6 text-sm text-[#5c7361]">Chargement de la clôture continue...</div>
@@ -76,6 +99,16 @@ export const ContinuousClosePage: React.FC<Props> = ({ company, fy }) => {
       {msg && (
         <div className="p-3.5 rounded-xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-300 text-xs font-semibold text-pistache-900 dark:text-pistache-200">
           {msg}
+        </div>
+      )}
+
+      {err && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 text-xs font-semibold text-red-800 dark:text-red-200 flex items-center gap-2"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{err}</span>
         </div>
       )}
 
@@ -160,8 +193,11 @@ export const ContinuousClosePage: React.FC<Props> = ({ company, fy }) => {
           </div>
           <button
             type="submit"
-            className="w-full py-2.5 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white text-xs font-semibold cursor-pointer"
+            disabled={posting !== ''}
+            onClickCapture={ignoreSecondClick}
+            className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
           >
+            {posting === 'CUTOFF' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             Passer l'OD de Cut-Off ({cutoffType}) automatiquement
           </button>
         </form>
@@ -176,9 +212,11 @@ export const ContinuousClosePage: React.FC<Props> = ({ company, fy }) => {
           </div>
           <button
             onClick={handleRunDep}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-semibold cursor-pointer hover:opacity-90"
+            disabled={posting !== ''}
+            onClickCapture={ignoreSecondClick}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-semibold cursor-pointer hover:opacity-90 disabled:opacity-50"
           >
-            <Play className="w-3.5 h-3.5" />
+            {posting === 'DOTATIONS' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
             Comptabiliser les dotations ({fy.millesime})
           </button>
         </div>

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
 import { Company, FiscalYear } from '../../types'
+import { ignoreSecondClick } from '../../utils/doubleClick'
 import { FRENCH_TVA_RATES, parseTvaRate } from '../../utils/tvaRates'
 
 interface Props {
@@ -652,6 +653,7 @@ export const RevisionInventoryProPanel: React.FC<Props> = ({
                               <button
                                 type="button"
                                 disabled={isBooking || cutoffBusy}
+                                onClickCapture={ignoreSecondClick}
                                 onClick={() => handleBookCutoffProposal(p)}
                                 className="px-2 py-1 rounded-lg bg-pistache-600 hover:bg-pistache-700 text-white text-[10px] font-bold cursor-pointer disabled:opacity-45"
                               >
@@ -812,6 +814,7 @@ export const RevisionInventoryProPanel: React.FC<Props> = ({
           <button
             type="submit"
             disabled={cutoffBusy || !prorataPreview.valid}
+            onClickCapture={ignoreSecondClick}
             className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white text-xs font-bold cursor-pointer disabled:opacity-45"
           >
             <Sparkles className="w-4 h-4" />
@@ -923,6 +926,7 @@ export const RevisionInventoryProPanel: React.FC<Props> = ({
                               <button
                                 type="button"
                                 disabled={isBooking || doubtfulBusy}
+                                onClickCapture={ignoreSecondClick}
                                 onClick={() => handleBookProposal(p)}
                                 className="px-2 py-1 rounded-lg bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-90 text-[10px] font-bold cursor-pointer disabled:opacity-45"
                               >
@@ -1086,6 +1090,7 @@ export const RevisionInventoryProPanel: React.FC<Props> = ({
           <button
             type="submit"
             disabled={doubtfulBusy || !clientName.trim()}
+            onClickCapture={ignoreSecondClick}
             className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 text-xs font-bold cursor-pointer hover:opacity-95 disabled:opacity-45"
           >
             <ShieldAlert className="w-4 h-4" />
@@ -1244,6 +1249,7 @@ export const RevisionInventoryProPanel: React.FC<Props> = ({
           <button
             type="submit"
             disabled={stockBusy || !stockPreview.valid}
+            onClickCapture={ignoreSecondClick}
             className="w-full py-2 rounded-xl bg-pistache-600 hover:bg-pistache-700 text-white text-xs font-bold cursor-pointer disabled:opacity-45"
           >
             {stockBusy ? 'Comptabilisation...' : 'Comptabiliser OD Stocks & Dépréciation'}
