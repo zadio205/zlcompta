@@ -8,6 +8,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import List, Optional
 from sqlalchemy.orm import Session
+from ..database import take_write_lock
 from ..models import AnalyticAllocation, BudgetLine, FiscalYear, JournalEntry, LeasingContract, Loan
 from ..schemas import JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
@@ -264,10 +265,11 @@ def get_loans_overview(db: Session, company_id: int, fiscal_year_id: int) -> dic
 
 
 def book_loan_icne(db: Session, company_id: int, loan_id: int, fiscal_year_id: int) -> dict:
-    loan = db.query(Loan).filter(Loan.id == loan_id, Loan.company_id == company_id).first()
+    take_write_lock(db, company_id)  # avant de chercher une écriture existante : un double clic en passerait deux
+    loan = db.query(Loan).filter(Loan.id == loan_id, Loan.company_id == company_id).populate_existing().first()
     if not loan:
         raise ValueError("Emprunt introuvable.")
-    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).populate_existing().first()
     if not fy:
         raise ValueError("Exercice introuvable.")
     icne = compute_loan_schedule(loan, fy.end_date)["icne_estimated"]
@@ -305,7 +307,9 @@ def book_loan_icne(db: Session, company_id: int, loan_id: int, fiscal_year_id: i
                 {"account_num": acc_icne, "line_label": f"Intérêts courus sur emprunt {loan.name}", "debit": 0.0, "credit": icne},
             ],
         ),
+        commit=False,
     )
+    db.commit()
     return {
         "ecriture_num": entry.ecriture_num,
         "icne": icne,
@@ -369,10 +373,11 @@ def get_analytics_and_budget(db: Session, company_id: int, fiscal_year_id: int) 
 
 
 def book_loan_installment(db: Session, company_id: int, loan_id: int, fiscal_year_id: int, installment_num: int) -> dict:
-    loan = db.query(Loan).filter(Loan.id == loan_id, Loan.company_id == company_id).first()
+    take_write_lock(db, company_id)  # avant de chercher une écriture existante : un double clic en passerait deux
+    loan = db.query(Loan).filter(Loan.id == loan_id, Loan.company_id == company_id).populate_existing().first()
     if not loan:
         raise ValueError("Emprunt introuvable.")
-    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).populate_existing().first()
     if not fy:
         raise ValueError("Exercice introuvable.")
     sched = compute_loan_schedule(loan)
@@ -418,7 +423,9 @@ def book_loan_installment(db: Session, company_id: int, loan_id: int, fiscal_yea
             source="EMPRUNT",
             lines=lines,
         ),
+        commit=False,
     )
+    db.commit()
     return {
         "ecriture_num": entry.ecriture_num,
         "installment": installment_num,
@@ -596,9 +603,11 @@ def book_leasing_rent(
     fiscal_year_id: int,
     installment_num: int,
 ) -> dict:
+    take_write_lock(db, company_id)  # avant de chercher une écriture existante : un double clic en passerait deux
     contract = (
         db.query(LeasingContract)
         .filter(LeasingContract.id == contract_id, LeasingContract.company_id == company_id)
+        .populate_existing()
         .first()
     )
     if not contract:
@@ -606,6 +615,7 @@ def book_leasing_rent(
     fy = (
         db.query(FiscalYear)
         .filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id)
+        .populate_existing()
         .first()
     )
     if not fy:
@@ -675,7 +685,9 @@ def book_leasing_rent(
             source="CREDIT_BAIL",
             lines=lines,
         ),
+        commit=False,
     )
+    db.commit()
     return {
         "ecriture_num": entry.ecriture_num,
         "installment": installment_num,

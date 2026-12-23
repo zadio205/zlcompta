@@ -158,7 +158,8 @@ def compute_fx_revaluation(db: Session, company_id: int, fiscal_year_id: int) ->
 
 
 def book_fx_conversion_entries(db: Session, company_id: int, fiscal_year_id: int) -> dict:
-    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
+    take_write_lock(db, company_id)  # avant de chercher des écritures existantes : un double clic les passerait deux fois
+    fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).populate_existing().first()
     if not fy:
         raise HTTPException(status_code=404, detail="Exercice introuvable.")
     if fy.is_closed:
@@ -206,6 +207,7 @@ def book_fx_conversion_entries(db: Session, company_id: int, fiscal_year_id: int
                 source="FX",
                 lines=lines_476,
             ),
+            commit=False,
         )
         created.append(e.ecriture_num)
 
@@ -229,6 +231,7 @@ def book_fx_conversion_entries(db: Session, company_id: int, fiscal_year_id: int
                     {"account_num": "151500", "line_label": "Provision pour pertes de change", "debit": 0.0, "credit": reval["total_476_perte_latente"]},
                 ],
             ),
+            commit=False,
         )
         created.append(ep.ecriture_num)
 
@@ -256,6 +259,7 @@ def book_fx_conversion_entries(db: Session, company_id: int, fiscal_year_id: int
                 source="FX",
                 lines=lines_477,
             ),
+            commit=False,
         )
         created.append(e.ecriture_num)
 

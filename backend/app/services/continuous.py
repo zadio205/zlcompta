@@ -8,6 +8,7 @@ Continuous Accounting (Comptabilité Continue) :
 from fastapi import HTTPException
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
+from ..database import take_write_lock
 from ..models import Account, EntryLine, FixedAsset, FiscalYear, JournalEntry
 from ..schemas import CutoffCreateRequest, JournalEntryCreate
 from .accounting import compute_financial_statements, create_journal_entry
@@ -155,9 +156,11 @@ def get_continuous_close_dashboard(db: Session, company_id: int, fiscal_year_id:
 
 
 def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int, derogatory: bool = True) -> dict:
+    take_write_lock(db, company_id)  # avant de calculer ce qui reste à passer : un double clic doterait deux fois
     fy = (
         db.query(FiscalYear)
         .filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id)
+        .populate_existing()
         .first()
     )
     if not fy:
@@ -169,6 +172,7 @@ def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int, der
         db.query(FixedAsset)
         .filter(FixedAsset.company_id == company_id, FixedAsset.is_active == True)
         .order_by(FixedAsset.id.asc())
+        .populate_existing()
         .all()
     )
     lines, total_dep = depreciation_lines(db, fy, assets, derogatory)
@@ -198,6 +202,7 @@ def run_auto_depreciation(db: Session, company_id: int, fiscal_year_id: int, der
             source="AMORTISSEMENT",
             lines=lines,
         ),
+        commit=False,
     )
     append_audit_block(
         db,
