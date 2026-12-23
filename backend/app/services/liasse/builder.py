@@ -2,7 +2,7 @@
 Moteur générique multi-régimes `LiasseBuilderService` :
 - Couvre tous les régimes fiscaux français :
   * REEL_SIMPLIFIE (IS / IR) -> 2033-A-SD à 2033-G-SD (+ 2065-SD / 2065-bis-SD si IS)
-  * REEL_NORMAL (IS / IR)    -> 2050-SD à 2053-SD, 2058-A-SD (+ 2065-SD / 2065-bis-SD si IS)
+  * REEL_NORMAL (IS / IR)    -> 2050-SD à 2058-C-SD, 2059-E-SD (+ 2065-SD / 2065-bis-SD si IS)
   * BNC (IR)                 -> 2035-SD, 2035-A-SD, 2035-B-SD, 2035-E-SD
   * SCI (IR / IS)            -> 2072-S-SD, 2072-S-A1-SD, 2072-S-A2-SD, 2072-C-SD (ou 2065+2033 si IS)
 - Charge automatiquement les fichiers de schémas modulaires JSON depuis
@@ -14,10 +14,12 @@ from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from ...cerfa_editions import cerfa_number, edition_for_year, edition_info, natural_edition
 from ...millesimes import get_millesime, load_modular_schemas
 from ...models import Company, EntryLine, FiscalYear, JournalEntry, LiasseZoneOverride, TaxFormAdjustment
-from ..accounting import compute_trial_balance
+from ..accounting import compute_liasse_balance
 from ..cabinet import company_legal_context
+from ...millesime_schemas import schema_for_edition
 from ..edi.schemas import EdiDeclarant, EdiDeclarationPivot, EdiFormPayload, ZoneValue
 from ..liasse_engine import evaluate_liasse_from_millesime, get_zone_breakdown, validate_selected_forms_or_raise
 
@@ -111,6 +113,7 @@ class LiasseBuilderService:
         override_meta: Optional[Dict[str, Dict[str, dict]]] = None,
         metadata: Optional[Dict[str, Any]] = None,
         strict: bool = False,
+        form_edition: Optional[dict] = None,
     ) -> Tuple[EdiDeclarationPivot, dict]:
         reg = regime.strip().upper()
         ts = tax_system.strip().upper()
@@ -140,9 +143,12 @@ class LiasseBuilderService:
         if company_ctx:
             c_ctx.update(company_ctx)
 
+        edition = form_edition or edition_info(natural_edition(period_end or date(millesime, 12, 31), ts))
+        modular_schema = schema_for_edition(modular_schema, edition["edition"])
         eval_cfg = {
             **m_cfg,
             "tables_schema": modular_schema,
+            "form_edition": edition["edition"],
         }
         base_eval = evaluate_liasse_from_millesime(
             millesime_cfg=eval_cfg,
@@ -198,7 +204,7 @@ class LiasseBuilderService:
 
             fmeta = reg_by_code.get(fc, {})
             c_base = str(fmeta.get("cerfa_base", ""))
-            cerfa_ref = revs.get(c_base, c_base) if c_base else None
+            cerfa_ref = cerfa_number(fc, edition["edition"], c_base, revs)
             forms_detail.append(
                 EdiFormPayload(
                     form_code=fc,
@@ -218,6 +224,7 @@ class LiasseBuilderService:
         pivot_meta = {
             "packs_loaded": pack_names,
             "anc_2022_06_active": bool(m_cfg.get("anc_2022_06_active", True)),
+            "form_edition": edition["edition"],
             "validation_passed": len(relevant_blocking) == 0,
             **(metadata or {}),
         }
@@ -247,7 +254,7 @@ class LiasseBuilderService:
                 continue
             fmeta = reg_by_code.get(fc, {})
             c_base = str(fmeta.get("cerfa_base", ""))
-            cerfa_ref = revs.get(c_base, c_base) if c_base else None
+            cerfa_ref = cerfa_number(fc, edition["edition"], c_base, revs)
             base_vals = base_eval["values"].get(fc, {})
             base_texts = base_eval["forms"].get(fc, {}).get("text_zones", {})
             eff_vals = eval_result["values"].get(fc, {})
@@ -299,6 +306,7 @@ class LiasseBuilderService:
 
         report = {
             "millesime": millesime,
+            "form_edition": edition,
             "regime": reg,
             "tax_system": ts,
             "form_type": form_type,
@@ -371,13 +379,13 @@ class LiasseBuilderService:
         if not company or not fy:
             raise HTTPException(status_code=404, detail="Dossier ou exercice introuvable.")
 
-        bal_n = compute_trial_balance(db, company.id, fy.id)
+        bal_n = compute_liasse_balance(db, company.id, fy.id)
         prev_fy = (
             db.query(FiscalYear)
             .filter(FiscalYear.company_id == company.id, FiscalYear.millesime == fy.millesime - 1)
             .first()
         )
-        bal_n1 = compute_trial_balance(db, company.id, prev_fy.id) if prev_fy else None
+        bal_n1 = compute_liasse_balance(db, company.id, prev_fy.id) if prev_fy else None
 
         adj_row = (
             db.query(TaxFormAdjustment)
@@ -454,6 +462,7 @@ class LiasseBuilderService:
             override_meta=persisted_meta,
             metadata=metadata,
             strict=strict,
+            form_edition=edition_for_year(fy.end_date, target_tax_system, fy.millesime, target_millesime),
         )
         return pivot, report, company, fy
 
@@ -491,7 +500,7 @@ class LiasseBuilderService:
             if form_code in all_modular:
                 modular_schema = all_modular
 
-        bal_n = compute_trial_balance(db, company.id, fy.id)
+        bal_n = compute_liasse_balance(db, company.id, fy.id)
         adj_row = (
             db.query(TaxFormAdjustment)
             .filter(TaxFormAdjustment.company_id == company.id, TaxFormAdjustment.fiscal_year_id == fy.id)
@@ -522,7 +531,8 @@ class LiasseBuilderService:
         persisted_ov, persisted_meta = load_persisted_zone_overrides(
             db, company.id, fy.id, target_millesime
         )
-        eval_cfg = {**m_cfg, "tables_schema": modular_schema}
+        edition = edition_for_year(fy.end_date, target_tax_system, fy.millesime, target_millesime)
+        eval_cfg = {**m_cfg, "tables_schema": modular_schema, "form_edition": edition["edition"]}
         breakdown = get_zone_breakdown(
             millesime_cfg=eval_cfg,
             balance_n=bal_n,
@@ -565,6 +575,7 @@ class LiasseBuilderService:
 
         z_meta = persisted_meta.get(form_code, {}).get(zone_code)
         breakdown["millesime"] = target_millesime
+        breakdown["form_edition"] = edition
         breakdown["override"] = z_meta
         breakdown["recent_movements"] = recent_movements
         return breakdown

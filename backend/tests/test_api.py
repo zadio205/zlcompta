@@ -439,7 +439,8 @@ def test_plaquette_cerfa_selective_and_annual_millesime_update():
         assert r_clone.status_code == 200
         m2032 = r_clone.json()
         assert m2032["millesime"] == 2032
-        assert m2032["cerfa_revisions"]["15949"] == "15949*09"
+        # La révision suivante n'est connue qu'à sa publication : elle n'est pas inventée
+        assert m2032["cerfa_revisions"]["15949"] == "15949*08"
 
         r_exp = client.get("/api/millesimes/2032/export")
         assert r_exp.status_code == 200 and b'"millesime": 2032' in r_exp.content
@@ -457,18 +458,16 @@ def test_plaquette_cerfa_selective_and_annual_millesime_update():
 
 
 def test_dynamic_millesime_engine_rs_rn_and_pcg_diff():
-    import json as _json
-    from pathlib import Path
-    from app.millesimes import DATA_DIR, get_millesime
+    from app.millesimes import get_millesime
     from app.services.liasse_engine import evaluate_liasse_from_millesime
 
-    # 1. Tous les packs JSON sur disque embarquent tables_schema complet (RS 2033-A..G + RN 2050..2053)
+    # 1. Tous les millésimes donnent les tableaux officiels (RS 2033-A..G + RN 2050..2053)
     expected_forms = {
         "2033-A-SD", "2033-B-SD", "2033-C-SD", "2033-D-SD", "2033-E-SD", "2033-F-SD", "2033-G-SD",
         "2050-SD", "2051-SD", "2052-SD", "2053-SD",
     }
     for yr in (2024, 2025, 2026):
-        pack = _json.loads((Path(DATA_DIR) / f"{yr}.json").read_text(encoding="utf-8"))
+        pack = get_millesime(yr)
         assert expected_forms.issubset(set(pack["tables_schema"].keys()))
         assert pack["anc_2022_06_active"] is (yr >= 2025)
 
@@ -485,9 +484,9 @@ def test_dynamic_millesime_engine_rs_rn_and_pcg_diff():
         rs_by_code = {f["code"]: f for f in cat_rs["forms"]}
         z2033a = rs_by_code["2033-A-SD"]["zones"]
         z2033b = rs_by_code["2033-B-SD"]["zones"]
-        assert abs((z2033a["010"] - z2033a["012"]) - z2033a["014"]) <= 0.01
-        assert abs((z2033a["028"] - z2033a["030"]) - z2033a["032"]) <= 0.01
-        assert abs(z2033a["110"] - z2033a["180"]) <= 0.05
+        # Formulaire officiel : 010/014/028 = brut, 012/016/030 = amortissements
+        assert abs(z2033a["010"] + z2033a["014"] + z2033a["028"] + z2033a["040"] - z2033a["044"]) <= 0.01
+        assert abs((z2033a["110"] - z2033a["112"]) - z2033a["180"]) <= 0.05
         assert abs(z2033a["136"] - z2033b["310"]) <= 0.05
 
         cat_rn = client.get(f"/api/companies/{c_rn['id']}/plaquette/catalog?fiscal_year_id={fy_rn['id']}").json()
@@ -496,7 +495,7 @@ def test_dynamic_millesime_engine_rs_rn_and_pcg_diff():
         z2050 = rn_by_code["2050-SD"]["zones"]
         z2051 = rn_by_code["2051-SD"]["zones"]
         z2053 = rn_by_code["2053-SD"]["zones"]
-        assert abs(z2050["CO"] - z2051["EE"]) <= 0.05
+        assert abs((z2050["CO"] - z2050["1A"]) - z2051["EE"]) <= 0.05
         assert abs(z2051["DI"] - z2053["HN"]) <= 0.05
 
     # 3. Différenciation PCG 2014 (2024.json) vs PCG 2025 ANC 2022-06 (2025.json) sur 791 / 675 / 775 / 657 / 757
@@ -512,19 +511,20 @@ def test_dynamic_millesime_engine_rs_rn_and_pcg_diff():
     res_2024 = evaluate_liasse_from_millesime(get_millesime(2024), synthetic_bal)
     res_2025 = evaluate_liasse_from_millesime(get_millesime(2025), synthetic_bal)
 
-    # 2024 (PCG 2014): 791 inclus en 230/FQ (+1000 + 4000 = 5000), 775/675 en exceptionnel 290/300 & 590 (5000-3000=2000)
+    # 2024 (PCG 2014): 791 inclus en 230 et en FP « reprises et transferts de charges » (+1000), 775/675 en exceptionnel 290/300
     assert res_2024["values"]["2033-B-SD"]["230"] == 5000.0
-    assert res_2024["values"]["2052-SD"]["FQ"] == 5000.0
+    assert (res_2024["values"]["2052-SD"]["FP"], res_2024["values"]["2052-SD"]["FQ"]) == (1000.0, 4000.0)
     assert res_2024["values"]["2033-B-SD"]["290"] == 5000.0
     assert res_2024["values"]["2033-B-SD"]["300"] == 3000.0
-    assert res_2024["values"]["2033-C-SD"]["590"] == 2000.0
 
-    # 2025 (PCG 2025 ANC 2022-06): 791 ignoré (230/FQ = 4000), 775/675 exclus de l'exceptionnel (0), 757-657 en 590 (2500)
+    # 2025 (PCG 2025 ANC 2022-06): le compte 79 est supprimé ; 757 et 657 ont leurs cases F1 et G1 (édition 2026).
+    # Un 775/675 saisi par erreur reste dans l'exceptionnel : l'écarter fausserait le résultat.
     assert res_2025["values"]["2033-B-SD"]["230"] == 4000.0
-    assert res_2025["values"]["2052-SD"]["FQ"] == 4000.0
-    assert res_2025["values"]["2033-B-SD"]["290"] == 0.0
-    assert res_2025["values"]["2033-B-SD"]["300"] == 0.0
-    assert res_2025["values"]["2033-C-SD"]["590"] == 2500.0
+    assert res_2025["values"]["2052-SD"]["F1"] == 4000.0
+    assert res_2025["values"]["2052-SD"]["G1"] == 1500.0
+    assert res_2025["values"]["2052-SD"]["FQ"] == 0.0
+    assert res_2025["values"]["2033-B-SD"]["290"] == 5000.0
+    assert res_2025["values"]["2033-B-SD"]["300"] == 3000.0
 
 
 def test_safe_ast_evaluator_and_blocking_validation_rules():
@@ -609,11 +609,11 @@ def test_millesime_dynamic_fallback_clone_and_tdfc_excel_parser(tmp_path):
     ws.title = "Dictionnaire_TDFC"
     ws.append(["Formulaire", "Code zone", "Libellé", "Colonne", "Type", "Formule"])
 
-    # Reprendre toutes les zones de 2033-A-SD de 2026 sauf 093 (supprimée), modifier 010, ajouter 095
+    # Reprendre toutes les zones de 2033-A-SD de 2026 sauf 094 (supprimée), modifier 010, ajouter 095
     m2026 = get_millesime(2026)
     for fld in m2026["tables_schema"]["2033-A-SD"]["fields"]:
         zc = fld["zone_code"]
-        if zc == "093":
+        if zc == "094":
             continue
         lbl = "Immobilisations incorporelles — Libellé 2027 révisé" if zc == "010" else fld["label"]
         ws.append(["2033-A", zc, lbl, fld["column"], fld["type"], fld.get("formula", "")])
@@ -644,14 +644,14 @@ def test_millesime_dynamic_fallback_clone_and_tdfc_excel_parser(tmp_path):
     assert report["summary"]["total_removed_zones"] == 1
     assert report["summary"]["total_modified_labels"] == 2
     assert report["forms"]["2033-A-SD"]["added_zones"][0]["zone_code"] == "095"
-    assert report["forms"]["2033-A-SD"]["removed_zones"][0]["zone_code"] == "093"
+    assert report["forms"]["2033-A-SD"]["removed_zones"][0]["zone_code"] == "094"
 
     # Vérifie que le JSON généré conserve les pcg_rules héritées sur 010 et AB et se charge via import_millesime_json()
     raw_2031 = out_json.read_bytes()
     generated = _json.loads(raw_2031.decode("utf-8"))
     f010 = next(f for f in generated["tables_schema"]["2033-A-SD"]["fields"] if f["zone_code"] == "010")
     f095 = next(f for f in generated["tables_schema"]["2033-A-SD"]["fields"] if f["zone_code"] == "095")
-    assert f010["pcg_rules"] == [{"prefixes": ["20"], "side": "DEBIT", "clamp_positive": True}]
+    assert f010["pcg_rules"][0]["prefixes"] == ["206", "207"]
     assert f095["needs_mapping"] is True
 
     try:

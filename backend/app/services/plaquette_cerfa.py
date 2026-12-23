@@ -1,25 +1,29 @@
 """
 Moteur Officiel Plaquette Comptable, Formulaires CERFA DGFiP & Télétransmission EDI-TDFC Sélective :
 - Sélection dynamique des formulaires correspondant au régime fiscal du dossier (Réel Normal 15949, Réel Simplifié 15948, IS 2065, IR 2031, Annexes 2067/2069/2572/1329/2502)
-- Rendu PDF authentique au format CERFA officiel DGFiP (cartouche DGFiP, n° CERFA millésimé, bandeau SIREN/SIRET/APE/ROF, vraies zones 2 lettres AA..HN ou 3 chiffres 010..984, pied de page conformité EDIFICAS)
+- Formulaires de la liasse remplis sur les PDF officiels de l'édition (`cerfa_officiel.py`) ; plaquette et autres annexes mises en page par ZLCompta
 - Génération EDIFACT D00B sélective sur les formulaires cochés avec contrôles DGFiP Volume IV & scellement PAF
 """
 import hashlib
 import io
 import uuid
 from datetime import datetime
+from itertools import groupby
 from typing import Dict, List, Optional
 from fastapi import HTTPException
+from pypdf import PdfWriter
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy.orm import Session
+from ..cerfa_editions import cerfa_label, edition_for_year
 from ..millesimes import get_millesime, list_millesimes, load_modular_schemas
 from ..models import Company, EdiTransmission, FiscalYear, FixedAsset
-from .accounting import compute_financial_statements, compute_trial_balance
+from .accounting import compute_financial_statements, compute_liasse_balance
 from .cabinet import accountant_display_name, company_associates, company_legal_context
+from .cerfa_officiel import has_official_form, render_official_forms
 from .edi import compute_liasse_fiscale
 from .edi.transmission_status import STATUS_GENERATED
 from .liasse.builder import load_persisted_zone_overrides
@@ -69,11 +73,12 @@ def _compute_form_data_map(
 ) -> tuple[Dict[str, dict], dict]:
     """
     Calcule les lignes et vraies cases DGFiP pour l'ensemble des formulaires du dossier.
-    Les tableaux déclarés dans `millesime["tables_schema"]` (2033-A..G, 2050..2053) sont pilotés
+    Les tableaux déclarés dans `millesime["tables_schema"]` (2033, 2050 à 2059-E, 2065, 2035, 2072) sont pilotés
     100 % dynamiquement par le pack JSON du millésime via `evaluate_liasse_from_millesime()`.
     """
     eff_millesime = int(millesime_override or fy.millesime)
-    m_cfg = get_millesime(eff_millesime)
+    edition = edition_for_year(fy.end_date, company.tax_system, fy.millesime, eff_millesime)
+    m_cfg = {**get_millesime(eff_millesime), "form_edition": edition["edition"]}
     stmts = compute_financial_statements(db, company.id, fy.id)
     prev_fy = (
         db.query(FiscalYear)
@@ -83,8 +88,8 @@ def _compute_form_data_map(
     stmts_n1 = compute_financial_statements(db, company.id, prev_fy.id) if prev_fy else None
     tax_bundle = compute_all_tax_forms(db, company.id, fy.id)
     assets = db.query(FixedAsset).filter(FixedAsset.company_id == company.id).all()
-    bal = compute_trial_balance(db, company.id, fy.id)
-    bal_n1 = compute_trial_balance(db, company.id, prev_fy.id) if prev_fy else None
+    bal = compute_liasse_balance(db, company.id, fy.id)
+    bal_n1 = compute_liasse_balance(db, company.id, prev_fy.id) if prev_fy else None
 
     adj = tax_bundle["adjustments"]
     company_ctx = {
@@ -95,39 +100,16 @@ def _compute_form_data_map(
         millesime_cfg=m_cfg,
         balance_n=bal,
         balance_n1=bal_n1,
-        adjustments={**adj, "credits_impot": tax_bundle["credits_impot"]},
+        adjustments={"forfait_gestion_sci": 20.0, **adj, "credits_impot": tax_bundle["credits_impot"]},
         company_ctx=company_ctx,
         zone_overrides=persisted_ov or None,
     )
 
-    actif = stmts["bilan"]["actif"]
-    passif = stmts["bilan"]["passif"]
     cr = stmts["compte_de_resultat"]
     sig = stmts["sig"]
-    passif_n1 = stmts_n1["bilan"]["passif"] if stmts_n1 else None
-
-    reint = float(adj.get("reintegrations_fiscales", 0.0))
-    ded = float(adj.get("deductions_fiscales", 0.0))
-    def_ant = float(adj.get("deficits_anterieurs", 0.0))
-    def_used = tax_bundle["deficits_imputes"]
-    def_left = round(def_ant - def_used + max(0.0, -tax_bundle["resultat_fiscal"]), 2)
     res_fisc, is_calc = tax_bundle["resultat_fiscal"], tax_bundle["is_calc"]
     tax_by_code = {f["code"]: f for f in tax_bundle["forms"]}
     rcai = cr.get("resultat_courant_avant_impots", cr.get("resultat_courant", 0.0))
-
-    total_immo_brut = round(
-        actif["immobilisations_incorporelles"]["brut"]
-        + actif["immobilisations_corporelles"]["brut"]
-        + actif["immobilisations_financieres"]["brut"],
-        2,
-    )
-    total_amort = round(
-        actif["immobilisations_incorporelles"]["amort"] + actif["immobilisations_corporelles"]["amort"],
-        2,
-    )
-
-    def _n1_passif(k: str) -> float:
-        return float(passif_n1.get(k, 0.0)) if passif_n1 else 0.0
 
     legal_docs = compute_plaquette_legal_bundle(
         db=db,
@@ -196,138 +178,21 @@ def _compute_form_data_map(
                 {"code": "314", "label": "Chiffre d'affaires net HT", "value": cr["chiffre_affaires"], "cols": [_eur(cr["chiffre_affaires"])]},
             ],
         },
-        # === ANNEXES RÉEL NORMAL HORS tables_schema (2054 à 2059-G) ===
-        "2054-SD": {
-            "summary_value": f"Brut Fin {_eur(total_immo_brut)}",
-            "columns": ["Case", "Immobilisations (DGFiP 2054-SD)", "Valeur brute fin (€)"],
-            "rows": [
-                {"code": "IN", "label": "Immobilisations incorporelles (20x)", "value": actif["immobilisations_incorporelles"]["brut"], "cols": [_eur(actif["immobilisations_incorporelles"]["brut"])]},
-                {"code": "LN", "label": "Immobilisations corporelles (21x)", "value": actif["immobilisations_corporelles"]["brut"], "cols": [_eur(actif["immobilisations_corporelles"]["brut"])]},
-                {"code": "MN", "label": "Immobilisations financières (26x/27x)", "value": actif["immobilisations_financieres"]["brut"], "cols": [_eur(actif["immobilisations_financieres"]["brut"])]},
-                {"code": "OG", "label": "TOTAL GÉNÉRAL IMMOBILISATIONS BRUTES", "value": total_immo_brut, "is_total": True, "cols": [_eur(total_immo_brut)]},
-            ],
-        },
-        "2054-bis-SD": {
-            "summary_value": "Néant (0 €)",
-            "columns": ["Case", "Écarts de réévaluation (DGFiP 2054-bis-SD)", "Montant (€)"],
-            "rows": [
-                {"code": "1K", "label": "Écarts de réévaluation sur immobilisations amortissables", "value": 0.0, "cols": ["0 €"]},
-            ],
-        },
-        "2055-SD": {
-            "summary_value": f"Amort. Fin {_eur(total_amort)}",
-            "columns": ["Case", "Amortissements (DGFiP 2055-SD)", "Cumul clôture (€)"],
-            "rows": [
-                {"code": "PE", "label": "Amortissements des immobilisations incorporelles (280)", "value": actif["immobilisations_incorporelles"]["amort"], "cols": [_eur(actif["immobilisations_incorporelles"]["amort"])]},
-                {"code": "PM", "label": "Amortissements des immobilisations corporelles (281)", "value": actif["immobilisations_corporelles"]["amort"], "cols": [_eur(actif["immobilisations_corporelles"]["amort"])]},
-                {"code": "QN", "label": "Dotations aux amortissements de l'exercice (6811)", "value": cr["dotations_amortissements"], "cols": [_eur(cr["dotations_amortissements"])]},
-                {"code": "ØN", "label": "TOTAL GÉNÉRAL DES AMORTISSEMENTS", "value": total_amort, "is_total": True, "cols": [_eur(total_amort)]},
-            ],
-        },
-        "2056-SD": {
-            "summary_value": f"Provisions {_eur(passif['provisions_risques_charges'])}",
-            "columns": ["Case", "Provisions inscrites au bilan (DGFiP 2056-SD)", "Montant clôture (€)"],
-            "rows": [
-                {"code": "TN", "label": "Provisions réglementées (14x)", "value": 0.0, "cols": ["0 €"]},
-                {"code": "TV", "label": "Provisions pour risques et charges (15x)", "value": passif["provisions_risques_charges"], "cols": [_eur(passif["provisions_risques_charges"])]},
-                {"code": "VU", "label": "TOTAL GÉNÉRAL DES PROVISIONS", "value": passif["provisions_risques_charges"], "is_total": True, "cols": [_eur(passif["provisions_risques_charges"])]},
-            ],
-        },
-        "2057-SD": {
-            "summary_value": f"Créances {_eur(actif['creances_clients'] + actif['creances_fiscales_sociales'])} • Dettes {_eur(passif['total_dettes'])}",
-            "columns": ["Case", "État des échéances (DGFiP 2057-SD)", "Montant brut", "À 1 an au plus", "À plus d'1 an"],
-            "rows": [
-                {"code": "UX", "label": "Clients et comptes rattachés", "value": actif["creances_clients"], "cols": [_eur(actif["creances_clients"]), _eur(actif["creances_clients"]), "0 €"]},
-                {"code": "UZ", "label": "Créances fiscales, sociales et diverses", "value": actif["creances_fiscales_sociales"], "cols": [_eur(actif["creances_fiscales_sociales"]), _eur(actif["creances_fiscales_sociales"]), "0 €"]},
-                {"code": "VS", "label": "Charges constatées d'avance", "value": actif["charges_constatees_avance"], "cols": [_eur(actif["charges_constatees_avance"]), _eur(actif["charges_constatees_avance"]), "0 €"]},
-                {"code": "VG", "label": "Emprunts et dettes financières", "value": passif["dettes_financieres"], "cols": [_eur(passif["dettes_financieres"]), _eur(round(passif["dettes_financieres"] * 0.25, 0)), _eur(round(passif["dettes_financieres"] * 0.75, 0))]},
-                {"code": "8B", "label": "Dettes fournisseurs et comptes rattachés", "value": passif["dettes_fournisseurs"], "cols": [_eur(passif["dettes_fournisseurs"]), _eur(passif["dettes_fournisseurs"]), "0 €"]},
-                {"code": "8C", "label": "Dettes fiscales et sociales", "value": round(passif["dettes_sociales"] + passif["dettes_fiscales"], 2), "cols": [_eur(passif["dettes_sociales"] + passif["dettes_fiscales"]), _eur(passif["dettes_sociales"] + passif["dettes_fiscales"]), "0 €"]},
-                {"code": "VY", "label": "TOTAL DES DETTES", "value": passif["total_dettes"], "is_total": True, "cols": [_eur(passif["total_dettes"]), _eur(round(passif["total_dettes"] - passif["dettes_financieres"] * 0.75, 0)), _eur(round(passif["dettes_financieres"] * 0.75, 0))]},
-            ],
-        },
-        "2058-A-SD": {
-            "summary_value": f"Résultat Fiscal {_eur(res_fisc)}",
-            "columns": ["Case", "Détermination du résultat fiscal (DGFiP 2058-A-SD)", "Montant (€)"],
-            "rows": [
-                {"code": "WA", "label": "Bénéfice comptable de l'exercice", "value": max(0.0, cr["resultat_net"]), "cols": [_eur(max(0.0, cr["resultat_net"]))]},
-                {"code": "WS", "label": "Perte comptable de l'exercice", "value": abs(min(0.0, cr["resultat_net"])), "cols": [_eur(abs(min(0.0, cr["resultat_net"])))]},
-                {"code": "WQ", "label": "Total des réintégrations extracomptables (TVS, amendes, etc.)", "value": reint, "cols": [_eur(reint)]},
-                {"code": "XG", "label": "Total des déductions extracomptables", "value": ded, "cols": [_eur(ded)]},
-                {"code": "XL", "label": "Déficits antérieurs imputés", "value": def_used, "cols": [_eur(def_used)]},
-                {"code": "XN", "label": "RÉSULTAT FISCAL — BÉNÉFICE IMPOSABLE (ou Déficit XO)", "value": res_fisc, "is_total": True, "cols": [_eur(res_fisc)]},
-            ],
-        },
-        "2058-B-SD": {
-            "summary_value": f"Déficits imputés {_eur(def_used)}",
-            "columns": ["Case", "Déficits & provisions non déductibles (2058-B-SD)", "Montant (€)"],
-            "rows": [
-                {"code": "YJ", "label": "Déficits restant à reporter au titre de l'exercice précédent", "value": def_ant, "cols": [_eur(def_ant)]},
-                {"code": "YL", "label": "Déficits imputés sur l'exercice", "value": def_used, "cols": [_eur(def_used)]},
-                {"code": "YN", "label": "Déficits reportables à la clôture", "value": def_left, "cols": [_eur(def_left)]},
-            ],
-        },
-        "2058-C-SD": {
-            "summary_value": f"Salaires {_eur(cr['charges_personnel'])}",
-            "columns": ["Case", "Affectation & Renseignements divers (2058-C-SD)", "Montant (€)"],
-            "rows": [
-                {"code": "ØC", "label": "Report à nouveau figurant au bilan N-1", "value": passif["report_a_nouveau"], "cols": [_eur(passif["report_a_nouveau"])]},
-                {"code": "ØD", "label": "Résultat de l'exercice N-1 affecté", "value": _n1_passif("resultat_exercice"), "cols": [_eur(_n1_passif("resultat_exercice"))]},
-                {"code": "YY", "label": "TVA collectée de l'exercice (44571)", "value": round(sum(r["credit"] - r["debit"] for r in bal if r["account_num"].startswith("44571")), 2), "cols": [_eur(sum(r["credit"] - r["debit"] for r in bal if r["account_num"].startswith("44571")))]},
-                {"code": "YZ", "label": "TVA déductible sur biens et services (44566)", "value": round(sum(r["debit"] - r["credit"] for r in bal if r["account_num"].startswith("44566")), 2), "cols": [_eur(sum(r["debit"] - r["credit"] for r in bal if r["account_num"].startswith("44566")))]},
-                {"code": "ZE", "label": "Montant brut des salaires & charges sociales", "value": cr["charges_personnel"], "cols": [_eur(cr["charges_personnel"])]},
-            ],
-        },
-        "2059-A-SD": {
-            "summary_value": "Plus / Moins-values",
-            "columns": ["Case", "Plus et moins-values (DGFiP 2059-A-SD)", "Montant (€)"],
-            "rows": [
-                {"code": "1", "label": "Plus-values nettes à court terme de l'exercice", "value": 0.0, "cols": ["0 €"]},
-                {"code": "2", "label": "Plus-values nettes à long terme de l'exercice", "value": 0.0, "cols": ["0 €"]},
-            ],
-        },
-        "2059-B-SD": {"summary_value": "Néant", "columns": ["Case", "Affectation PVCT (2059-B-SD)", "Montant (€)"], "rows": [{"code": "B1", "label": "Plus-values à court terme en cours d'étalement", "value": 0.0, "cols": ["0 €"]}]},
-        "2059-C-SD": {"summary_value": "Néant", "columns": ["Case", "Suivi MVLT (2059-C-SD)", "Montant (€)"], "rows": [{"code": "C1", "label": "Moins-values nettes à long terme restant à imputer", "value": 0.0, "cols": ["0 €"]}]},
-        "2059-D-SD": {"summary_value": "Néant", "columns": ["Case", "Réserve spéciale PVLT (2059-D-SD)", "Montant (€)"], "rows": [{"code": "D1", "label": "Réserve spéciale des plus-values à long terme", "value": 0.0, "cols": ["0 €"]}]},
-        "2059-E-SD": {
-            "summary_value": f"VA {_eur(sig['valeur_ajoutee'])}",
-            "columns": ["Case", "Effectifs et Valeur Ajoutée (DGFiP 2059-E-SD)", "Montant / Valeur"],
-            "rows": [
-                {"code": "OA", "label": "Chiffre d'affaires de référence CVAE", "value": cr["chiffre_affaires"], "cols": [_eur(cr["chiffre_affaires"])]},
-                {"code": "ON", "label": "Consommations en provenance de tiers", "value": round(cr["achats_consommes"] + cr["autres_achats_charges_externes"], 2), "cols": [_eur(cr["achats_consommes"] + cr["autres_achats_charges_externes"])]},
-                {"code": "SA", "label": "VALEUR AJOUTÉE PRODUITE", "value": sig["valeur_ajoutee"], "is_total": True, "cols": [_eur(sig["valeur_ajoutee"])]},
-                {"code": "YP", "label": "Effectif moyen du personnel (ETP)", "value": float(adj.get("effectif_moyen") or 0), "cols": [f"{adj.get('effectif_moyen') or 0} ETP"]},
-            ],
+        # Tableaux sans donnée dans ZLCompta : l'imprimé officiel sort vierge, à compléter à la main
+        **{
+            code: {"summary_value": "À compléter", "columns": ["Case", "Libellé", "Montant (€)"], "rows": []}
+            for code in ("2054-bis-SD", "2059-A-SD", "2059-B-SD", "2059-C-SD", "2059-D-SD", "2059-G-SD")
         },
         "2059-F-SD": {
             "summary_value": f"Capital {_eur(company.capital_social)}",
             "columns": ["Associé / Actionnaire", "Détention %", "Nombre de parts / actions", "Montant détenu"],
             "rows": _associate_rows(company),
         },
-        "2059-G-SD": {"summary_value": "Non renseigné", "columns": ["Case", "Filiales et participations (2059-G-SD)", "Info"], "rows": [{"code": "G1", "label": "Participations ≥ 10 % détenues à la clôture", "value": 0.0, "cols": ["Aucune filiale renseignée dans le dossier"]}]},
     }
 
     # Injection 100 % dynamique de tous les tableaux déclarés dans `millesime["tables_schema"]`
-    # (2033-A-SD à 2033-G-SD pour le Réel Simplifié ; 2050-SD à 2053-SD pour le Réel Normal ; et futurs millésimes)
     for form_code, dyn_data in engine_res["forms"].items():
         forms_data[form_code] = dyn_data
-
-    # Complément BNC / SCI si le dossier relève de ces régimes (via schémas modulaires JSON)
-    if company.tax_regime in ("BNC", "SCI"):
-        mod_packs = ["2035"] if company.tax_regime == "BNC" else (["2072"] if company.tax_system == "IR" else [])
-        if mod_packs:
-            mod_schema = load_modular_schemas(eff_millesime, pack_names=mod_packs)
-            if mod_schema:
-                mod_eval = evaluate_liasse_from_millesime(
-                    millesime_cfg={**m_cfg, "tables_schema": mod_schema},
-                    balance_n=bal,
-                    balance_n1=bal_n1,
-                    adjustments=adj,
-                    company_ctx=company_ctx,
-                    zone_overrides=persisted_ov or None,
-                )
-                for fc, dyn_data in mod_eval["forms"].items():
-                    forms_data[fc] = dyn_data
 
     # === NOUVEAUTÉS OFFICIELLES CAMPAGNE TDFC 2027 (3e épreuve DGFiP 12/2026) ===
     if eff_millesime >= 2027:
@@ -450,12 +315,23 @@ def get_plaquette_catalog_for_company(
     fiscal_year_id: int,
     millesime_override: Optional[int] = None,
 ) -> dict:
+    return _catalog_and_values(db, company_id, fiscal_year_id, millesime_override)[0]
+
+
+def _catalog_and_values(
+    db: Session,
+    company_id: int,
+    fiscal_year_id: int,
+    millesime_override: Optional[int] = None,
+) -> tuple[dict, Dict[str, dict]]:
+    """Catalogue de la plaquette, et montant de chaque case (nets compris) pour remplir les imprimés officiels."""
     company = db.query(Company).filter(Company.id == company_id).first()
     fy = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first()
     if not company or not fy:
         raise HTTPException(status_code=404, detail="Dossier ou exercice introuvable.")
 
     eff_millesime = int(millesime_override or fy.millesime)
+    edition = edition_for_year(fy.end_date, company.tax_system, fy.millesime, eff_millesime)
     m_cfg = get_millesime(eff_millesime)
     liasse = compute_liasse_fiscale(db, company_id, fiscal_year_id)
     revs = m_cfg.get("cerfa_revisions", {})
@@ -474,7 +350,9 @@ def get_plaquette_catalog_for_company(
             continue
         applicable_codes.add(fdef["code"])
         c_base = fdef.get("cerfa_base", "")
-        cerfa_full = f"Cerfa {revs.get(c_base, c_base)}" if c_base and c_base[0].isdigit() else c_base
+        cerfa_full = cerfa_label(fdef["code"], edition["edition"]) or (
+            f"Cerfa {revs.get(c_base, c_base)}" if c_base and c_base[0].isdigit() else c_base
+        )
         fdata = data_map.get(fdef["code"], {"summary_value": "—", "columns": ["Zone", "Libellé", "Montant"], "rows": []})
         forms_out.append({
             "code": fdef["code"],
@@ -506,7 +384,9 @@ def get_plaquette_catalog_for_company(
         vr for vr in applicable_validations if vr["blocking"] and not vr["ok"]
     ]
 
-    return {
+    values = {**engine_res["values"]}
+    values["2031-SD"] = {r["code"]: r["value"] for r in data_map["2031-SD"]["rows"]}
+    catalog = {
         "company": {
             "id": company.id,
             "name": company.name,
@@ -529,6 +409,7 @@ def get_plaquette_catalog_for_company(
             "pcg_version": fy.pcg_version,
         },
         "effective_millesime": eff_millesime,
+        "form_edition": edition,
         "available_millesimes": available_millesimes,
         "millesime_info": m_cfg,
         "vol4_controls": liasse["vol4_controls"],
@@ -536,6 +417,7 @@ def get_plaquette_catalog_for_company(
         "blocking_errors": applicable_blocking,
         "forms": forms_out,
     }
+    return catalog, values
 
 
 def build_cerfa_plaquette_pdf(
@@ -546,11 +428,12 @@ def build_cerfa_plaquette_pdf(
     strict: bool = False,
     millesime_override: Optional[int] = None,
 ) -> bytes:
-    """Génère le vrai PDF officiel multi-pages au format CERFA DGFiP uniquement pour les formulaires sélectionnés."""
-    cat = get_plaquette_catalog_for_company(db, company_id, fiscal_year_id, millesime_override=millesime_override)
-    co = cat["company"]
-    fy = cat["fiscal_year"]
-    m_cfg = cat["millesime_info"]
+    """
+    PDF des formulaires sélectionnés, dans l'ordre du catalogue. Les formulaires de la liasse sont remplis sur les imprimés
+    officiels de l'édition ; la plaquette et les autres annexes gardent la mise en page de ZLCompta.
+    """
+    cat, values = _catalog_and_values(db, company_id, fiscal_year_id, millesime_override)
+    edition = cat["form_edition"]
 
     if selected_codes:
         code_set = set(selected_codes)
@@ -562,6 +445,33 @@ def build_cerfa_plaquette_pdf(
     if strict:
         validate_selected_forms_or_raise(cat, [f["code"] for f in forms])
 
+    company = db.query(Company).filter(Company.id == company_id).first()
+    fiscal_year = db.query(FiscalYear).filter(FiscalYear.id == fiscal_year_id).first()
+    writer = PdfWriter()
+    for official, group in groupby(forms, key=lambda f: has_official_form(f["code"], edition["edition"])):
+        batch = list(group)
+        if official:
+            part = render_official_forms(
+                [f["code"] for f in batch], edition, values, company, fiscal_year,
+                associates=company_associates(company), accountant=accountant_display_name(db, company) or "",
+            )
+        else:
+            part = _build_zlcompta_pages(cat, forms, batch)
+        writer.append(io.BytesIO(part), import_outline=False)
+    writer.add_metadata({
+        "/Title": f"Plaquette et liasse {cat['fiscal_year']['label']} - {cat['company']['name']}",
+        "/Author": "ZLCompta",
+    })
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def _build_zlcompta_pages(cat: dict, forms: List[dict], batch: List[dict]) -> bytes:
+    """Pages mises en forme par ZLCompta : plaquette et annexes sans imprimé officiel intégré."""
+    co = cat["company"]
+    fy = cat["fiscal_year"]
+    m_cfg = cat["millesime_info"]
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf,
@@ -582,7 +492,7 @@ def build_cerfa_plaquette_pdf(
     footer_s = ParagraphStyle("foot_s", parent=styles["Normal"], fontName="Helvetica", fontSize=6.8, leading=8.5, textColor=colors.HexColor("#6b7280"))
 
     story = []
-    for idx, f in enumerate(forms):
+    for idx, f in enumerate(batch):
         if idx > 0:
             story.append(PageBreak())
 
@@ -736,7 +646,7 @@ def build_cerfa_plaquette_pdf(
             Paragraph(
                 f"Document généré par <b>ZLCompta</b> le {datetime.utcnow().strftime('%d/%m/%Y à %H:%M UTC')} — "
                 f"Référentiel DGFiP / EDIFICAS Millésime {fy['millesime']} (Campagne EDI-TDFC {m_cfg['campaign_open_tdfc']}) — "
-                f"Formulaire {f['code']} ({f['cerfa_full']}) — Page {idx + 1}/{len(forms)}.",
+                f"Formulaire {f['code']} ({f['cerfa_full']}) — Tableau {forms.index(f) + 1}/{len(forms)}.",
                 footer_s,
             )
         )
