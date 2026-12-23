@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import AuditChainBlock, FiscalYear, JournalEntry
+from app.models import AuditChainBlock, Company, FiscalYear, JournalEntry
 
 from helpers import entry_payload, lift_database_guards, new_company
 
@@ -188,6 +188,29 @@ def test_old_duplicates_are_reported_then_renumbered_with_a_trace(client, dossie
         with pytest.raises(IntegrityError):
             db.execute(text("UPDATE journal_entries SET ecriture_num='OD-2025-00001' WHERE id=:id"), {"id": second["id"]})
     assert fec_report(client, cid, fy)["dgfip_compliant"] is True
+    assert client.get(f"/api/companies/{cid}/paf-chain").json()["is_intact"] is True
+
+
+def test_duplicates_of_a_demo_company_are_fixed_without_touching_its_simulated_data(client, dossier, monkeypatch):
+    """Un doublon laissé dans un dossier de démonstration empêchait l'index unique pour toute la base."""
+    cid, fy = dossier
+    first, second = (create(client, cid, fy, validate_immediately=True) for _ in range(2))
+    old_iban = "FR7630006000011234567890189"  # signalé et effacé dans un dossier réel
+    with SessionLocal() as db:
+        company = db.get(Company, cid)
+        monkeypatch.setattr("app.services.cabinet.DEMO_SIRENS", frozenset({company.siren}))
+        company.iban = old_iban
+        db.execute(text("DROP INDEX uq_journal_entries_num_valide"))
+        db.execute(text("UPDATE journal_entries SET ecriture_num='OD-2025-00001' WHERE id=:id"), {"id": second["id"]})
+        db.commit()
+    for report in (client.get("/api/system/data-checkup"), client.post("/api/system/data-checkup/clean")):
+        items = [i for d in report.json()["dossiers"] if d["company_id"] == cid for i in d["items"]]
+        assert [i["code"] for i in items] == ["NUMEROS_EN_DOUBLE"]
+    with SessionLocal() as db:
+        assert db.get(JournalEntry, first["id"]).ecriture_num == "OD-2025-00001"
+        assert db.get(JournalEntry, second["id"]).ecriture_num == "OD-2025-00002"
+        assert db.get(Company, cid).iban == old_iban
+        assert db.execute(text("SELECT 1 FROM sqlite_master WHERE name='uq_journal_entries_num_valide'")).scalar() == 1
     assert client.get(f"/api/companies/{cid}/paf-chain").json()["is_intact"] is True
 
 
