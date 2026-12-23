@@ -802,7 +802,8 @@ def evaluate_liasse_from_millesime(
     """
     tables_schema = schema_for_edition(millesime_cfg.get("tables_schema") or {}, form_edition(millesime_cfg))
     anc_active = bool(millesime_cfg.get("anc_2022_06_active", True))
-    adj = adjustments or {}
+    default_adj = {"plafond_taux_reduit": 42500.0}  # sans dossier connu, l'entreprise a droit au taux réduit
+    adj = {**default_adj, **(adjustments or {})}
     c_ctx = company_ctx or {}
 
     vals_n, texts_n = _evaluate_single_period(
@@ -811,7 +812,7 @@ def evaluate_liasse_from_millesime(
     vals_n1: Optional[Dict[str, Dict[str, float]]] = None
     if balance_n1 is not None:
         # Pour N-1, les retraitements extracomptables N ne s'appliquent pas
-        vals_n1, _ = _evaluate_single_period(tables_schema, balance_n1, anc_active, {}, c_ctx)
+        vals_n1, _ = _evaluate_single_period(tables_schema, balance_n1, anc_active, default_adj, c_ctx)
 
     known_zones = {
         fc: {str(f["zone_code"]) for f in fs.get("fields", []) if str(f.get("type", "NUMERIC")).upper() != "TEXT"}

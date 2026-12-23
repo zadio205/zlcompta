@@ -80,6 +80,12 @@ def _credits_2069_rci(db: Session, adj: TaxFormAdjustment, millesime: int) -> fl
     return total_tax_credits(db, adj, millesime)
 
 
+def _reduced_rate_cap(db: Session, company: Company, fy: FiscalYear) -> float:
+    from ..tax_forms import company_reduced_rate_cap  # import tardif, même raison
+
+    return company_reduced_rate_cap(db, company, fy)
+
+
 class LiasseBuilderService:
     """Construit un `EdiDeclarationPivot` complet et validé à partir d'une balance comptable et d'un millésime."""
 
@@ -427,6 +433,7 @@ class LiasseBuilderService:
             if adj_row
             else {"forfait_gestion_sci": 20.0}
         )
+        adjustments["plafond_taux_reduit"] = _reduced_rate_cap(db, company, fy)
 
         target_millesime = int(millesime_override) if millesime_override else fy.millesime
         target_regime = regime_override or company.tax_regime
@@ -541,6 +548,7 @@ class LiasseBuilderService:
             if adj_row
             else {"forfait_gestion_sci": 20.0}
         )
+        adjustments["plafond_taux_reduit"] = _reduced_rate_cap(db, company, fy)
         company_ctx = {
             "name": company.name,
             "siren": company.siren,

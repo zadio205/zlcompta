@@ -12,12 +12,14 @@ from sqlalchemy import text
 
 from app import migrations
 from app.cerfa_editions import OFFICIAL_EDITIONS, edition_for_year, form_edition, natural_edition
-from app.database import engine
+from app.database import SessionLocal, engine
 from app.main import app
 from app.millesime_schemas import build_default_tables_schema
 from app.services.cerfa_officiel import has_official_form
+from app.services.liasse import LiasseBuilderService
 from app.services.liasse_engine import evaluate_liasse_from_millesime
 from app.services.plaquette_cerfa import form_start_pages
+from app.services.tax_forms import compute_all_tax_forms
 
 from helpers import new_company, post_entry
 
@@ -95,6 +97,27 @@ def test_amounts_are_written_on_the_official_pages(client):
     assert not any("provisoire" in t for t in texts)
     catalog = client.get(f"/api/companies/{cid}/plaquette/catalog", params={"fiscal_year_id": fid}).json()
     assert catalog["form_edition"]["status"] == "OFFICIELLE" and catalog["set_aside_overrides"] == []
+
+
+@pytest.mark.parametrize("small_owner, turnover, reduced, tax", [
+    (True, 100_000.0, 42_500.0, 20_750.0),
+    (False, 100_000.0, 0.0, 25_000.0),
+    (True, 10_000_001.0, 0.0, 2_500_000.25),
+])
+def test_form_2065_splits_the_tax_like_the_payment_slip(client, small_owner, turnover, reduced, tax):
+    company = new_company(client, tax_regime="REEL_NORMAL", tax_system="IS")
+    cid, fid = company["id"], company["fiscal_years"][0]["id"]
+    if not small_owner:
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE companies SET reduced_rate_capital = 0 WHERE id = :c"), {"c": cid})
+    post_entry(client, cid, fid, "2025-03-10", [("512000", turnover), ("706000", -turnover)])
+    with SessionLocal() as db:
+        box = {z: LiasseBuilderService().get_zone_breakdown_from_db(db, cid, fid, "2065-SD", z)["effective_value"] for z in ("302", "315")}
+        _pivot, report, _c, _f = LiasseBuilderService().build_from_company_db(db, cid, fid)
+        form = {z["zone_code"]: z["effective_value"] for f in report["forms_ui"] if f["form_code"] == "2065-SD" for z in f["fields"]}
+        slip = compute_all_tax_forms(db, cid, fid)["is_calc"]
+    assert box == {"302": reduced, "315": tax} == {z: form[z] for z in box}
+    assert (slip["tranche_reduite_15"], slip["total_is"]) == (reduced, tax)
 
 
 def test_every_page_says_when_the_edition_is_provisional(client):

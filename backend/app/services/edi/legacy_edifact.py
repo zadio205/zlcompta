@@ -67,6 +67,9 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
         **company_legal_context(db, company),
     }
 
+    from ..tax_forms import company_reduced_rate_cap, compute_all_tax_forms  # import tardif : tax_forms dépend indirectement de ce module
+
+    adjustments["plafond_taux_reduit"] = company_reduced_rate_cap(db, company, fy)
     engine_res = evaluate_liasse_from_millesime(
         millesime_cfg=m_cfg,
         balance_n=balance_n,
@@ -96,8 +99,6 @@ def compute_liasse_fiscale(db: Session, company_id: int, fiscal_year_id: int) ->
             "codes": codes,
             "zones": fdata.get("zones", {}),
         }
-
-    from ..tax_forms import compute_all_tax_forms  # import tardif : tax_forms dépend indirectement de ce module
 
     tax = compute_all_tax_forms(db, company_id, fiscal_year_id)
     is_calc = tax["is_calc"]

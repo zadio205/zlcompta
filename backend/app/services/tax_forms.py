@@ -13,7 +13,7 @@ from ..models import Company, FiscalYear, TaxFormAdjustment
 from .accounting import compute_financial_statements
 from ..millesimes import get_millesime
 from .assets import get_assets_full_overview
-from .tax_rules import corporate_tax, cvae, social_contribution, sponsorship_reduction, year_share
+from .tax_rules import corporate_tax, cvae, reduced_rate_cap, social_contribution, sponsorship_reduction, year_share
 
 
 def get_or_create_adjustment(db: Session, company_id: int, fiscal_year_id: int) -> TaxFormAdjustment:
@@ -55,6 +55,14 @@ def total_tax_credits(db: Session, adj: TaxFormAdjustment, millesime: int) -> fl
     """Total de la 2069-RCI d'un exercice, sans calculer les autres formulaires."""
     turnover = compute_financial_statements(db, adj.company_id, adj.fiscal_year_id)["compte_de_resultat"]["chiffre_affaires"]
     return tax_credits(adj, millesime, turnover)["total"]
+
+
+def company_reduced_rate_cap(db: Session, company: Company, fy: FiscalYear) -> float:
+    """Plafond du bénéfice taxé à 15 % pour cet exercice, repris par la 2065."""
+    turnover = compute_financial_statements(db, company.id, fy.id)["compte_de_resultat"]["chiffre_affaires"]
+    return reduced_rate_cap(
+        fy.millesime, turnover=turnover, share=year_share(fy.start_date, fy.end_date), small_owner=company.reduced_rate_capital is not False,
+    )
 
 
 def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int, *, read_only: bool = False) -> dict:
@@ -306,4 +314,5 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int, *, 
         "deficits_imputes": xl_deficits_imputes,
         "is_calc": is_calc,
         "credits_impot": total_credits_2069_rci,
+        "plafond_taux_reduit": reduced_rate_cap(m, turnover=ca, share=share, small_owner=small_owner),
     }

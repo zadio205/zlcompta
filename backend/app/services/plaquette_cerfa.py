@@ -100,7 +100,10 @@ def _compute_form_data_map(
         millesime_cfg=m_cfg,
         balance_n=bal,
         balance_n1=bal_n1,
-        adjustments={"forfait_gestion_sci": 20.0, **adj, "credits_impot": tax_bundle["credits_impot"]},
+        adjustments={
+            "forfait_gestion_sci": 20.0, **adj, "credits_impot": tax_bundle["credits_impot"],
+            "plafond_taux_reduit": tax_bundle["plafond_taux_reduit"],
+        },
         company_ctx=company_ctx,
         zone_overrides=persisted_ov or None,
     )
