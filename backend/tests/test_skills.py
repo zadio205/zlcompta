@@ -247,6 +247,7 @@ def test_liasse_skill_scenario(mcp):
     ids = dict(company_id=s.cid, fiscal_year_id=s.fid)
     old = _ok(s.call("liasse_fiscale", **ids))
     assert not old["controles"]["bloquants_en_echec"]
+    assert "CREDITS_IMPOT" not in {p["code"] for p in old["points_a_regler"]}
     total = old["retraitements"]["reintegrations_fiscales"] + 135
     _refused(s.call("enregistrer_retraitements_fiscaux", **ids, justification="x", reintegrations=-5), "positifs")
     saved = _ok(s.call("enregistrer_retraitements_fiscaux", **ids, justification="+ 135 € d'amende (658000)", reintegrations=total))
