@@ -93,7 +93,7 @@ try {
   const screens = [
     'Portefeuille Cabinet', 'Cockpit Financier', 'Fiche Client (Dossier)', 'Espace Client & Pièces', 'CRM Cabinet & Pipeline', 'Temps passés', 'Tiers, Factures & Âgée',
     'Saisie & Journaux', 'OCR Factures & GED', 'Banque & Règles', 'Balance N/N-1 & Grand Livre', 'Immobilisations & 5 PDF',
-    'Emprunts, Analytique & Budget', 'Révision, TVA & Cut-Off', 'Bilan, CR, Clôture & FEC', 'Liasse, Plaquette & EDI',
+    'Emprunts, Analytique & Budget', 'Révision, TVA & Cut-Off', 'Bilan, CR, Clôture & FEC', 'Juridique annuel', 'Liasse, Plaquette & EDI',
     'Factur-X PDF/A-3', 'NDF/IK, Devises, Conso & LAB', 'Benford & Chaîne PAF', 'Clôture Continue & Cash', 'Carbone & Bilan CARE',
     'Veille réglementaire',
   ]
@@ -144,6 +144,119 @@ try {
     await main.getByText('Prêt', { exact: true }).waitFor()
     await main.getByRole('tab', { name: 'IFU, dividendes et intérêts' }).click()
     await main.getByText('Aucun bénéficiaire à déclarer').waitFor()
+  })
+
+  await step('Facturation : lignes à deux taux, acompte, solde et abonnement', async () => {
+    await open('Tiers, Factures & Âgée')
+    await main.getByRole('button', { name: 'Devis / Factures / Avoirs' }).click()
+    const line = async (n, text, quantity, price, rate) => {
+      await main.getByLabel(`Désignation, ligne ${n}`).fill(text)
+      await main.getByLabel(`Quantité, ligne ${n}`).fill(quantity)
+      await main.getByLabel(`Prix unitaire HT, ligne ${n}`).fill(price)
+      await main.getByLabel(`TVA, ligne ${n}`).selectOption(rate)
+    }
+    await main.getByLabel('Client', { exact: true }).selectOption({ index: 0 })
+    await main.getByLabel(/^Objet/).fill('Essai multi-lignes')
+    await line(1, 'Pose', '3', '333,33', '20')
+    await main.getByRole('button', { name: 'Ajouter une ligne' }).click()
+    await line(2, 'Fournitures', '1', '500', '10')
+    await main.getByText(/1[\s\u202f\u00a0]749,99/).waitFor() // 999,99 + 200,00 + 500,00 + 50,00
+    await main.getByRole('button', { name: 'Créer le devis' }).click()
+    const quote = main.locator('tbody tr', { hasText: 'Essai multi-lignes' }).filter({ hasText: 'DEV-' }).first()
+    await quote.getByRole('button', { name: 'Acompte' }).click()
+    await main.getByRole('button', { name: 'Émettre l’acompte' }).click()
+    await main.getByText(/Facture d'acompte FAC-\S+ émise/).waitFor()
+    await quote.getByRole('button', { name: 'Facturer le solde' }).click()
+    await main.getByText(/Facture de solde FAC-\S+ émise/).waitFor()
+
+    await main.getByRole('button', { name: 'Abonnements' }).click()
+    await main.getByRole('button', { name: 'Nouvel abonnement' }).click()
+    await main.getByLabel('Nom de l’abonnement').fill('Essai abonnement')
+    await line(1, 'Maintenance', '1', '100', '20')
+    await main.getByRole('button', { name: 'Enregistrer', exact: true }).click()
+    const sub = main.locator('tbody tr', { hasText: 'Essai abonnement' })
+    await sub.getByText('1 à émettre').waitFor()
+    await sub.getByRole('button', { name: 'Suspendre' }).click()
+    await sub.getByText('Suspendu').waitFor()
+    await sub.getByRole('button', { name: 'Reprendre' }).click()
+    await sub.getByText('Actif').waitFor()
+    await sub.getByRole('button', { name: 'Supprimer' }).click()
+    await main.getByText(/Aucun abonnement/).waitFor()
+  })
+
+  await step('Juridique annuel : saisie, contrôles et document', async () => {
+    await open('Juridique annuel')
+    await main.getByLabel('Date de la décision').fill('2026-05-20')
+    await main.getByLabel('Conventions avec les dirigeants ou associés').selectOption('NEANT')
+    await main.getByLabel(/^Dépenses somptuaires/).fill('0')
+    await main.getByRole('button', { name: 'Enregistrer', exact: true }).click()
+    await main.getByText('Enregistré.').waitFor()
+    assert.equal(await main.getByText(/Dites s'il existe des conventions/).count(), 0)
+    const [file] = await Promise.all([page.waitForEvent('download'), main.getByRole('button', { name: /^Word/ }).last().click()])
+    assert.match(file.suggestedFilename(), /\.docx$/)
+    await main.getByRole('tab', { name: 'Tous les dossiers' }).click()
+    await main.getByText('Prochaine étape').waitFor()
+  })
+
+  await step('Import de la paie : colonnes indiquées, compte à créer, puis doublon refusé', async () => {
+    await open('Révision, TVA & Cut-Off')
+    await main.getByRole('button', { name: 'Imports & Lettrage' }).click()
+    const panel = main.getByRole('region', { name: 'Import des écritures de paie' })
+    const file = (body) => ({ name: 'paie.csv', mimeType: 'text/csv', buffer: Buffer.from(body) })
+    const input = panel.locator('input[type=file]')
+    // Titres inconnus : l'utilisateur désigne les colonnes, retenues la fois suivante
+    await input.setInputFiles(file('Q;K;L;X;Y;Z\n30/11/2025;641190;Bruts;1000,00;;500,00\n30/11/2025;421000;Nets;;1000,00;-500,00\n'))
+    const run = panel.getByRole('button', { name: /^Importer l'écriture en brouillard/ })
+    await panel.getByText(/Colonnes non reconnues/).waitFor()
+    assert(await run.isDisabled())
+    for (const [name, index] of [['Ligne des titres (0 si aucune)', null], ['Compte', '1'], ['Débit', '3'], ['Crédit', '4'], ['Date', '0'], ['Libellé', '2']]) {
+      const control = panel.getByLabel(name, { exact: true })
+      index === null ? await control.fill('1') : await control.selectOption(index)
+      await settle()
+    }
+    await panel.getByText('à créer', { exact: true }).waitFor()
+    await panel.getByRole('button', { name: /et créer 1 compte$/ }).click()
+    await panel.getByRole('status').getByText(/Écriture de paie importée en brouillard/).waitFor()
+    await input.setInputFiles(file('Q;K;L;X;Y;Z\n30/11/2025;641190;Bruts;1000,00;;500,00\n30/11/2025;421000;Nets;;1000,00;-500,00\n'))
+    await panel.getByText(/déjà enregistrée/).waitFor()
+    await panel.getByText(/Colonnes reprises de votre dernier import/).waitFor()
+    assert(await run.isDisabled())
+    // Texte sans séparateur : l'utilisateur donne les positions, en centimes
+    await input.setInputFiles({ ...file('PAI30112025641000D000000100050\nPAI30112025421000C000000100050\n'), name: 'paie.txt' })
+    await panel.getByText(/où commence chaque colonne/).waitFor()
+    await panel.getByLabel(/^Début de chaque colonne/).fill('1 4 12 18 19')
+    await panel.getByLabel(/^Début de chaque colonne/).press('Enter')
+    await panel.getByText(/colonnes sont déduites/).waitFor()
+    await panel.getByLabel('Montants écrits en centimes, sans virgule').check()
+    await panel.getByText(/^1\s000,50\s€$/).first().waitFor()
+    // Texte à largeur fixe, sans aucun réglage
+    const quadra = (account, sense) => `M${account.padEnd(8)}OD000301125 ${'Paie'.padEnd(20)}${sense}+000000120000`
+    await input.setInputFiles({ ...file([quadra('641000', 'D'), quadra('421000', 'C')].join('\r\n')), name: 'paie.txt' })
+    await panel.getByText('format Quadra (ASCII)').waitFor()
+    await run.click()
+    await panel.getByRole('status').getByText(/Écriture de paie importée en brouillard/).waitFor()
+    await settle()
+  })
+
+  await step('Virements fournisseurs : IBAN, fichier et annulation', async () => {
+    await open('Tiers, Factures & Âgée')
+    await main.getByRole('button', { name: 'Virements fournisseurs' }).click()
+    const row = main.locator('tbody tr', { hasText: 'IBAN manquant' }).first()
+    await row.getByRole('button', { name: /^Modifier l'IBAN/ }).click()
+    const supplier = (await row.locator('.font-semibold').first().innerText()).trim()
+    await main.getByLabel('IBAN', { exact: true }).fill('FR76 3000 6000 0112 3456 7890 189')
+    await main.getByRole('button', { name: 'Enregistrer', exact: true }).click()
+    await main.getByRole('checkbox', { name: `Payer ${supplier}` }).first().check()
+    const generate = main.getByRole('button', { name: 'Générer le fichier' })
+    assert(await generate.isDisabled(), 'un nouvel IBAN doit être confirmé')
+    await main.getByLabel(/^J'ai vérifié les points signalés/).check()
+    const file = page.waitForEvent('download')
+    await generate.click()
+    assert.match((await file).suggestedFilename(), /^virements-ZL.*\.xml$/)
+    await main.getByText(/^Fichier prêt : 1 virement/).waitFor()
+    await main.locator('summary').first().click()
+    await main.getByRole('button', { name: 'Annuler le fichier' }).click()
+    await main.locator('summary', { hasText: 'Annulé' }).waitFor()
   })
 
   await step('Journal : recherche, filtre et ouverture d’une écriture', async () => {

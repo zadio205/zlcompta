@@ -1,4 +1,4 @@
-import type { AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, DirectoryCompany, EntriesPage, JournalEntry, MissingInvoice, ReturnContact, ReturnKind, ReturnRow, ServerAccount, TaxOfficeDirectory, ThirdPartyReturn, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
+import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, DirectoryCompany, EntriesPage, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ReturnContact, ReturnKind, ReturnRow, ServerAccount, Subscription, TaxOfficeDirectory, ThirdPartyReturn, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
@@ -129,6 +129,21 @@ export const api = {
     request<any>(`/companies/${companyId}/client-space/shared`, { method: 'POST', body: JSON.stringify({ ged_document_id: gedDocumentId, label }) }),
   unshareDocument: (companyId: number, sharedId: number) =>
     request<any>(`/companies/${companyId}/client-space/shared/${sharedId}`, { method: 'DELETE' }),
+
+  // Juridique annuel
+  getLegalOverview: () => request<LegalOverviewRow[]>('/companies/cabinet/annual-legal'),
+  getAnnualLegal: (companyId: number, fyId: number) =>
+    request<AnnualLegalState>(`/companies/${companyId}/annual-legal?fiscal_year_id=${fyId}`),
+  saveAnnualLegal: (companyId: number, fyId: number, data: Partial<AnnualLegalInput>) =>
+    request<AnnualLegalState>(`/companies/${companyId}/annual-legal?fiscal_year_id=${fyId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  approveAnnualAccounts: (companyId: number, fyId: number, approved: boolean) =>
+    request<AnnualLegalState>(`/companies/${companyId}/annual-legal/approval?fiscal_year_id=${fyId}`, { method: 'POST', body: JSON.stringify({ approved }) }),
+  bookLegalAllocation: (companyId: number, fyId: number) =>
+    request<AnnualLegalState>(`/companies/${companyId}/annual-legal/allocation?fiscal_year_id=${fyId}`, { method: 'POST' }),
+  downloadLegalDocument: (companyId: number, fyId: number, code: string, format: 'pdf' | 'docx') =>
+    downloadBlobFromUrl(`${API_BASE}/companies/${companyId}/annual-legal/documents/${code}?fiscal_year_id=${fyId}&file_format=${format}`, `${code}.${format}`),
+  downloadFilingPackage: (companyId: number, fyId: number) =>
+    downloadBlobFromUrl(`${API_BASE}/companies/${companyId}/annual-legal/filing-package?fiscal_year_id=${fyId}`, 'depot-comptes.zip'),
 
   // Espace client, côté client
   listMyCompanies: () => request<{ id: number; name: string }[]>('/espace-client/dossiers'),
@@ -694,6 +709,12 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/pay`, { method: 'PATCH' }),
   getConsolidation: (millesime: number, intercompanyElim: number) =>
     request<any>(`/v3/consolidation?millesime=${millesime}&intercompany_elim=${intercompanyElim}`),
+  payrollFile: <T>(action: 'preview' | 'import', companyId: number, fyId: number, file: File, options: PayrollFileOptions) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('options', JSON.stringify(options))
+    return request<T>(`/companies/${companyId}/v3/payroll-file/${action}?fiscal_year_id=${fyId}`, { method: 'POST', body: fd })
+  },
   previewFec: (
     file: File,
     options?: {
@@ -1157,6 +1178,24 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/crm/third-parties/${partyId}`, {
       method: 'DELETE',
     }),
+  // Virements fournisseurs (fichier SEPA)
+  getPayments: (companyId: number) => request<PaymentsOverview>(`/companies/${companyId}/payments`),
+  saveSupplierIban: (companyId: number, data: { code: string; name: string; iban: string; bic: string }) =>
+    request<PaymentsOverview>(`/companies/${companyId}/payments/suppliers`, { method: 'PUT', body: JSON.stringify(data) }),
+  createPaymentBatch: (
+    companyId: number,
+    data: {
+      debtor_iban: string
+      execution_date: string
+      file_format: string
+      confirmed: boolean
+      items: { entry_id: number; account_num: string; supplier_code: string; iban: string; amount: number }[]
+    }
+  ) => request<{ id: number; message_id: string; count: number; total: number }>(`/companies/${companyId}/payments/batches`, { method: 'POST', body: JSON.stringify(data) }),
+  downloadPaymentFile: (companyId: number, batchId: number) =>
+    downloadBlobFromUrl(`${API_BASE}/companies/${companyId}/payments/batches/${batchId}/file`, 'virements.xml'),
+  cancelPayments: (companyId: number, batchId: number, orderId?: number) =>
+    request<PaymentsOverview>(`/companies/${companyId}/payments/batches/${batchId}/cancel${orderId ? `?order_id=${orderId}` : ''}`, { method: 'POST' }),
   createThirdParty: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/v3/crm/third-parties`, { method: 'POST', body: JSON.stringify(data) }),
   createCommercialDoc: (companyId: number, data: any) =>
@@ -1166,6 +1205,19 @@ export const api = {
       `/companies/${companyId}/v3/crm/documents/${docId}/convert?tva_exemption_reason=${encodeURIComponent(exemptionReason)}`,
       { method: 'POST' },
     ),
+  createDepositInvoice: (companyId: number, docId: number, data: { percent?: number; amount_ht?: number; tva_exemption_reason?: string }) =>
+    request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/deposit`, { method: 'POST', body: JSON.stringify(data) }),
+  listSubscriptions: (companyId: number) => request<Subscription[]>(`/companies/${companyId}/subscriptions`),
+  saveSubscription: (companyId: number, data: any, id?: number) =>
+    request<any>(`/companies/${companyId}/subscriptions${id ? `/${id}` : ''}`, { method: id ? 'PUT' : 'POST', body: JSON.stringify(data) }),
+  issueSubscriptions: (companyId: number, ids?: number[]) =>
+    request<{ invoices: { doc_number: string }[]; errors: { label: string; detail: string }[] }>(`/companies/${companyId}/subscriptions/issue`, {
+      method: 'POST',
+      body: JSON.stringify({ subscription_ids: ids ?? null }),
+    }),
+  setSubscriptionSuspended: (companyId: number, id: number, suspended: boolean) =>
+    request<any>(`/companies/${companyId}/subscriptions/${id}/${suspended ? 'suspend' : 'resume'}`, { method: 'POST' }),
+  deleteSubscription: (companyId: number, id: number) => request<any>(`/companies/${companyId}/subscriptions/${id}`, { method: 'DELETE' }),
   createCreditNote: (companyId: number, docId: number) =>
     request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/credit-note`, { method: 'POST' }),
   remindDoc: (companyId: number, docId: number) =>

@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -329,6 +329,22 @@ class CutoffCreateRequest(ApiModel):
     tva_rate: float = 20.0
 
 
+class InvoiceLineIn(ApiModel):
+    """Ligne d'un devis ou d'une facture. Une remise se saisit avec un prix négatif."""
+
+    description: str = Field(max_length=500)
+    quantity: float = Field(default=1.0, gt=-1e9, lt=1e9)
+    unit_price: float = Field(gt=-1e9, lt=1e9)
+    tva_rate: float = Field(default=20.0, ge=0, lt=100)
+    # Compte de vente ; vide : 706000. Le 4191 est celui des acomptes
+    account_num: str = Field(default="", pattern=r"^(70\d{1,8}|4191\d{0,6})?$")
+
+
+class PreviousInvoice(ApiModel):
+    number: str
+    issue_date: date
+
+
 class FacturXCreateRequest(ApiModel):
     fiscal_year_id: int
     direction: str = "SORTANTE"  # SORTANTE, ENTRANTE
@@ -349,8 +365,14 @@ class FacturXCreateRequest(ApiModel):
     late_payment_terms: str = ""  # vide : taux légal par défaut
     discount_terms: str = ""  # vide : pas d'escompte
     tva_on_debits: bool = False
-    amount_ht: float
+    # Une seule prestation : montant et taux ci-dessous. Plusieurs : `lines`, qui les remplace avec la quantité
+    amount_ht: float = 0.0
     tva_rate: float = 20.0
+    lines: List[InvoiceLineIn] = Field(default_factory=list, max_length=500)
+    kind: Literal["FACTURE", "ACOMPTE", "SOLDE"] = "FACTURE"
+    previous_invoices: List[PreviousInvoice] = Field(default_factory=list)  # acomptes déduits d'une facture de solde
+    period_start: Optional[date] = None  # période couverte par une facture d'abonnement
+    period_end: Optional[date] = None
     tva_exemption_reason: str = ""  # obligatoire sans TVA : article du CGI ou motif
     profile: str = "EN16931"
     e_reporting_required: bool = False

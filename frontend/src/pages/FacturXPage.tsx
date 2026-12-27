@@ -4,7 +4,9 @@ import { api, fmtEur } from '../api/client'
 import { PdfPreview } from '../components/PdfPreview'
 import { Company, FacturXInvoice, FiscalYear } from '../types'
 import { mayValidate } from '../utils/rights'
-import { FRENCH_TVA_RATES, parseTvaRate } from '../utils/tvaRates'
+import { LineEditor } from '../components/facturation/LineEditor'
+import { emptyLine, needsExemption, toLines } from '../utils/invoiceLines'
+import { vatRateFor } from '../utils/tvaRates'
 
 interface Props {
   company: Company
@@ -24,7 +26,7 @@ const defaultIssueDate = (fy: FiscalYear) => {
 }
 
 const NO_MENTIONS = {
-  address: '', postal_code: '', city: '', country: 'FR', description: '', quantity: '1', delivery_date: '', late_payment_terms: '', discount_terms: '',
+  address: '', postal_code: '', city: '', country: 'FR', delivery_date: '', late_payment_terms: '', discount_terms: '',
 }
 
 export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
@@ -36,8 +38,8 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
   const [invNum, setInvNum] = useState('')
   const [party, setParty] = useState('')
   const [siren, setSiren] = useState('')
-  const [ht, setHt] = useState('')
-  const [tvaRate, setTvaRate] = useState('20')
+  const rate = vatRateFor(company)
+  const [lines, setLines] = useState([emptyLine(rate)])
   const [opCat, setOpCat] = useState('SERVICES')
   const [issueDate, setIssueDate] = useState(defaultIssueDate(fy))
   const [dueDate, setDueDate] = useState('')
@@ -76,16 +78,13 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
         counterparty_postal_code: mentions.postal_code,
         counterparty_city: mentions.city,
         counterparty_country: mentions.country,
-        description: mentions.description,
-        quantity: parseFloat(mentions.quantity) || 0,
+        lines: toLines(lines).map((l) => (direction === 'SORTANTE' ? l : { ...l, account_num: '' })),
         delivery_date: mentions.delivery_date || null,
         late_payment_terms: mentions.late_payment_terms,
         discount_terms: mentions.discount_terms,
         operation_category: opCat,
         tva_on_debits: onDebits,
         tva_exemption_reason: exemption,
-        amount_ht: parseFloat(ht) || 0,
-        tva_rate: parseTvaRate(tvaRate, 20),
         profile: 'EN16931',
         e_reporting_required: eRep,
         auto_book: true,
@@ -97,7 +96,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
     setMsg(`Facture ${res.invoice_number} créée, écriture ${mayValidate() ? 'validée' : 'en brouillard'} ✓ Elle n'est pas transmise : envoyez-la au client ou déposez-la sur votre plateforme agréée.`)
     setInvNum('')
     setParty('')
-    setHt('')
+    setLines([emptyLine(rate)])
     setMentions({ ...NO_MENTIONS, late_payment_terms: mentions.late_payment_terms, discount_terms: mentions.discount_terms })
     load()
   }
@@ -252,30 +251,8 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
               />
             </div>
           </div>
+          <LineEditor lines={lines} onChange={setLines} defaultRate={rate} withAccounts={direction === 'SORTANTE'} />
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <div className="md:col-span-2">
-              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1" htmlFor="fx-description">Désignation du bien ou du service</label>
-              <input
-                id="fx-description"
-                value={mentions.description}
-                onChange={(e) => setMentions({ ...mentions, description: e.target.value })}
-                required={direction === 'SORTANTE'}
-                className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1" htmlFor="fx-quantity">Quantité</label>
-              <input
-                id="fx-quantity"
-                value={mentions.quantity}
-                onChange={(e) => setMentions({ ...mentions, quantity: e.target.value })}
-                type="number"
-                min="0.0001"
-                step="any"
-                required
-                className="w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
-              />
-            </div>
             <div>
               <label className="block text-[11px] font-semibold text-[#5c7361] mb-1" htmlFor="fx-delivery_date">Livraison ou fin de prestation, si autre date</label>
               <input
@@ -323,33 +300,6 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
               </select>
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1">Montant HT (€)</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                required
-                value={ht}
-                onChange={(e) => setHt(e.target.value)}
-                placeholder="4500.00"
-                className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-[#5c7361] mb-1">Taux TVA</label>
-              <select
-                value={tvaRate}
-                onChange={(e) => setTvaRate(e.target.value)}
-                className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
-              >
-                {FRENCH_TVA_RATES.map((r) => (
-                  <option key={r.value} value={String(r.value)}>
-                    {r.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
               <label className="block text-[11px] font-semibold text-[#5c7361] mb-1">Date de facture</label>
               <input
                 type="date"
@@ -372,7 +322,7 @@ export const FacturXPage: React.FC<Props> = ({ company, fy }) => {
                 className="w-full num px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs"
               />
             </div>
-            {parseTvaRate(tvaRate, 20) === 0 && (
+            {needsExemption(lines) && (
               <div className="md:col-span-2">
                 <label className="block text-[11px] font-semibold text-[#5c7361] mb-1">Motif de l’absence de TVA</label>
                 <input

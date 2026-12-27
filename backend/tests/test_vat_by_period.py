@@ -177,6 +177,21 @@ def test_cash_basis_splits_a_sale_with_a_deposit(client):
     assert by_month == {"M01": 50.0, "M02": 0, "M03": 150.0}
 
 
+def test_cash_basis_deducts_a_credit_note_when_refunded(client):
+    """Facture réglée à moitié, avoir total, remboursement : tout dans un même lettrage."""
+    company = new_company(client)
+    cid, fy_id = company["id"], company["fiscal_years"][0]["id"]
+    sale = _sale(client, cid, fy_id, "2025-01-10", 1000.0, 20)
+    pay = post_entry(client, cid, fy_id, "2025-02-15", [("512000", 600.0), ("411000", -600.0, "C1")], journal_code="BQ")
+    credit = post_entry(
+        client, cid, fy_id, "2025-03-10", [("706000", 1000.0), ("445710", 200.0), ("411000", -1200.0, "C1")], journal_code="VE",
+    )
+    refund = post_entry(client, cid, fy_id, "2025-04-10", [("411000", 600.0, "C1"), ("512000", -600.0)], journal_code="BQ")
+    _letter(client, cid, sale, pay, credit, refund)
+    by_month = {m: _declaration(client, cid, fy_id, m, "ENCAISSEMENTS")[0]["tva_collectee"] for m in ("M02", "M03", "M04")}
+    assert by_month == {"M02": 100.0, "M03": 0, "M04": -100.0}
+
+
 def test_cash_basis_with_two_receivable_lines_on_one_invoice(client):
     company = new_company(client)
     cid, fy_id = company["id"], company["fiscal_years"][0]["id"]

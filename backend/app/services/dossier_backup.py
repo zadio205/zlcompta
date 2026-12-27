@@ -88,8 +88,11 @@ DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
         fk_map={"fiscal_year_id": "fiscal_years", "linked_entry_id": "journal_entries"},
     ),
     TableSpec("document_requests", fk_map={"fiscal_year_id": "fiscal_years", "linked_entry_id": "journal_entries"}),
+    TableSpec("annual_legal_files", fk_map={"fiscal_year_id": "fiscal_years"}),
     TableSpec("client_deposits", fk_map={"request_id": "document_requests", "ged_document_id": "ged_documents"}),
     TableSpec("shared_documents", fk_map={"ged_document_id": "ged_documents"}),
+    TableSpec("payment_batches"),
+    TableSpec("payment_orders", fk_map={"batch_id": "payment_batches", "linked_entry_id": "journal_entries"}),
     TableSpec("ai_workflow_proposals", fk_map={"fiscal_year_id": "fiscal_years"}),
     TableSpec(
         "analytic_allocations",
@@ -104,6 +107,10 @@ DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
             "linked_entry_id": "journal_entries",
         },
     ),
+    TableSpec("commercial_doc_lines", fk_map={"doc_id": "commercial_docs"}),
+    TableSpec("commercial_doc_links", fk_map={"doc_id": "commercial_docs", "quote_id": "commercial_docs"}),
+    TableSpec("billing_subscriptions", fk_map={"third_party_id": "third_parties"}),
+    TableSpec("billing_subscription_periods", fk_map={"subscription_id": "billing_subscriptions", "doc_id": "commercial_docs"}),
     TableSpec(
         "expense_reports",
         fk_map={"fiscal_year_id": "fiscal_years", "linked_entry_id": "journal_entries"},

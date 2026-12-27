@@ -661,6 +661,107 @@ class CommercialDoc(Base):
     linked_entry_id = Column(Integer, nullable=True)
 
 
+class CommercialDocLine(Base):
+    """Ligne d'un devis, d'une facture ou d'un avoir. Les documents d'avant n'en ont pas : leur montant vaut une ligne."""
+
+    __tablename__ = "commercial_doc_lines"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    doc_id = Column(Integer, ForeignKey("commercial_docs.id"), nullable=False, index=True)
+    position = Column(Integer, nullable=False)
+    description = Column(String(500), nullable=False)
+    quantity = Column(FiniteFloat, nullable=False)
+    unit_price = Column(FiniteFloat, nullable=False)
+    tva_rate = Column(FiniteFloat, nullable=False)
+    amount_ht = Column(FiniteFloat, nullable=False)
+    account_num = Column(String(20), nullable=False, default="")
+
+
+class CommercialDocLink(Base):
+    """Facture tirée d'un devis : facture entière, acompte, ou solde après acomptes."""
+
+    __tablename__ = "commercial_doc_links"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    doc_id = Column(Integer, ForeignKey("commercial_docs.id"), nullable=False, unique=True)
+    quote_id = Column(Integer, ForeignKey("commercial_docs.id"), nullable=False, index=True)
+    kind = Column(String(20), nullable=False)  # FACTURE, ACOMPTE, SOLDE
+
+
+class BillingSubscription(Base):
+    """Abonnement : le modèle d'une facture émise à chaque période."""
+
+    __tablename__ = "billing_subscriptions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    third_party_id = Column(Integer, ForeignKey("third_parties.id"), nullable=False)
+    label = Column(String(200), nullable=False)
+    months = Column(Integer, nullable=False, default=1)  # durée d'une période : 1, 3, 6 ou 12 mois
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=True)  # aucune période ne commence après cette date
+    status = Column(String(20), nullable=False, default="ACTIF")  # ACTIF, SUSPENDU
+    suspended_on = Column(Date, nullable=True)
+    lines_json = Column(Text, nullable=False)
+    tva_exemption_reason = Column(String(250), nullable=False, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class BillingSubscriptionPeriod(Base):
+    """Période déjà facturée, ou passée sans facture pendant une suspension. L'unicité interdit de facturer deux fois."""
+
+    __tablename__ = "billing_subscription_periods"
+    __table_args__ = (Index("uq_subscription_period", "subscription_id", "position", unique=True),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    subscription_id = Column(Integer, ForeignKey("billing_subscriptions.id"), nullable=False)
+    position = Column(Integer, nullable=False)  # 0 pour la première période
+    doc_id = Column(Integer, ForeignKey("commercial_docs.id"), nullable=True)
+
+
+class PaymentBatch(Base):
+    """Fichier de virements SEPA remis à la banque. Le fichier est gardé tel quel : on retélécharge exactement le même."""
+
+    __tablename__ = "payment_batches"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    message_id = Column(String(35), nullable=False)
+    file_format = Column(String(20), nullable=False)  # pain.001.001.09 ou pain.001.001.03
+    execution_date = Column(Date, nullable=False)
+    debtor_name = Column(String(70), nullable=False)
+    debtor_iban = Column(String(34), nullable=False)
+    debtor_bic = Column(String(11), nullable=False, default="")
+    xml_payload = Column(Text, nullable=False)
+    created_by = Column(String(120), nullable=False, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class PaymentOrder(Base):
+    """Un virement d'un fichier. Tant qu'il n'est pas annulé, son montant n'est plus proposé au paiement."""
+
+    __tablename__ = "payment_orders"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    batch_id = Column(Integer, ForeignKey("payment_batches.id"), nullable=False, index=True)
+    # La facture est désignée par écriture, compte et tiers : modifier une écriture recrée ses lignes. Vide : écriture supprimée
+    linked_entry_id = Column(Integer, nullable=True, index=True)
+    account_num = Column(String(20), nullable=False)
+    supplier_code = Column(String(30), nullable=False)
+    supplier_name = Column(String(200), nullable=False)
+    piece_ref = Column(String(80), nullable=False, default="")
+    iban = Column(String(34), nullable=False)
+    bic = Column(String(11), nullable=False, default="")
+    amount_cents = Column(Integer, nullable=False)
+    end_to_end_id = Column(String(35), nullable=False)
+    remittance = Column(String(140), nullable=False)
+    cancelled_at = Column(DateTime, nullable=True)
+
+
 class ExpenseReport(Base):
     __tablename__ = "expense_reports"
 
@@ -1234,3 +1335,47 @@ class ReturnLine(Base):
     amounts_json = Column(Text, default="{}", nullable=False)  # montants saisis à la place du calcul
     note = Column(Text, default="", nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AnnualLegalFile(Base):
+    """Approbation annuelle des comptes d'un exercice : décision, vote et dépôt au greffe (services/annual_legal.py)."""
+    __tablename__ = "annual_legal_files"
+    __table_args__ = (Index("uq_annual_legal_files", "company_id", "fiscal_year_id", unique=True),)
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False)
+    convocation_date = Column(Date, nullable=True)
+    meeting_date = Column(Date, nullable=True)
+    meeting_time = Column(String(10), default="", nullable=False)
+    meeting_place = Column(String(300), default="", nullable=False)  # vide : siège social
+    chair_name = Column(String(150), default="", nullable=False)  # vide : le dirigeant de la fiche client
+    second_consultation = Column(Boolean, default=False, nullable=False)
+    dividends = Column(FiniteFloat, default=0.0, nullable=False)
+    other_reserves = Column(FiniteFloat, default=0.0, nullable=False)
+    # Trois réponses à donner, jamais supposées : vides tant que personne n'a répondu
+    agreements_status = Column(String(10), default="", nullable=False)  # NEANT, EXISTE
+    non_deductible_expenses = Column(FiniteFloat, nullable=True)  # art. 39-4 du CGI
+    prior_dividends_json = Column(Text, default="{}", nullable=False)  # {"2024": 1000.0}
+    non_deductible_tax = Column(FiniteFloat, nullable=True)
+    agreements_text = Column(Text, default="", nullable=False)
+    headcount = Column(Integer, nullable=True)
+    relief_excluded = Column(Boolean, default=False, nullable=False)  # holding, société cotée, banque, assurance
+    in_group = Column(Boolean, default=False, nullable=False)
+    auditor_name = Column(String(150), default="", nullable=False)
+    report_activity = Column(Text, default="", nullable=False)
+    report_events = Column(Text, default="", nullable=False)
+    report_outlook = Column(Text, default="", nullable=False)
+    report_research = Column(Text, default="", nullable=False)
+    attendance_json = Column(Text, default="{}", nullable=False)  # {"Nom": {"status": "PRESENT", "proxy": ""}}
+    debates = Column(Text, default="", nullable=False)  # résumé des débats
+    votes_json = Column(Text, default="{}", nullable=False)  # {"COMPTES": {"against": 0, "abstain": 0, "excluded": 0}}
+    approved_at = Column(DateTime, nullable=True)
+    approved_by = Column(String(150), default="", nullable=False)
+    # Identité de la société le jour de l'approbation : une fiche client modifiée ensuite ne change pas le procès-verbal
+    snapshot_json = Column(Text, default="", nullable=False)
+    dividends_paid_on = Column(Date, nullable=True)
+    filing_required = Column(Boolean, nullable=True)  # SNC seulement : dépend de ses associés
+    publication = Column(String(15), default="PUBLIC", nullable=False)  # PUBLIC, CONFIDENTIEL, RESULTAT, SIMPLIFIEE
+    filed_on = Column(Date, nullable=True)
+    filing_reference = Column(String(80), default="", nullable=False)

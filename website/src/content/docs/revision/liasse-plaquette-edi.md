@@ -3,7 +3,7 @@ title: "Liasse, Plaquette & EDI"
 description: "Produire la liasse fiscale et la plaquette, puis les télétransmettre à la DGFiP."
 since: v3.0.0-beta
 sidebar:
-  order: 3
+  order: 4
 ---
 
 Le hub fiscal réunit trois espaces : **Plaquette, CERFA & Millésimes**, **Éditeur liasse & télétransmission EDI** et [DAS2 & IFU](../das2-ifu/).
