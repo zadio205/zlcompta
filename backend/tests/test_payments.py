@@ -126,6 +126,27 @@ def test_an_invoice_is_never_paid_twice(client, dossier):
     assert _file(client, cid, batch).status_code == 200
 
 
+@pytest.mark.parametrize("change", [{"comp_aux_num": "F-AUTRE"}, {"account_num": "404000"}])
+def test_a_transfer_stays_known_when_the_supplier_is_corrected(client, dossier, change):
+    cid, fy = dossier
+    _invoice(client, cid, fy, 5.0, "AUTRE", supplier="F-AUTRE", account="404000")  # crée le compte 404
+    entry = _invoice(client, cid, fy)
+    _iban(client, cid)
+    _iban(client, cid, "F-AUTRE", OTHER)
+    batch = _pay(client, cid, [p for p in _view(client, cid)["payables"] if p["piece_ref"] == "FA-1"]).json()["id"]
+    lines = [{k: l[k] for k in ("account_num", "line_label", "debit", "credit", "comp_aux_num", "comp_aux_lib")} for l in entry["lines"]]
+    lines[1].update(change)
+    body = {"fiscal_year_id": fy, "journal_code": "OD", "ecriture_date": "2025-03-10", "piece_ref": "FA-1", "label": "Corrigée", "lines": lines}
+    assert client.put(f"/api/companies/{cid}/entries/{entry['id']}", json=body).status_code == 200
+    view = _view(client, cid)
+    payable = next(p for p in view["payables"] if p["piece_ref"] == "FA-1")
+    assert any("Déjà 120,00 €" in w for w in payable["warnings"])
+    assert view["batches"][0]["orders"][0]["state"] == "SANS_ECRITURE"
+    assert _pay(client, cid, [payable], confirmed=False).status_code == 409
+    view = client.post(f"/api/companies/{cid}/payments/batches/{batch}/cancel").json()
+    assert not next(p for p in view["payables"] if p["piece_ref"] == "FA-1")["warnings"]
+
+
 def test_cancelling_makes_the_invoice_payable_again(client, dossier):
     cid, fy = dossier
     _invoice(client, cid, fy, 120.0, "FA-1")

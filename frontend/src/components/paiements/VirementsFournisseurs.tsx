@@ -13,7 +13,7 @@ const toCents = (text: string) => {
 }
 const asText = (amount: number) => amount.toFixed(2).replace('.', ',')
 const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? 's' : ''}`
-const STATES = { EN_COURS: 'À rapprocher', REGLE: 'Réglé et lettré', ANNULE: 'Annulé', SANS_ECRITURE: 'Écriture supprimée' }
+const STATES = { EN_COURS: 'À rapprocher', REGLE: 'Réglé et lettré', ANNULE: 'Annulé', SANS_ECRITURE: 'Écriture supprimée ou corrigée' }
 
 export const VirementsFournisseurs: React.FC<{ company: Company }> = ({ company }) => {
   const [data, setData] = useState<PaymentsOverview | null>(null)
@@ -310,7 +310,7 @@ export const VirementsFournisseurs: React.FC<{ company: Company }> = ({ company 
                       <span className="mr-auto">{o.supplier_name} · <span className="font-mono">{o.piece_ref}</span></span>
                       <span className="font-mono">{fmtEur(o.amount)}</span>
                       <span className="text-[#5c7361] dark:text-slate-400">{STATES[o.state]}</span>
-                      {o.state === 'EN_COURS' && b.orders.length > 1 && (
+                      {(o.state === 'EN_COURS' || o.state === 'SANS_ECRITURE') && b.orders.length > 1 && (
                         <button type="button" className="underline cursor-pointer" disabled={busy} onClick={() => cancel(b.id, `La banque n'a pas exécuté le virement à ${o.supplier_name} ? La facture redeviendra à payer.`, o.id)}>
                           Refusé par la banque
                         </button>

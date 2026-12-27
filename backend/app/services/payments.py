@@ -89,6 +89,20 @@ def _active_orders(db: Session, company_id: int) -> List[PaymentOrder]:
     return db.query(PaymentOrder).filter(PaymentOrder.company_id == company_id, PaymentOrder.cancelled_at.is_(None)).order_by(PaymentOrder.id).all()
 
 
+def _moved_orders(db: Session, orders: List[PaymentOrder]) -> Dict[int, List[PaymentOrder]]:
+    """Virements dont l'écriture existe encore, mais plus sur ce compte ou ce fournisseur : elle a été corrigée depuis."""
+    ids = {o.linked_entry_id for o in orders if o.linked_entry_id is not None}
+    keys = {
+        (entry_id, account, _code_of(account, aux))
+        for entry_id, account, aux in db.query(EntryLine.entry_id, EntryLine.account_num, EntryLine.comp_aux_num).filter(EntryLine.entry_id.in_(ids))
+    }
+    moved = defaultdict(list)
+    for o in orders:
+        if o.linked_entry_id is not None and (o.linked_entry_id, o.account_num, o.supplier_code) not in keys:
+            moved[o.linked_entry_id].append(o)
+    return moved
+
+
 def _suppliers(db: Session, company_id: int) -> Dict[str, ThirdParty]:
     rows = db.query(ThirdParty).filter(ThirdParty.company_id == company_id, ThirdParty.party_type == "FOURNISSEUR")
     return {(p.code_aux or "").strip().upper(): p for p in rows}
@@ -145,6 +159,8 @@ def list_payables(db: Session, company: Company) -> List[dict]:
         key = (o.linked_entry_id, o.account_num, o.supplier_code)
         if o.linked_entry_id is None or (key in unsettled and key not in read):
             lost[o.supplier_code].append(o)
+
+    moved = _moved_orders(db, orders)
 
     credits: Dict[Key, dict] = {}
     balance: Dict[Tuple[str, str], int] = defaultdict(int)
@@ -215,6 +231,9 @@ def list_payables(db: Session, company: Company) -> List[dict]:
         previous = [o for o in lost[code] if opening or o.piece_ref == entry.piece_ref or o.amount_cents == row["cents"]]
         if previous:
             warnings.append(f"Déjà {euros(sum(o.amount_cents for o in previous))} en virement pour ce fournisseur, sur une écriture supprimée ou clôturée")
+        if moved[entry.id]:
+            names = ", ".join(sorted({o.supplier_name for o in moved[entry.id]}))
+            warnings.append(f"Déjà {euros(sum(o.amount_cents for o in moved[entry.id]))} en virement à {names}, avant correction de l'écriture : annulez-le s'il n'est pas parti")
 
         result.append({
             "entry_id": entry.id, "account_num": account, "supplier_code": code, "supplier_name": name, "has_card": party is not None,
@@ -234,10 +253,12 @@ def list_batches(db: Session, company_id: int) -> List[dict]:
         (l.entry_id, l.account_num, _code_of(l.account_num, l.comp_aux_num)) for l, _e, _fy in _supplier_lines(db, company_id) if l.credit > l.debit
     }
     by_batch = defaultdict(list)
-    for o in db.query(PaymentOrder).filter(PaymentOrder.company_id == company_id).order_by(PaymentOrder.id):
+    orders = db.query(PaymentOrder).filter(PaymentOrder.company_id == company_id).order_by(PaymentOrder.id).all()
+    moved = {o.id for rows in _moved_orders(db, orders).values() for o in rows}
+    for o in orders:
         if o.cancelled_at:
             state = "ANNULE"
-        elif o.linked_entry_id is None:
+        elif o.linked_entry_id is None or o.id in moved:
             state = "SANS_ECRITURE"
         else:
             state = "EN_COURS" if (o.linked_entry_id, o.account_num, o.supplier_code) in open_keys else "REGLE"
