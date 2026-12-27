@@ -1,4 +1,4 @@
-import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, EntriesPage, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ServerAccount, Subscription, TaxOfficeDirectory, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
+import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, DirectoryCompany, EntriesPage, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ReturnContact, ReturnKind, ReturnRow, ServerAccount, Subscription, TaxOfficeDirectory, ThirdPartyReturn, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
 import type { Invitation, InvitationPreview, MySpace, PortalCabinet } from '../types'
 
 const API_BASE =
@@ -41,9 +41,11 @@ async function request<T>(path: string, options?: RequestInit, base = API_BASE):
   return res.json()
 }
 
-export async function downloadBlobFromUrl(url: string, fallbackFilename: string): Promise<void> {
+export async function downloadBlobFromUrl(url: string, fallbackFilename: string, body?: unknown): Promise<void> {
   const res = await fetch(url, {
+    ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
     headers: {
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       'X-ZL-Actor': currentActor.name,
       'X-ZL-Role': currentActor.role,
     },
@@ -1554,6 +1556,56 @@ export const api = {
     model_override?: string
   }) => request<any>('/ai/chat', { method: 'POST', body: JSON.stringify(data) }),
   getOcrStatus: () => request<any>('/ai/ocr-status'),
+
+  // --- DAS2 et IFU -----------------------------------------------------------
+  getThirdPartyReturn: (companyId: number, kind: ReturnKind, year: number) =>
+    request<ThirdPartyReturn>(`/companies/${companyId}/returns/${kind}/${year}`),
+  saveReturnRow: (
+    companyId: number,
+    kind: ReturnKind,
+    year: number,
+    row: Pick<ReturnRow, 'key' | 'identity' | 'amounts' | 'options' | 'note'> & { excluded: boolean }
+  ) => request<ThirdPartyReturn>(`/companies/${companyId}/returns/${kind}/${year}/rows`, { method: 'PUT', body: JSON.stringify(row) }),
+  resetReturnRow: (companyId: number, kind: ReturnKind, year: number, key: string) =>
+    request<ThirdPartyReturn>(`/companies/${companyId}/returns/${kind}/${year}/rows?key=${encodeURIComponent(key)}`, { method: 'DELETE' }),
+  mergeReturnRows: (companyId: number, kind: ReturnKind, year: number, key: string, into: string) =>
+    request<ThirdPartyReturn>(`/companies/${companyId}/returns/${kind}/${year}/merge`, { method: 'POST', body: JSON.stringify({ key, into }) }),
+  downloadReturnFile: (
+    companyId: number,
+    kind: ReturnKind,
+    year: number,
+    data: { contact: ReturnContact; format: 'txt' | 'gz'; corrective: boolean; only: string[] }
+  ) => downloadBlobFromUrl(`${API_BASE}/companies/${companyId}/returns/${kind}/${year}/file`, `${kind}-${year}.txt`, data),
+  downloadReturnSummary: (companyId: number, kind: ReturnKind, year: number) =>
+    downloadBlobFromUrl(`${API_BASE}/companies/${companyId}/returns/${kind}/${year}/summary.csv`, `${kind}-${year}.csv`),
+
+  /** Annuaire public des entreprises : cinq réponses au plus, avec l'adresse découpée comme dans les fichiers de la DGFiP. */
+  searchCompanyDirectory: async (query: string): Promise<DirectoryCompany[]> => {
+    const res = await fetch(`https://recherche-entreprises.api.gouv.fr/search?q=${encodeURIComponent(query)}&per_page=5`, {
+      headers: { Accept: 'application/json' },
+    }).catch(() => null)
+    if (!res?.ok) throw new Error("L'annuaire des entreprises ne répond pas. Complétez la fiche à la main ou réessayez plus tard.")
+    const found: any[] = (await res.json())?.results || []
+    return found.map((e) => {
+      const seat = e.siege || {}
+      return {
+        name: String(e.nom_raison_sociale || e.nom_complet || ''),
+        siret: String(seat.siret || ''),
+        closed: e.etat_administratif === 'C',
+        address: {
+          address_extra: String(seat.complement_adresse || ''),
+          street_number: String(seat.numero_voie || '').replace(/\D/g, ''),
+          street_index: String(seat.indice_repetition || '').slice(0, 1),
+          street: [seat.type_voie, seat.libelle_voie].filter(Boolean).join(' '),
+          postal_code: String(seat.code_postal || ''),
+          city: String(seat.libelle_commune || ''),
+          insee_code: String(seat.commune || ''),
+          country_code: '',
+          country_name: '',
+        },
+      }
+    })
+  },
 }
 
 const EUR = new Intl.NumberFormat('fr-FR', {
