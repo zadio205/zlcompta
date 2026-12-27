@@ -152,9 +152,11 @@ def build_invoice_pdf(xml_payload: str) -> bytes:
     def party(label: str, name: str, rows: list) -> list:
         return [p(label, small), p(name, strong), *(p(r) for r in rows)]
 
-    dates = [("Date de facture", _day(inv.issue_date)), ("Livraison ou fin de la prestation", _day(sheet.delivery_date)), ("Échéance", _day(inv.due_date))]
+    kind = "Avoir" if inv.is_credit_note else "Facture d'acompte" if inv.is_prepayment else "Facture"
+    period = " au ".join(filter(None, map(_day, sheet.period)))
+    dates = [("Date de facture", _day(inv.issue_date)), ("Période", period), ("Livraison ou fin de la prestation", _day(sheet.delivery_date)), ("Échéance", _day(inv.due_date))]
     head = Table(
-        [[p(f"{'Avoir' if inv.is_credit_note else 'Facture'} {inv.number}", title), [p(f"{label} : {day}", right) for label, day in dates if day]]],
+        [[p(f"{kind} {inv.number}", title), [p(f"{label} : {day}", right) for label, day in dates if day]]],
         colWidths=[95 * mm, 79 * mm],
     )
     parties = Table([[party("Vendeur", inv.seller.name, sheet.seller), party("Client", inv.buyer.name, sheet.buyer)]], colWidths=[87 * mm, 87 * mm])

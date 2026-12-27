@@ -54,6 +54,10 @@ class CiiInvoice:
     def is_credit_note(self) -> bool:
         return self.type_code in CREDIT_NOTE_CODES
 
+    @property
+    def is_prepayment(self) -> bool:
+        return self.type_code in PREPAYMENT_CODES
+
 
 def _local(el: ET.Element) -> str:
     return el.tag.split("}")[-1]
@@ -178,6 +182,7 @@ class CiiSheet:
     notes: List[str]
     exemptions: List[str]
     delivery_date: Optional[date]
+    period: Tuple[Optional[date], Optional[date]]
 
 
 def _printed_party(el: Optional[ET.Element]) -> List[str]:
@@ -213,6 +218,10 @@ def read_sheet(content: Union[str, bytes]) -> CiiSheet:
         notes=[n for n in (_text(note, "Content") for note in _children(doc, "IncludedNote")) if n],
         exemptions=list(dict.fromkeys(e.text.strip() for e in _children(trade, *settlement) if e.text and e.text.strip())),
         delivery_date=_date(delivered, "Date de livraison"),
+        period=tuple(
+            _date(_text(trade, "ApplicableHeaderTradeSettlement", "BillingSpecifiedPeriod", tag, "DateTimeString"), "Période facturée")
+            for tag in ("StartDateTime", "EndDateTime")
+        ),
     )
 
 

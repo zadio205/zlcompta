@@ -1,9 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import {
-  ArrowRight,
-  Bell,
   CheckCircle2,
-  FileMinus,
   Plus,
   Save,
   Search,
@@ -11,11 +8,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { addDays, dateWithin } from '../utils/fiscalYear'
 import { api, fmtEur } from '../api/client'
 import { Company, FiscalYear } from '../types'
+import { DocumentsTab } from '../components/facturation/DocumentsTab'
+import { SubscriptionsTab } from '../components/facturation/SubscriptionsTab'
 import { VirementsFournisseurs } from '../components/paiements/VirementsFournisseurs'
-import { FRENCH_TVA_RATES, parseTvaRate, vatRateFor } from '../utils/tvaRates'
 
 interface Props {
   company: Company
@@ -23,7 +20,7 @@ interface Props {
 }
 
 export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
-  const [tab, setTab] = useState<'TIERS' | 'DOCS' | 'AGEE' | 'VIREMENTS'>('TIERS')
+  const [tab, setTab] = useState<'TIERS' | 'DOCS' | 'ABOS' | 'AGEE' | 'VIREMENTS'>('TIERS')
   const [data, setData] = useState<any>(null)
   const [auxData, setAuxData] = useState<any>(null)
   const [msg, setMsg] = useState('')
@@ -42,22 +39,11 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
   const [pEmail, setPEmail] = useState('')
   const [pType, setPType] = useState<'CLIENT' | 'FOURNISSEUR'>('CLIENT')
 
-  // Création document commercial
-  const [docType, setDocType] = useState<'DEVIS' | 'FACTURE'>('DEVIS')
-  const [docPartyId, setDocPartyId] = useState('')
-  const [docDesc, setDocDesc] = useState('Prestation conseil & accompagnement')
-  const [docHt, setDocHt] = useState('2500')
-  const [docTvaRate, setDocTvaRate] = useState(String(vatRateFor(company)))
-
   const load = () => {
     Promise.all([api.getCrm(company.id, fy.id), api.getAuxiliaryBalance(company.id, fy.id)])
       .then(([res, aux]) => {
         setData(res)
         setAuxData(aux)
-        if (!docPartyId && res.third_parties?.length) {
-          const firstClient = res.third_parties.find((p: any) => p.party_type === 'CLIENT') || res.third_parties[0]
-          setDocPartyId(String(firstClient.id))
-        }
       })
       .catch((e) => setErrMsg(e.message))
   }
@@ -138,27 +124,14 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
     }
   }
 
-  const handleCreateDoc = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!docPartyId) return
-    const issueDate = dateWithin(fy)
-    try {
-      const res = await api.createCommercialDoc(company.id, {
-        fiscal_year_id: fy.id,
-        third_party_id: Number(docPartyId),
-        doc_type: docType,
-        doc_number: '', // numéro suivant de la suite, donné par le serveur
-        issue_date: issueDate,
-        due_date: addDays(issueDate, 30),
-        description: docDesc,
-        amount_ht: parseFloat(docHt) || 0,
-        tva_rate: parseTvaRate(docTvaRate, 20),
-      })
-      setMsg(`${docType === 'DEVIS' ? 'Devis' : 'Facture'} ${res.doc_number} créé(e) (${fmtEur(res.amount_ttc)} TTC) ✓`)
-      load()
-    } catch (e: any) {
-      setErrMsg(e.message)
-    }
+  const done = (text: string) => {
+    setMsg(text)
+    setErrMsg('')
+    load()
+  }
+  const failed = (text: string) => {
+    setErrMsg(text)
+    setMsg('')
   }
 
   if (!data) return <div className="p-6 text-sm text-[#5c7361]">Chargement Tiers & Facturation...</div>
@@ -180,7 +153,7 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
             Tiers (411 / 401), Facturation &amp; Balance Âgée
           </h1>
           <p className="text-xs text-[#5c7361] dark:text-slate-400 mt-1">
-            Référentiel clients/fournisseurs enrichi INSEE, cycle Devis → Facture Factur-X → Avoir et suivi des échéances (0-30 / 31-60 / 61-90 / &gt;90 j)
+            Référentiel clients/fournisseurs enrichi INSEE, cycle Devis → Acompte → Facture Factur-X → Avoir, abonnements et suivi des échéances (0-30 / 31-60 / 61-90 / &gt;90 j)
           </p>
         </div>
 
@@ -188,6 +161,7 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
           {([
             ['TIERS', 'Fiches Tiers (411/401)'],
             ['DOCS', 'Devis / Factures / Avoirs'],
+            ['ABOS', 'Abonnements'],
             ['AGEE', 'Balance Âgée & Relances'],
             ['VIREMENTS', 'Virements fournisseurs'],
           ] as const).map(([k, l]) => (
@@ -332,134 +306,11 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
       )}
 
       {tab === 'DOCS' && (
-        <div className="space-y-4">
-          <form onSubmit={handleCreateDoc} className="rounded-2xl bg-white dark:bg-forest-900 border border-[#e6ece0] p-4 grid grid-cols-1 md:grid-cols-7 gap-2.5 text-xs items-end">
-            <div>
-              <label className="block font-semibold text-[#5c7361] mb-1">Type</label>
-              <select value={docType} onChange={(e) => setDocType(e.target.value as any)} className="w-full px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] bg-[#fafbf8]">
-                <option value="DEVIS">Devis</option>
-                <option value="FACTURE">Facture</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold text-[#5c7361] mb-1">Tiers</label>
-              <select value={docPartyId} onChange={(e) => setDocPartyId(e.target.value)} className="w-full px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] bg-[#fafbf8]">
-                {(data.third_parties || []).map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </div>
-            <div className="md:col-span-2">
-              <label className="block font-semibold text-[#5c7361] mb-1">Libellé</label>
-              <input value={docDesc} onChange={(e) => setDocDesc(e.target.value)} className="w-full px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] bg-[#fafbf8]" />
-            </div>
-            <div>
-              <label className="block font-semibold text-[#5c7361] mb-1">Montant HT (€)</label>
-              <input type="number" value={docHt} onChange={(e) => setDocHt(e.target.value)} className="w-full px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] bg-[#fafbf8] font-mono" />
-            </div>
-            <div>
-              <label className="block font-semibold text-[#5c7361] mb-1">TVA</label>
-              <select value={docTvaRate} onChange={(e) => setDocTvaRate(e.target.value)} className="w-full num px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] bg-[#fafbf8]">
-                {FRENCH_TVA_RATES.map((r) => (
-                  <option key={r.value} value={String(r.value)}>
-                    {r.shortLabel}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <button type="submit" className="py-2 px-3 rounded-xl bg-[#14291a] text-white font-semibold cursor-pointer">
-              + Émettre
-            </button>
-          </form>
+        <DocumentsTab key={`${company.id}-${fy.id}`} company={company} fy={fy} parties={data.third_parties || []} documents={data.documents || []} onDone={done} onError={failed} />
+      )}
 
-          <div className="rounded-2xl bg-white dark:bg-forest-900 border border-[#e6ece0] overflow-hidden">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="bg-[#f6f9f2] border-b border-[#e6ece0] text-[#5c7361]">
-                  <th className="text-left px-4 py-2.5">Numéro</th>
-                  <th className="text-left px-3 py-2.5">Tiers</th>
-                  <th className="text-left px-3 py-2.5">Description</th>
-                  <th className="text-right px-3 py-2.5">TTC</th>
-                  <th className="text-left px-3 py-2.5">Statut</th>
-                  <th className="text-right px-4 py-2.5">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#eef3e8]">
-                {(data.documents || []).map((d: any) => (
-                  <tr key={d.id}>
-                    <td className="px-4 py-2.5 font-mono font-bold">{d.doc_number}</td>
-                    <td className="px-3 py-2.5 font-semibold">{d.party_name}</td>
-                    <td className="px-3 py-2.5">{d.description}</td>
-                    <td className="px-3 py-2.5 text-right font-mono font-bold">{fmtEur(d.amount_ttc)}</td>
-                    <td className="px-3 py-2.5">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-pistache-100 text-pistache-800">{d.status}</span>
-                    </td>
-                    <td className="px-4 py-2.5 text-right space-x-1.5">
-                      {d.doc_type === 'DEVIS' && d.status !== 'CONVERTI' && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const franchise = (company.tva_regime || '').toUpperCase().startsWith('FRANCHISE')
-                            const reason =
-                              d.tva_rate || franchise
-                                ? ''
-                                : window.prompt('Facture sans TVA : motif à indiquer (article du CGI, export, autoliquidation…)')
-                            if (reason === null) return
-                            try {
-                              const r = await api.convertQuote(company.id, d.id, reason)
-                              setMsg(`Converti en facture ${r.doc_number} ✓`)
-                            } catch (err: any) {
-                              setMsg(err.message)
-                            }
-                            load()
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#14291a] text-white text-[11px] font-semibold cursor-pointer"
-                        >
-                          <ArrowRight className="w-3 h-3" /> Facturer
-                        </button>
-                      )}
-                      {d.doc_type === 'FACTURE' && d.status !== 'PAYE' && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await api.markDocPaid(company.id, d.id)
-                              setMsg(`Facture ${d.doc_number} marquée PAYÉE ✓`)
-                              load()
-                            }}
-                            className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer"
-                          >
-                            Payée
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const r = await api.remindDoc(company.id, d.id)
-                              setMsg(r.message)
-                              load()
-                            }}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-[11px] cursor-pointer"
-                          >
-                            <Bell className="w-3 h-3" /> Relancer
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const r = await api.createCreditNote(company.id, d.id)
-                              setMsg(`Avoir ${r.doc_number} généré ✓`)
-                              load()
-                            }}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#dfe8d5] text-[11px] cursor-pointer"
-                          >
-                            <FileMinus className="w-3 h-3" /> Avoir
-                          </button>
-                        </>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+      {tab === 'ABOS' && (
+        <SubscriptionsTab company={company} parties={data.third_parties || []} onDone={done} onError={setErrMsg} />
       )}
 
       {tab === 'VIREMENTS' && <VirementsFournisseurs key={company.id} company={company} />}

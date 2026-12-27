@@ -1,4 +1,4 @@
-import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, EntriesPage, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ServerAccount, TaxOfficeDirectory, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
+import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, EntriesPage, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ServerAccount, Subscription, TaxOfficeDirectory, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
@@ -1203,6 +1203,19 @@ export const api = {
       `/companies/${companyId}/v3/crm/documents/${docId}/convert?tva_exemption_reason=${encodeURIComponent(exemptionReason)}`,
       { method: 'POST' },
     ),
+  createDepositInvoice: (companyId: number, docId: number, data: { percent?: number; amount_ht?: number; tva_exemption_reason?: string }) =>
+    request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/deposit`, { method: 'POST', body: JSON.stringify(data) }),
+  listSubscriptions: (companyId: number) => request<Subscription[]>(`/companies/${companyId}/subscriptions`),
+  saveSubscription: (companyId: number, data: any, id?: number) =>
+    request<any>(`/companies/${companyId}/subscriptions${id ? `/${id}` : ''}`, { method: id ? 'PUT' : 'POST', body: JSON.stringify(data) }),
+  issueSubscriptions: (companyId: number, ids?: number[]) =>
+    request<{ invoices: { doc_number: string }[]; errors: { label: string; detail: string }[] }>(`/companies/${companyId}/subscriptions/issue`, {
+      method: 'POST',
+      body: JSON.stringify({ subscription_ids: ids ?? null }),
+    }),
+  setSubscriptionSuspended: (companyId: number, id: number, suspended: boolean) =>
+    request<any>(`/companies/${companyId}/subscriptions/${id}/${suspended ? 'suspend' : 'resume'}`, { method: 'POST' }),
+  deleteSubscription: (companyId: number, id: number) => request<any>(`/companies/${companyId}/subscriptions/${id}`, { method: 'DELETE' }),
   createCreditNote: (companyId: number, docId: number) =>
     request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/credit-note`, { method: 'POST' }),
   remindDoc: (companyId: number, docId: number) =>
