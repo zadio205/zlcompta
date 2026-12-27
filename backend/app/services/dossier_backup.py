@@ -89,6 +89,8 @@ DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
     TableSpec("annual_legal_files", fk_map={"fiscal_year_id": "fiscal_years"}),
     TableSpec("client_deposits", fk_map={"request_id": "document_requests", "ged_document_id": "ged_documents"}),
     TableSpec("shared_documents", fk_map={"ged_document_id": "ged_documents"}),
+    TableSpec("payment_batches"),
+    TableSpec("payment_orders", fk_map={"batch_id": "payment_batches", "linked_entry_id": "journal_entries"}),
     TableSpec("ai_workflow_proposals", fk_map={"fiscal_year_id": "fiscal_years"}),
     TableSpec(
         "analytic_allocations",

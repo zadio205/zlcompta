@@ -1,4 +1,4 @@
-import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, EntriesPage, JournalEntry, LegalOverviewRow, MissingInvoice, ServerAccount, TaxOfficeDirectory, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
+import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, EntriesPage, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ServerAccount, TaxOfficeDirectory, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
@@ -707,6 +707,12 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/pay`, { method: 'PATCH' }),
   getConsolidation: (millesime: number, intercompanyElim: number) =>
     request<any>(`/v3/consolidation?millesime=${millesime}&intercompany_elim=${intercompanyElim}`),
+  payrollFile: <T>(action: 'preview' | 'import', companyId: number, fyId: number, file: File, options: PayrollFileOptions) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('options', JSON.stringify(options))
+    return request<T>(`/companies/${companyId}/v3/payroll-file/${action}?fiscal_year_id=${fyId}`, { method: 'POST', body: fd })
+  },
   previewFec: (
     file: File,
     options?: {
@@ -1170,6 +1176,24 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/crm/third-parties/${partyId}`, {
       method: 'DELETE',
     }),
+  // Virements fournisseurs (fichier SEPA)
+  getPayments: (companyId: number) => request<PaymentsOverview>(`/companies/${companyId}/payments`),
+  saveSupplierIban: (companyId: number, data: { code: string; name: string; iban: string; bic: string }) =>
+    request<PaymentsOverview>(`/companies/${companyId}/payments/suppliers`, { method: 'PUT', body: JSON.stringify(data) }),
+  createPaymentBatch: (
+    companyId: number,
+    data: {
+      debtor_iban: string
+      execution_date: string
+      file_format: string
+      confirmed: boolean
+      items: { entry_id: number; account_num: string; supplier_code: string; iban: string; amount: number }[]
+    }
+  ) => request<{ id: number; message_id: string; count: number; total: number }>(`/companies/${companyId}/payments/batches`, { method: 'POST', body: JSON.stringify(data) }),
+  downloadPaymentFile: (companyId: number, batchId: number) =>
+    downloadBlobFromUrl(`${API_BASE}/companies/${companyId}/payments/batches/${batchId}/file`, 'virements.xml'),
+  cancelPayments: (companyId: number, batchId: number, orderId?: number) =>
+    request<PaymentsOverview>(`/companies/${companyId}/payments/batches/${batchId}/cancel${orderId ? `?order_id=${orderId}` : ''}`, { method: 'POST' }),
   createThirdParty: (companyId: number, data: any) =>
     request<any>(`/companies/${companyId}/v3/crm/third-parties`, { method: 'POST', body: JSON.stringify(data) }),
   createCommercialDoc: (companyId: number, data: any) =>

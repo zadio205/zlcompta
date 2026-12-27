@@ -661,6 +661,46 @@ class CommercialDoc(Base):
     linked_entry_id = Column(Integer, nullable=True)
 
 
+class PaymentBatch(Base):
+    """Fichier de virements SEPA remis à la banque. Le fichier est gardé tel quel : on retélécharge exactement le même."""
+
+    __tablename__ = "payment_batches"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    message_id = Column(String(35), nullable=False)
+    file_format = Column(String(20), nullable=False)  # pain.001.001.09 ou pain.001.001.03
+    execution_date = Column(Date, nullable=False)
+    debtor_name = Column(String(70), nullable=False)
+    debtor_iban = Column(String(34), nullable=False)
+    debtor_bic = Column(String(11), nullable=False, default="")
+    xml_payload = Column(Text, nullable=False)
+    created_by = Column(String(120), nullable=False, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class PaymentOrder(Base):
+    """Un virement d'un fichier. Tant qu'il n'est pas annulé, son montant n'est plus proposé au paiement."""
+
+    __tablename__ = "payment_orders"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    batch_id = Column(Integer, ForeignKey("payment_batches.id"), nullable=False, index=True)
+    # La facture est désignée par écriture, compte et tiers : modifier une écriture recrée ses lignes. Vide : écriture supprimée
+    linked_entry_id = Column(Integer, nullable=True, index=True)
+    account_num = Column(String(20), nullable=False)
+    supplier_code = Column(String(30), nullable=False)
+    supplier_name = Column(String(200), nullable=False)
+    piece_ref = Column(String(80), nullable=False, default="")
+    iban = Column(String(34), nullable=False)
+    bic = Column(String(11), nullable=False, default="")
+    amount_cents = Column(Integer, nullable=False)
+    end_to_end_id = Column(String(35), nullable=False)
+    remittance = Column(String(140), nullable=False)
+    cancelled_at = Column(DateTime, nullable=True)
+
+
 class ExpenseReport(Base):
     __tablename__ = "expense_reports"
 

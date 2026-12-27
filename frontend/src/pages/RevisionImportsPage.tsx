@@ -36,6 +36,7 @@ import {
   FecThirdPartyOptions,
   FecThirdPartyRootsPanel,
 } from '../components/FecThirdPartyRootsPanel'
+import { PayrollImportPanel } from '../components/revision/PayrollImportPanel'
 import { PeriodicTvaPanel } from '../components/revision/PeriodicTvaPanel'
 import { RevisionInventoryProPanel } from '../components/revision/RevisionInventoryProPanel'
 import { Company, FiscalYear, RevisionDeepLink } from '../types'
@@ -2165,7 +2166,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
       })()}
 
       {tab === 'IMPORTS' && (
-        <div className="max-w-4xl">
+        <div className="max-w-4xl space-y-5">
           <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-bold flex items-center gap-2">
@@ -2386,6 +2387,7 @@ export const RevisionImportsPage: React.FC<Props> = ({ company, fy, deepLink }) 
               </div>
             )}
           </div>
+          <PayrollImportPanel key={`${company.id}-${fy.id}`} company={company} fy={fy} onImported={() => void loadDossier(selectedAccountNum, selectedCycleCode)} />
         </div>
       )}
 
