@@ -86,7 +86,7 @@ Si un collègue modifie une écriture en brouillard pendant que vous l'avez ouve
 
 ### Accès et signature
 
-Les profils « Dirigeant » n'ont pas encore d'accès web. La piste d'audit est signée du nom de la personne connectée.
+Un client du cabinet se connecte à la même adresse, mais n'ouvre que son [espace client](../../cabinet/espace-client/). La piste d'audit est signée du nom de la personne connectée.
 
 ## Sauvegardes
 
@@ -106,6 +106,8 @@ docker compose -f deploy/serveur/compose.yml exec zlcompta python server_entry.p
 
 ## Accès depuis l'extérieur
 
-Passez par le VPN du cabinet. N'ouvrez pas le port `8443` sur Internet.
+Pour les collaborateurs, passez par le VPN du cabinet. N'ouvrez pas le port `8443` directement sur Internet.
+
+Pour l'espace client, un VPN est rarement possible. Placez alors le serveur derrière un reverse proxy HTTPS avec un certificat reconnu, et faites valider cette ouverture par la personne qui gère le réseau du cabinet. Le mode serveur reste un prototype.
 
 Si le cabinet a déjà un reverse proxy HTTPS, lancez ZLCompta avec `--behind-proxy`. Le proxy doit transmettre l'en-tête `Host`. S'il est sur une autre machine, indiquez son adresse dans la variable `FORWARDED_ALLOW_IPS`.

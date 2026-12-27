@@ -20,6 +20,7 @@ import { DataCheckupBanner } from './components/DataCheckupBanner'
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })))
 const PortefeuillePage = lazy(() => import('./pages/PortefeuillePage').then((m) => ({ default: m.PortefeuillePage })))
 const FicheClientPage = lazy(() => import('./pages/FicheClientPage').then((m) => ({ default: m.FicheClientPage })))
+const CollectePage = lazy(() => import('./pages/CollectePage').then((m) => ({ default: m.CollectePage })))
 const TiersFacturationPage = lazy(() => import('./pages/TiersFacturationPage').then((m) => ({ default: m.TiersFacturationPage })))
 const SaisiePage = lazy(() => import('./pages/SaisiePage').then((m) => ({ default: m.SaisiePage })))
 const GedOcrPage = lazy(() => import('./pages/GedOcrPage').then((m) => ({ default: m.GedOcrPage })))
@@ -270,6 +271,19 @@ export function App({ session }: { session: ServerSession | null }) {
                     company={selectedCompany}
                     fy={selectedFy}
                     onReloadCompanies={() => loadCompanies(selectedCompany.id)}
+                  />
+                )}
+                {activePage === 'espace_client' && (
+                  <CollectePage
+                    key={selectedCompany.id}
+                    company={selectedCompany}
+                    fy={selectedFy}
+                    serverMode={!!session}
+                    onOpenAccounts={session && canAdminister ? () => setShowAccounts(true) : undefined}
+                    onOpenDossier={(id) => {
+                      const found = companies.find((c) => c.id === id)
+                      if (found) handleSelectCompany(found)
+                    }}
                   />
                 )}
                 {activePage === 'tiers_facturation' && <TiersFacturationPage company={selectedCompany} fy={selectedFy} />}

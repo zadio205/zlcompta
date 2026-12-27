@@ -18,14 +18,14 @@ from sqlalchemy.orm import Session
 
 from ..database import DATA_DIR, SessionLocal
 from ..models import Company, DossierAccess, LocalUser, UserCredential, WebSession
-from .context import ROLE_COLLAB, ROLE_EC, CurrentUser
+from .context import ROLE_CLIENT, ROLE_COLLAB, ROLE_EC, CurrentUser
 
 COOKIE_NAME = "zlc_session"
 SESSION_IDLE = timedelta(hours=12)
 SESSION_MAX = timedelta(days=7)
 LAST_SEEN_REFRESH = timedelta(minutes=5)
 MIN_PASSWORD_LENGTH = 12
-WEB_ROLES = (ROLE_EC, ROLE_COLLAB)
+WEB_ROLES = (ROLE_EC, ROLE_COLLAB, ROLE_CLIENT)
 SETUP_CODE_FILE = DATA_DIR / "code-premier-demarrage.txt"
 
 # scrypt N=2^15, r=8, p=3 : environ 32 Mo par calcul, d'où la limite de calculs simultanés.
@@ -159,8 +159,8 @@ def resolve_session(token: Optional[str]) -> Optional[CurrentUser]:
             role=user.role,
             session_id=sess.id,
             must_change_password=bool(cred.must_change_password),
-            can_validate=bool(cred.can_validate),
-            dossiers=None if user.role == ROLE_EC or cred.all_dossiers else set(assigned_dossiers(db, user.id)),
+            can_validate=bool(cred.can_validate) and user.role != ROLE_CLIENT,
+            dossiers=None if sees_everything(user, cred) else set(assigned_dossiers(db, user.id)),
         )
         if now - sess.last_seen_at > LAST_SEEN_REFRESH:
             sess.last_seen_at = now
@@ -197,7 +197,7 @@ def create_account(
     if not full_name:
         raise HTTPException(status_code=400, detail="Le nom complet est obligatoire.")
     if role not in WEB_ROLES:
-        raise HTTPException(status_code=400, detail="Rôle invalide : expert-comptable ou collaborateur.")
+        raise HTTPException(status_code=400, detail="Rôle invalide : expert-comptable, collaborateur ou client.")
     check_password_policy(password)
     if db.query(LocalUser).filter(LocalUser.username == username).first():
         raise HTTPException(status_code=409, detail="Cet identifiant est déjà utilisé.")
@@ -218,6 +218,11 @@ def set_password(db: Session, user_id: int, password: str, must_change: bool) ->
         db.add(cred)
     cred.password_hash = hash_password(password)
     cred.must_change_password = must_change
+
+
+def sees_everything(user: LocalUser, cred: Optional[UserCredential]) -> bool:
+    """Un client du cabinet ne voit jamais que les dossiers cochés pour lui."""
+    return user.role == ROLE_EC or (user.role == ROLE_COLLAB and bool(cred and cred.all_dossiers))
 
 
 def assigned_dossiers(db: Session, user_id: int) -> list[int]:

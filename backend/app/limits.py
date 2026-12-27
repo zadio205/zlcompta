@@ -10,10 +10,11 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 
 from .access import SIGNED_WEBHOOK
-from .auth.middleware import PUBLIC_PATHS
+from .auth.middleware import CLIENT_PREFIX, PUBLIC_PATHS
 
 _MB = 1024 * 1024
 _PUBLIC_MB = 5  # appels acceptés sans session
+_CLIENT_MB = 26  # une pièce de 25 Mo déposée par un client
 _RESTORE_MB = 4096  # toute la base et toutes les pièces
 _RESTORE_PATHS = {"/api/system/backup/restore", "/api/system/backup/dossiers/restore"}
 
@@ -21,6 +22,8 @@ _RESTORE_PATHS = {"/api/system/backup/restore", "/api/system/backup/dossiers/res
 def _limit_mb(path: str) -> int:
     if path in PUBLIC_PATHS or SIGNED_WEBHOOK.fullmatch(path):
         return _PUBLIC_MB
+    if path.startswith(CLIENT_PREFIX):
+        return _CLIENT_MB
     if path.rstrip("/") in _RESTORE_PATHS:
         return _RESTORE_MB
     try:

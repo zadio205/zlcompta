@@ -4,7 +4,7 @@ Sauvegarde & restauration sélective par dossier(s) au choix (`dossiers/dossier_
 Format d'archive ZIP (`scope = "dossiers"`, `format_version = 2`) :
 - `manifest.json`
 - `dossiers/dossier_<id>/metadata.json`
-- `dossiers/dossier_<id>/data.json`    (45 tables SQL du dossier, dans l'ordre topologique)
+- `dossiers/dossier_<id>/data.json`    (tables SQL du dossier, dans l'ordre topologique)
 - `dossiers/dossier_<id>/ged/<fichier>` (pièces justificatives physiques de ce dossier uniquement)
 """
 from __future__ import annotations
@@ -25,7 +25,8 @@ from sqlalchemy.orm import Session
 
 from .. import database as _db_mod
 from ..database import Base, EncryptedText, guards_lifted
-from ..models import AuditChainBlock, AuditChainHead, Company, LocalUser
+from ..auth.context import ROLE_CLIENT
+from ..models import AuditChainBlock, AuditChainHead, Company, DossierAccess, LocalUser
 from .paf import EVENT_RESTORE, append_audit_block, rebase_restored_chain, sign_existing_chain
 from .storage import get_dossier_dir, get_dossier_ged_dir, resolve_ged_path
 
@@ -40,7 +41,7 @@ class TableSpec:
     user_cols: tuple[str, ...] = ()
 
 
-# Ordre topologique strict des 45 tables dépendant d'un dossier (`Company`).
+# Ordre topologique strict des tables dépendant d'un dossier (`Company`).
 # Remarque : `mcp_call_logs` est volontairement exclue (journal global d'appels MCP).
 DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
     TableSpec("companies", scope="company"),
@@ -84,6 +85,9 @@ DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
         "ged_documents",
         fk_map={"fiscal_year_id": "fiscal_years", "linked_entry_id": "journal_entries"},
     ),
+    TableSpec("document_requests", fk_map={"fiscal_year_id": "fiscal_years", "linked_entry_id": "journal_entries"}),
+    TableSpec("client_deposits", fk_map={"request_id": "document_requests", "ged_document_id": "ged_documents"}),
+    TableSpec("shared_documents", fk_map={"ged_document_id": "ged_documents"}),
     TableSpec("ai_workflow_proposals", fk_map={"fiscal_year_id": "fiscal_years"}),
     TableSpec(
         "analytic_allocations",
@@ -490,6 +494,8 @@ def restore_dossiers_backup_zip(
             raise HTTPException(status_code=400, detail="Aucun des dossiers sélectionnés n'est présent dans l'archive.")
 
         valid_user_ids = {r[0] for r in db.query(LocalUser.id).all()}
+        # Le même numéro peut désigner un autre client ici : ses accès sont ceux de cette base, jamais ceux de l'archive
+        client_ids = {r[0] for r in db.query(LocalUser.id).filter(LocalUser.role == ROLE_CLIENT)}
         restored_dossiers: List[dict] = []
 
         for meta in selected_metas:
@@ -529,6 +535,11 @@ def restore_dossiers_backup_zip(
             try:
                 with guards_lifted(db):
                     replaced_chain = _chain_end(db, existing_by_siren.id) if existing_by_siren is not None else None
+                    kept_clients = (
+                        [u for (u,) in db.query(DossierAccess.user_id).filter(DossierAccess.company_id == existing_by_siren.id) if u in client_ids]
+                        if existing_by_siren is not None
+                        else []
+                    )
                     if existing_by_siren is not None:
                         target_cid = existing_by_siren.id
                         replaced_existing = True
@@ -581,6 +592,8 @@ def restore_dossiers_backup_zip(
                         rows = tables_data.get(spec.name) or []
                         if spec.name in ("accounts", "journals", "third_parties"):
                             rows = _without_duplicates(spec.name, rows)
+                        if spec.name == "dossier_access":
+                            rows = [r for r in rows if r.get("user_id") not in client_ids] + [{"user_id": u, "company_id": src_cid} for u in kept_clients]
                         if not rows:
                             continue
                         table = Base.metadata.tables[spec.name]

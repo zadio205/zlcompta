@@ -18,6 +18,7 @@ from .service import COOKIE_NAME, resolve_session
 
 PUBLIC_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/logout"}
 PASSWORD_CHANGE_PATHS = {"/api/auth/password"}
+CLIENT_PREFIX = "/api/espace-client/"  # seules adresses ouvertes à un client du cabinet, avec son mot de passe
 DOC_PATHS = ("/docs", "/redoc", "/openapi.json")
 # Message clair pour l'utilisateur ; la protection elle-même est dans auth/dossiers.py
 DOSSIER_PATH = re.compile(r"^/api/companies/([0-9]{1,12})(/|$)")
@@ -143,6 +144,8 @@ class ServerAuthMiddleware:
             return _json(401, "Connexion requise.", "auth_required")
         if user.must_change_password and path not in PASSWORD_CHANGE_PATHS:
             return _json(403, "Choisissez d'abord un nouveau mot de passe.", "password_change_required")
+        if user.is_client and path not in PASSWORD_CHANGE_PATHS and not path.startswith(CLIENT_PREFIX):
+            return _json(403, "Cette partie est réservée au cabinet.", "forbidden")
         if SERVER_FORBIDDEN.match(path):
             return _json(403, "Indisponible en mode serveur : configurez l'assistant IA sur le poste concerné.")
         if not user.is_admin and any((m is None or method in m) and rx.match(path) for m, rx in EC_ONLY):

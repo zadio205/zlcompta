@@ -177,7 +177,7 @@ export const AuthGate: React.FC<{ children: (session: ServerSession | null) => R
     return (
       <Card
         title="Connexion"
-        intro="Accédez aux dossiers de votre cabinet."
+        intro="Accédez aux dossiers de votre cabinet, ou à votre espace client."
         error={error}
         busy={busy}
         submitLabel="Se connecter"
