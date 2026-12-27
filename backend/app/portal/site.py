@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import re
 from contextlib import asynccontextmanager
 from http.cookies import CookieError, SimpleCookie
@@ -12,12 +13,13 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from ..services import mailer
+from .lease import Lease
 from .registry import AT_CABINET, DEMO, ON_PORTAL, Registry
 from .spaces import Space, Spaces, SpaceUnavailable
 
@@ -65,7 +67,7 @@ def _cookies(request: Request) -> dict[str, str]:
         return {}
 
 
-def create_site(data_dir: Path, static_dir: Path, page_policy: str) -> FastAPI:
+def create_site(data_dir: Path, static_dir: Path, page_policy: str, lease: Lease | None = None) -> FastAPI:
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     registry = Registry(data_dir / "portail.db")
     spaces = Spaces(data_dir / "cabinets")
@@ -87,11 +89,19 @@ def create_site(data_dir: Path, static_dir: Path, page_policy: str) -> FastAPI:
         with contextlib.suppress(asyncio.CancelledError):
             await keeper
         await spaces.close()
+        if lease:  # seulement une fois les bases fermées. Uvicorn quitte ensuite sans rendre la main au lanceur
+            lease.release()
 
     app = FastAPI(title="ZLCompta, portail web", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
+    # Adresse sans « www » : un appareil n'est reconnu que sur une seule adresse
+    other_name, site = os.environ.get("ZLCOMPTA_REDIRECT_DOMAIN", "").strip().lower(), os.environ.get("ZLCOMPTA_SITE", "").strip().rstrip("/")
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        if other_name and site and request.url.hostname == other_name:
+            query = f"?{request.url.query}" if request.url.query else ""
+            return RedirectResponse(f"{site}{request.url.path}{query}", status_code=308)
         origin = request.headers.get("origin")
         if request.method not in _SAFE and origin is not None and urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower():
             return JSONResponse({"detail": "Requête refusée : elle provient d'un autre site."}, status_code=403)
