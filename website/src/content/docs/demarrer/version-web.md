@@ -65,7 +65,7 @@ L'expert-comptable qui a perdu tous ses appareils ouvre le site, puis **J'ai un 
 
 Pour changer d'avis, téléchargez la sauvegarde complète d'un côté, restaurez-la de l'autre, puis invitez de nouveau les personnes et attribuez leurs dossiers.
 
-### Installer le portail sur un serveur Linux
+### Installer le portail
 
 Il faut un serveur Linux avec Docker et un nom de domaine qui pointe vers lui. Comptez environ 200 Mo de mémoire par cabinet hébergé.
 
@@ -83,28 +83,6 @@ Dans `.env`, indiquez l'adresse du site et la boîte aux lettres qui enverra les
 La dernière commande affiche votre lien et son code d'activation. Relancez-la avec le même nom si vous perdez vos appareils. Ouvrez ensuite **Cabinets invités** dans le menu du profil.
 
 Chaque cabinet a son propre programme, sa base, ses pièces, sa clé de chiffrement et ses sauvegardes quotidiennes. Tout est dans le volume `portail-data` : **copiez-le aussi ailleurs**.
-
-### Installer le portail chez Clever Cloud
-
-:::caution
-Cette installation n'a pas encore été essayée chez Clever Cloud. Commencez avec des dossiers fictifs.
-:::
-
-Clever Cloud gère le serveur à votre place, mais efface le disque de l'application à chaque déploiement. Les données vont donc dans un **FS Bucket**, un disque réseau conservé et sauvegardé 72 heures. Leur version Docker ne sait pas l'utiliser : créez bien une application **Python**.
-
-1. Créez une application Python reliée au dépôt GitHub, avec **une seule instance** de taille fixe. Comptez environ 200 Mo de mémoire par cabinet.
-2. Ajoutez un FS Bucket dans la même région et reliez-le à l'application.
-3. Collez les variables de `deploy/clever-cloud/env.exemple`, puis complétez l'adresse du bucket et la messagerie.
-4. Dans les réglages de l'application, **désactivez le déploiement sans interruption** (*zero-downtime*). Le site s'arrête quelques minutes à chaque mise à jour, mais deux versions n'écrivent jamais en même temps dans les bases.
-   Si l'application a moins de 4 Go, réglez aussi une instance de construction séparée de taille M : préparer l'interface demande plus de mémoire.
-5. Ajoutez les adresses avec et sans `www` dans **Domain names**, et recopiez chez votre registrar les valeurs DNS affichées.
-6. Déployez, puis créez votre lien depuis une session `clever ssh`, dans le dossier de l'application :
-
-```bash
-bash deploy/clever-cloud/demarrer.sh lien-proprietaire "Prénom Nom"
-```
-
-Le portail refuse de démarrer si le FS Bucket n'est pas monté. Les factures scannées ne sont lues que si le programme `tesseract` est présent : le journal de construction le signale. Les PDF numériques et Factur-X sont lus dans tous les cas.
 
 ### Installer chez le cabinet
 

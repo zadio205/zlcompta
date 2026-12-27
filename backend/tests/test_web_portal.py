@@ -21,7 +21,6 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from app.portal.lease import Lease
 from helpers import random_siren
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -73,7 +72,7 @@ class Portal:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
-        self.data_dir, self.static = data_dir, static_dir
+        self.data_dir = data_dir
         self.url = f"http://localhost:{self.port}"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("ZLCOMPTA_")}
         self.mail = Mailbox()
@@ -510,50 +509,3 @@ def test_suspension_and_restart(portal, owner):
     portal.start()
     assert "Dossier de Gamma" in c.get("/api/companies").text  # rien à refaire après un redémarrage
     assert not any(re.search(r"[A-Za-z0-9_-]{43}", str(v)) for row in owner.get("/portail/api/cabinets").json() for v in row.values())
-
-
-def test_on_a_network_disk_only_one_portal_serves_at_a_time(portal, tmp_path):
-    """Hébergeur managé : la nouvelle version démarre alors que l'ancienne tourne encore."""
-    (tmp_path / "data").mkdir()
-    first, second = Portal(tmp_path / "data", portal.static), Portal(tmp_path / "data", portal.static)
-    for p in (first, second):
-        p.env.update(ZLCOMPTA_NETWORK_DISK="1", ZLCOMPTA_REDIRECT_DOMAIN="exemple.re")
-    first.start()
-    try:
-        c, _ = first.open_link(*first.owner_link())
-        dossier = new_dossier(c, "Sur disque réseau")
-        with closing(sqlite3.connect(tmp_path / "data" / "cabinets" / "demo" / "zlcompta.db")) as db:
-            assert db.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
-        r = httpx.get(f"{first.url}/a?b=1", headers={"Host": "exemple.re"})
-        assert (r.status_code, r.headers["location"]) == (308, f"{first.url}/a?b=1")
-        waiting = threading.Thread(target=second.start)
-        waiting.start()
-        time.sleep(8)
-        with pytest.raises(httpx.TransportError):
-            httpx.get(f"{second.url}/api/health")
-        assert c.get("/api/companies").status_code == 200
-    finally:
-        first.stop()
-    waiting.join(timeout=60)
-    try:
-        c.base_url = second.url
-        assert any(d["id"] == dossier for d in c.get("/api/companies").json())
-    finally:
-        second.stop()
-    assert not (tmp_path / "data" / "portail.en-service").exists()
-
-
-def test_a_dead_portal_is_replaced_and_a_replaced_portal_stops(tmp_path, monkeypatch):
-    stopped = []
-    monkeypatch.setattr(Lease, "_give_up", lambda self, why: stopped.append(self.id))
-    dead = Lease(tmp_path, beat=0.1, expiry=0.5)
-    dead._sign()  # tué sans prévenir : sa signature reste, immobile
-    started = time.monotonic()
-    new = Lease(tmp_path, beat=0.1, expiry=0.5)
-    new.acquire()
-    assert time.monotonic() - started >= 0.5
-    Lease(tmp_path)._sign()
-    time.sleep(0.5)
-    assert stopped == [new.id]
-    new.release()
-    assert new.path.exists()  # la place appartient à l'autre

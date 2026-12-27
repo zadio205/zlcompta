@@ -43,13 +43,8 @@ def _set_sqlite_pragmas(dbapi_connection, _connection_record):
     dbapi_connection.create_function("fold_text", 1, fold_text, deterministic=True)
     cursor = dbapi_connection.cursor()
     try:
-        if os.environ.get("ZLCOMPTA_NETWORK_DISK", "") == "1":
-            # Le journal WAL partage de la mémoire entre processus : SQLite l'exclut sur un disque réseau
-            cursor.execute("PRAGMA journal_mode=DELETE;")
-            cursor.execute("PRAGMA synchronous=FULL;")
-        else:
-            cursor.execute("PRAGMA journal_mode=WAL;")
-            cursor.execute("PRAGMA synchronous=NORMAL;")
+        cursor.execute("PRAGMA journal_mode=WAL;")
+        cursor.execute("PRAGMA synchronous=NORMAL;")
         cursor.execute("PRAGMA busy_timeout=15000;")
         cursor.execute("PRAGMA foreign_keys=ON;")
     finally:

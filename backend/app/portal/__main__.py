@@ -57,19 +57,13 @@ def main(argv: list[str]) -> int:
     import uvicorn
 
     from ..page_policy import PAGE_POLICY
-    from .lease import Lease, on_network_disk
     from .site import create_site
 
     static = Path(os.environ.get("ZLCOMPTA_STATIC_DIR", "").strip() or BACKEND.parent / "frontend" / "dist").resolve()
     if not (static / "index.html").is_file():
         print("Interface web introuvable : lancez « npm run build » dans frontend/.", file=sys.stderr)
         return 1
-    lease = None
-    if on_network_disk():
-        data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        lease = Lease(data_dir)
-        lease.acquire()
-    app = create_site(data_dir, static, PAGE_POLICY, lease)
+    app = create_site(data_dir, static, PAGE_POLICY)
     tls: dict = {}
     if not args.behind_proxy:
         cert, key = ensure_self_signed_cert(data_dir / "tls", [])

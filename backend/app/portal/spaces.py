@@ -110,8 +110,7 @@ class Space:
 def space_environment(slug: str, data_dir: Path) -> dict:
     """Le processus d'un cabinet ne reçoit ni les réglages des autres, ni ceux du portail."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("ZLCOMPTA_") or k in (
-        "ZLCOMPTA_BUNDLED_DATA_DIR", "ZLCOMPTA_STATIC_DIR", "ZLCOMPTA_SERVE_STATIC", "ZLCOMPTA_MAX_UPLOAD_MB", "ZLCOMPTA_SITE",
-        "ZLCOMPTA_NETWORK_DISK", "ZLCOMPTA_SMTP_HOST",
+        "ZLCOMPTA_BUNDLED_DATA_DIR", "ZLCOMPTA_STATIC_DIR", "ZLCOMPTA_SERVE_STATIC", "ZLCOMPTA_MAX_UPLOAD_MB", "ZLCOMPTA_SITE", "ZLCOMPTA_SMTP_HOST",
         "ZLCOMPTA_SMTP_PORT", "ZLCOMPTA_SMTP_USER", "ZLCOMPTA_SMTP_PASSWORD", "ZLCOMPTA_MAIL_FROM",
     )}
     env.update(ZLCOMPTA_DATA_DIR=str(data_dir), ZLCOMPTA_SPACE=slug, ZLCOMPTA_ACCESS="invitation", ZLCOMPTA_SEED_DEMO="0")
