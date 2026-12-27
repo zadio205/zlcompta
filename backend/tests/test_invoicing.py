@@ -308,6 +308,10 @@ def test_a_suspension_skips_its_periods_only(client, dossier):
         set_suspended(db, cid, sub, False, add_months(start, 3) - timedelta(days=1))
         # Les deux premières, d'avant la suspension, puis la dernière ; une seule est tombée pendant
         assert [d["start"] for d in list_subscriptions(db, cid)[0]["due"]] == [add_months(start, n).isoformat() for n in (0, 1, 3)]
+        # Suspendre puis reprendre le jour même ne fait rien perdre
+        set_suspended(db, cid, sub, True, add_months(start, 3))
+        set_suspended(db, cid, sub, False, add_months(start, 3))
+        assert len(list_subscriptions(db, cid)[0]["due"]) == 3
     assert len(_issue(client, dossier)["invoices"]) == 3
 
 

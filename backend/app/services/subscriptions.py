@@ -117,7 +117,7 @@ def save_subscription(db: Session, company_id: int, data: dict, sub_id: Optional
         raise HTTPException(status_code=400, detail=f"Abonnement non enregistré : {exc}")
     data["label"] = data["label"].strip()
     if not data["label"]:
-        raise HTTPException(status_code=400, detail="Donnez un nom à l'abonnement : il figure sur ses factures.")
+        raise HTTPException(status_code=400, detail="Donnez un nom à l'abonnement.")
     if data["end_date"] and data["end_date"] < data["start_date"]:
         raise HTTPException(status_code=400, detail="La fin de l'abonnement précède son début.")
     if sub_id is None:
@@ -146,7 +146,7 @@ def set_suspended(db: Session, company_id: int, sub_id: int, suspended: bool, to
     elif not suspended and sub.status == "SUSPENDU":
         since, sub.status, sub.suspended_on = sub.suspended_on, "ACTIF", None
         for position in due_positions(sub, _periods(db, sub), today):
-            if period_bounds(sub, position)[0] >= since:
+            if period_bounds(sub, position)[0] > since:  # celle du jour de la suspension était déjà due
                 db.add(BillingSubscriptionPeriod(company_id=company_id, subscription_id=sub.id, position=position, doc_id=None))
     db.commit()
     return {"id": sub.id, "status": sub.status}

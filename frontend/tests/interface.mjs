@@ -127,6 +127,44 @@ try {
     await main.getByText('Aucun temps saisi cette semaine.').waitFor()
   })
 
+  await step('Facturation : lignes à deux taux, acompte, solde et abonnement', async () => {
+    await open('Tiers, Factures & Âgée')
+    await main.getByRole('button', { name: 'Devis / Factures / Avoirs' }).click()
+    const line = async (n, text, quantity, price, rate) => {
+      await main.getByLabel(`Désignation, ligne ${n}`).fill(text)
+      await main.getByLabel(`Quantité, ligne ${n}`).fill(quantity)
+      await main.getByLabel(`Prix unitaire HT, ligne ${n}`).fill(price)
+      await main.getByLabel(`TVA, ligne ${n}`).selectOption(rate)
+    }
+    await main.getByLabel('Client', { exact: true }).selectOption({ index: 0 })
+    await main.getByLabel(/^Objet/).fill('Essai multi-lignes')
+    await line(1, 'Pose', '3', '333,33', '20')
+    await main.getByRole('button', { name: 'Ajouter une ligne' }).click()
+    await line(2, 'Fournitures', '1', '500', '10')
+    await main.getByText(/1[\s\u202f\u00a0]749,99/).waitFor() // 999,99 + 200,00 + 500,00 + 50,00
+    await main.getByRole('button', { name: 'Créer le devis' }).click()
+    const quote = main.locator('tbody tr', { hasText: 'Essai multi-lignes' }).filter({ hasText: 'DEV-' }).first()
+    await quote.getByRole('button', { name: 'Acompte' }).click()
+    await main.getByRole('button', { name: 'Émettre l’acompte' }).click()
+    await main.getByText(/Facture d'acompte FAC-\S+ émise/).waitFor()
+    await quote.getByRole('button', { name: 'Facturer le solde' }).click()
+    await main.getByText(/Facture de solde FAC-\S+ émise/).waitFor()
+
+    await main.getByRole('button', { name: 'Abonnements' }).click()
+    await main.getByRole('button', { name: 'Nouvel abonnement' }).click()
+    await main.getByLabel('Nom de l’abonnement').fill('Essai abonnement')
+    await line(1, 'Maintenance', '1', '100', '20')
+    await main.getByRole('button', { name: 'Enregistrer', exact: true }).click()
+    const sub = main.locator('tbody tr', { hasText: 'Essai abonnement' })
+    await sub.getByText('1 à émettre').waitFor()
+    await sub.getByRole('button', { name: 'Suspendre' }).click()
+    await sub.getByText('Suspendu').waitFor()
+    await sub.getByRole('button', { name: 'Reprendre' }).click()
+    await sub.getByText('Actif').waitFor()
+    await sub.getByRole('button', { name: 'Supprimer' }).click()
+    await main.getByText(/Aucun abonnement/).waitFor()
+  })
+
   await step('Journal : recherche, filtre et ouverture d’une écriture', async () => {
     await open('Saisie & Journaux')
     const rows = main.locator('tbody tr')
