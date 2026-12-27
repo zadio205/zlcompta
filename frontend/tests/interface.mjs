@@ -167,6 +167,27 @@ try {
     await settle()
   })
 
+  await step('Virements fournisseurs : IBAN, fichier et annulation', async () => {
+    await open('Tiers, Factures & Âgée')
+    await main.getByRole('button', { name: 'Virements fournisseurs' }).click()
+    const row = main.locator('tbody tr', { hasText: 'IBAN manquant' }).first()
+    await row.getByRole('button', { name: /^Modifier l'IBAN/ }).click()
+    const supplier = (await row.locator('.font-semibold').first().innerText()).trim()
+    await main.getByLabel('IBAN', { exact: true }).fill('FR76 3000 6000 0112 3456 7890 189')
+    await main.getByRole('button', { name: 'Enregistrer', exact: true }).click()
+    await main.getByRole('checkbox', { name: `Payer ${supplier}` }).first().check()
+    const generate = main.getByRole('button', { name: 'Générer le fichier' })
+    assert(await generate.isDisabled(), 'un nouvel IBAN doit être confirmé')
+    await main.getByLabel(/^J'ai vérifié les points signalés/).check()
+    const file = page.waitForEvent('download')
+    await generate.click()
+    assert.match((await file).suggestedFilename(), /^virements-ZL.*\.xml$/)
+    await main.getByText(/^Fichier prêt : 1 virement/).waitFor()
+    await main.locator('summary').first().click()
+    await main.getByRole('button', { name: 'Annuler le fichier' }).click()
+    await main.locator('summary', { hasText: 'Annulé' }).waitFor()
+  })
+
   await step('Journal : recherche, filtre et ouverture d’une écriture', async () => {
     await open('Saisie & Journaux')
     const rows = main.locator('tbody tr')
