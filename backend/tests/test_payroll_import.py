@@ -110,6 +110,19 @@ def test_fec_with_several_entries_and_employee_accounts(client, dossier):
     assert {l["comp_aux_num"] for e in entries for l in e["lines"]} == {"", "DUP", "MAR"}
 
 
+def test_numbered_entries_whose_gaps_cancel_out_are_not_merged(client, dossier):
+    text = (
+        "Date;N° écriture;Pièce;Compte;Débit;Crédit\n31/03/2025;1;A;641000;100,00;\n31/03/2025;1;A;421000;;90,00\n"
+        "31/03/2025;2;B;641000;50,00;\n31/03/2025;2;B;421000;;60,00\n"
+    )
+    assert any("Écriture(s) 1, 2" in p for p in _preview(client, dossier, text)["problems"])
+    assert _send(client, dossier, "import", text).status_code == 400
+    # Sans numéro d'écriture, la pièce seule ne sépare pas : l'utilisateur est prévenu de la réunion
+    seen = _preview(client, dossier, text, header_row=0, columns={"date": 0, "piece": 2, "account": 3, "debit": 4, "credit": 5})
+    assert seen["problems"] == [] and len(seen["entries"]) == 1
+    assert any("réunies" in w for w in seen["warnings"])
+
+
 def test_xlsx_with_title_lines_totals_and_no_date(client, dossier):
     raw = _xlsx(
         ("Synthèse", [["Bulletins", 2]]),

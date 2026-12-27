@@ -310,23 +310,38 @@ def _gap(lines: List[dict]) -> Decimal:
     return sum((l["debit"] - l["credit"] for l in lines), Decimal(0))
 
 
-def _split_entries(lines: List[dict]) -> List[List[dict]]:
-    """Une écriture par date, ou par numéro d'écriture ou de pièce si chacune est équilibrée."""
+def _split_entries(lines: List[dict]) -> Tuple[List[List[dict]], List[str], List[str]]:
+    """
+    Écritures du fichier, problèmes et avertissements. Une écriture par date et par numéro d'écriture, ou de pièce si
+    chaque pièce est équilibrée.
+
+    Deux écritures numérotées dont les écarts se compensent ne sont pas réunies : ce serait cacher une erreur du fichier.
+    """
     by_day: Dict[date, List[dict]] = defaultdict(list)
     for line in lines:
         by_day[line["day"]].append(line)
-    entries = []
+    entries, problems, warnings = [], [], []
     for day in sorted(by_day):
-        for key in ("entry_num", "piece"):
-            groups: Dict[str, List[dict]] = defaultdict(list)
-            for line in by_day[day]:
-                groups[line[key]].append(line)
-            if len(groups) > 1 and not any(_gap(g) for g in groups.values()):
-                entries.extend(groups.values())
-                break
+        numbered, pieces = defaultdict(list), defaultdict(list)
+        for line in by_day[day]:
+            numbered[line["entry_num"]].append(line)
+            pieces[line["piece"]].append(line)
+        # Certains modèles de Silae numérotent chaque ligne : ce n'est pas un numéro d'écriture
+        if len(numbered) > 1 and any(len(g) > 1 for g in numbered.values()):
+            entries.extend(numbered.values())
+            wrong = [num or "sans numéro" for num, group in numbered.items() if _gap(group)]
+            if wrong and not _gap(by_day[day]):
+                problems.append(
+                    f"Écriture(s) {', '.join(wrong[:5])} du {day:%d/%m/%Y} déséquilibrée(s), même si le total du jour est juste. "
+                    "Si cette colonne n'est pas un numéro d'écriture, mettez « Aucune » dans Colonnes du fichier."
+                )
+        elif len(pieces) > 1 and not any(_gap(g) for g in pieces.values()):
+            entries.extend(pieces.values())
         else:
             entries.append(by_day[day])
-    return entries
+            if len(pieces) > 1:
+                warnings.append(f"Le {day:%d/%m/%Y}, les pièces ne s'équilibrent pas une à une : elles sont réunies en une seule écriture.")
+    return entries, problems, warnings
 
 
 def _one_line_per_account(lines: List[dict]) -> List[dict]:
@@ -491,7 +506,10 @@ def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, opti
         warnings.append("Ni compte 641 ni compte 421 : vérifiez que ce fichier est bien celui des écritures de paie.")
 
     ready = []
-    for group in _split_entries([l for l in lines if l["day"]]):
+    groups, split_problems, split_warnings = _split_entries([l for l in lines if l["day"]])
+    problems += split_problems
+    warnings += split_warnings
+    for group in groups:
         day = group[0]["day"]
         labels, pieces = {l["label"] for l in group}, {l["piece"] for l in group}
         label = labels.pop() if len(labels) == 1 else ""
