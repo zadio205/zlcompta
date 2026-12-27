@@ -12,7 +12,6 @@ Inclut :
 - État de rapprochement bancaire filtré par exercice et dédupliqué par IBAN normalisé
 """
 import base64
-import csv
 import hashlib
 import hmac
 import io
@@ -43,7 +42,9 @@ from ..models import (
 )
 from ..schemas import JournalEntryCreate
 from .accounting import apply_lettrage, compute_trial_balance, create_journal_entry, unlettrage_lines
+from .bank_file import read_bank_file
 from .cabinet import is_demo_company
+from .file_import import FileOptions, refuse_problems
 from .imports_mass import decode_fec_bytes
 from .paf import append_audit_block
 
@@ -536,11 +537,6 @@ def _parse_tabular_rows(rows: List[List[str]], source_channel: str, format_label
     }
 
 
-def _norm_header(raw: str) -> str:
-    text = unicodedata.normalize("NFKD", str(raw or "").strip().lower())
-    return re.sub(r"[^a-z]+", " ", "".join(ch for ch in text if not unicodedata.combining(ch))).strip()
-
-
 def parse_statement_date(raw: str) -> Optional[date]:
     """Date d'un relevé, au format français ou ISO. None si elle est illisible, jamais la date du jour."""
     text = str(raw or "").strip()[:10].strip()
@@ -574,77 +570,13 @@ def parse_statement_cents(raw: str) -> Optional[int]:
     return -abs(cents) if negative else cents
 
 
-_CSV_DATE = ("date operation", "date comptable", "date de comptabilisation", "date d operation", "date", "booking date", "date valeur", "date de valeur")
-_CSV_LABEL = ("libelle", "label", "libelle operation", "libelle de l operation", "libelle simplifie", "description", "operation", "nature de l operation", "details")
-_CSV_AMOUNT = ("montant", "amount", "montant eur", "montant euros", "montant en euros", "montant en eur", "montant de l operation")
-_CSV_DEBIT = ("debit", "debit eur", "debit euros", "montant debit", "debit en euros")
-_CSV_CREDIT = ("credit", "credit eur", "credit euros", "montant credit", "credit en euros")
-
-
-def parse_csv_statement(content: str) -> Tuple[List[dict], dict]:
-    """
-    Parse un relevé CSV français : séparateur, lignes d'en-tête de la banque et colonnes Débit / Crédit reconnus.
-    Une date ou un montant illisible arrête l'import, plutôt que d'inventer une valeur.
-    """
-    def pick(headers: List[str], names: tuple) -> Optional[int]:
-        return next((headers.index(n) for n in names if n in headers), None)
-
-    lines = content.lstrip("\ufeff").splitlines()
-    layout = None
-    for idx, line in enumerate(lines[:40]):
-        for sep in (";", "\t", ","):
-            headers = [_norm_header(h) for h in next(csv.reader([line], delimiter=sep), [])]
-            cols = {k: pick(headers, names) for k, names in (
-                ("date", _CSV_DATE), ("label", _CSV_LABEL), ("amount", _CSV_AMOUNT), ("debit", _CSV_DEBIT), ("credit", _CSV_CREDIT)
-            )}
-            if cols["date"] is not None and (cols["amount"] is not None or cols["debit"] is not None or cols["credit"] is not None):
-                layout = (idx, sep, cols)
-                break
-        if layout:
-            break
-    if not layout:
-        raise HTTPException(
-            status_code=400,
-            detail="Relevé CSV non reconnu : il faut une colonne Date, une colonne Libellé et une colonne Montant (ou Débit et Crédit).",
-        )
-    header_idx, sep, cols = layout
-
-    txs = []
-    errors = []
-    reader = csv.reader(lines[header_idx + 1:], delimiter=sep)
-    for row in reader:
-        def cell(name: str) -> str:
-            pos = cols[name]
-            return row[pos].strip() if pos is not None and pos < len(row) else ""
-
-        line_no = header_idx + 1 + reader.line_num
-        if not any(c.strip() for c in row) or _norm_header(row[0]).startswith(("solde", "total")):
-            continue
-        booking = parse_statement_date(cell("date"))
-        if cell("amount"):
-            cents = parse_statement_cents(cell("amount"))
-        else:
-            debit = parse_statement_cents(cell("debit")) if cell("debit") else 0
-            credit = parse_statement_cents(cell("credit")) if cell("credit") else 0
-            has_value = bool(cell("debit") or cell("credit"))
-            cents = abs(credit) - abs(debit) if has_value and debit is not None and credit is not None else None
-        if booking is None or cents is None:
-            errors.append(f"ligne {line_no} ({'date' if booking is None else 'montant'} illisible)")
-            continue
-        txs.append({
-            "external_id": f"CSV-{booking.isoformat()}-{cents}-{len(txs)}",
-            "booking_date": booking,
-            "value_date": booking,
-            "label": (cell("label") or "Opération CSV")[:290],
-            "amount_cents": cents,
-            "currency": "EUR",
-            "source_channel": "CSV",
-        })
-    if errors:
-        more = f" et {len(errors) - 5} autres" if len(errors) > 5 else ""
-        raise HTTPException(status_code=400, detail=f"Aucun mouvement importé : {', '.join(errors[:5])}{more}. Corrigez le fichier puis recommencez.")
-    sum_tx = sum(t["amount_cents"] for t in txs)
-    return txs, {"format": "CSV", "count": len(txs), "sum_movements_eur": round(sum_tx / 100.0, 2), "balance_check_ok": True}
+def read_csv_statement(raw: bytes, options: FileOptions) -> Tuple[List[dict], dict]:
+    """Relevé TXT ou CSV. Une date ou un montant illisible arrête l'import, plutôt que d'inventer une valeur."""
+    preview, txs = read_bank_file(raw, options)
+    refuse_problems(preview)
+    return txs, {
+        "format": "CSV", "count": len(txs), "sum_movements_eur": preview["total"], "balance_check_ok": True, "warnings": preview["warnings"],
+    }
 
 
 def parse_xlsx_statement(file_bytes: bytes) -> Tuple[List[dict], dict]:
@@ -721,7 +653,7 @@ def parse_ofx_statement(content: str) -> Tuple[List[dict], dict]:
     }
 
 
-def detect_and_parse_bank_statement(file_bytes: bytes, filename: str, format_type: str = "AUTO") -> Tuple[List[dict], dict]:
+def detect_bank_format(file_bytes: bytes, filename: str, format_type: str = "AUTO") -> str:
     if not file_bytes:
         raise HTTPException(status_code=400, detail="Fichier de relevé bancaire vide.")
     fmt = (format_type or "AUTO").strip().upper()
@@ -743,9 +675,17 @@ def detect_and_parse_bank_statement(file_bytes: bytes, filename: str, format_typ
                 fmt = "CFONB120"
             else:
                 fmt = "CSV"
+    return fmt
 
+
+def detect_and_parse_bank_statement(
+    file_bytes: bytes, filename: str, format_type: str = "AUTO", options: Optional[FileOptions] = None
+) -> Tuple[List[dict], dict]:
+    fmt = detect_bank_format(file_bytes, filename, format_type)
     if fmt == "XLSX":
         return parse_xlsx_statement(file_bytes)
+    if fmt == "CSV":
+        return read_csv_statement(file_bytes, options or FileOptions())
     text = decode_bank_bytes(file_bytes)
     if fmt == "CFONB120":
         return parse_cfonb120(text)
@@ -755,8 +695,6 @@ def detect_and_parse_bank_statement(file_bytes: bytes, filename: str, format_typ
         return parse_mt940(text)
     if fmt in ("OFX", "QFX"):
         return parse_ofx_statement(text)
-    if fmt == "CSV":
-        return parse_csv_statement(text)
     raise HTTPException(status_code=400, detail=f"Format de relevé non supporté : {format_type}.")
 
 
@@ -913,6 +851,51 @@ def _ensure_account(db: Session, company_id: int, number: str, label: str, categ
         db.flush()
 
 
+def _with_duplicates(db: Session, company_id: int, iban: str, txs: List[dict], bank_account: str) -> List[Tuple[dict, str, bool]]:
+    """Chaque mouvement, son empreinte, et s'il est déjà en base."""
+    norm_iban = normalize_iban(iban)
+    seen: Dict[str, int] = {}
+    hashed = []
+    for t in txs:
+        raw_key = f"{norm_iban}|{t['booking_date'].isoformat()}|{t['amount_cents']}|{t.get('currency', 'EUR')}|{t['label'][:30].upper()}"
+        if bank_account != "512000":
+            raw_key += f"|{bank_account}"
+        # Deux mouvements identiques le même jour (deux péages, deux retraits) sont tous deux gardés
+        seen[raw_key] = seen.get(raw_key, 0) + 1
+        if seen[raw_key] > 1:
+            raw_key += f"|#{seen[raw_key]}"
+        hashed.append((t, hashlib.sha256(raw_key.encode("utf-8")).hexdigest()))
+    known = {h for (h,) in db.query(BankTransaction.dedup_hash).filter(BankTransaction.company_id == company_id)}
+    return [(t, h, h in known) for t, h in hashed]
+
+
+def statement_target(db: Session, company_id: int, connection_id: Optional[int]) -> Tuple[Optional[BankConnection], str]:
+    """Connexion bancaire visée par un relevé, et son IBAN : il entre dans la recherche des doublons."""
+    if connection_id is not None:
+        target = db.query(BankConnection).filter(BankConnection.id == connection_id, BankConnection.company_id == company_id).first()
+        if not target:
+            raise HTTPException(status_code=404, detail="Connexion bancaire cible introuvable.")
+    else:
+        conns = db.query(BankConnection).filter(BankConnection.company_id == company_id).all()
+        target = conns[0] if len(conns) == 1 else None
+    company = db.query(Company).filter(Company.id == company_id).first()
+    return target, normalize_iban(target.iban if target else (company.iban if company else ""))
+
+
+def preview_statement_file(
+    db: Session, company_id: int, raw: bytes, options: FileOptions, bank_account: str = "512000", connection_id: Optional[int] = None
+) -> dict:
+    """Aperçu d'un relevé TXT ou CSV, doublons compris, sans rien enregistrer."""
+    preview, txs = read_bank_file(raw, options)
+    if not preview["problems"]:
+        _target, iban = statement_target(db, company_id, connection_id)
+        known = [exists for _t, _h, exists in _with_duplicates(db, company_id, iban, txs, bank_account)]
+        preview["duplicates"] = sum(known)
+        for row, exists in zip(preview["rows"], known):
+            row["duplicate"] = exists
+    return preview
+
+
 def ingest_bank_transactions(
     db: Session,
     company_id: int,
@@ -922,24 +905,9 @@ def ingest_bank_transactions(
     bank_account: str = "512000",
 ) -> dict:
     rules = db.query(BankRule).filter(BankRule.company_id == company_id).all()
-    norm_iban = normalize_iban(iban)
     inserted = 0
     skipped = 0
-    seen: Dict[str, int] = {}
-    for t in txs:
-        raw_key = f"{norm_iban}|{t['booking_date'].isoformat()}|{t['amount_cents']}|{t.get('currency', 'EUR')}|{t['label'][:30].upper()}"
-        if bank_account != "512000":
-            raw_key += f"|{bank_account}"
-        # Deux mouvements identiques le même jour (deux péages, deux retraits) sont tous deux gardés
-        seen[raw_key] = seen.get(raw_key, 0) + 1
-        if seen[raw_key] > 1:
-            raw_key += f"|#{seen[raw_key]}"
-        dedup = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
-        exists = (
-            db.query(BankTransaction)
-            .filter(BankTransaction.company_id == company_id, BankTransaction.dedup_hash == dedup)
-            .first()
-        )
+    for t, dedup, exists in _with_duplicates(db, company_id, iban, txs, bank_account):
         if exists:
             skipped += 1
             continue

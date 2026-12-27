@@ -1,4 +1,4 @@
-import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, DirectoryCompany, EntriesPage, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ReturnContact, ReturnKind, ReturnRow, ServerAccount, Subscription, TaxOfficeDirectory, ThirdPartyReturn, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
+import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, DirectoryCompany, EntriesPage, FileImportOptions, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ReturnContact, ReturnKind, ReturnRow, ServerAccount, Subscription, TaxOfficeDirectory, ThirdPartyReturn, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
 import type { ActivationStep, Invitation, InvitationPreview, MySpace, PortalCabinet } from '../types'
 
 const API_BASE =
@@ -76,6 +76,13 @@ export async function downloadBlobFromUrl(url: string, fallbackFilename: string,
   link.click()
   link.remove()
   setTimeout(() => URL.revokeObjectURL(blobUrl), 5000)
+}
+
+const fileWithOptions = (file: File, options: object) => {
+  const fd = new FormData()
+  fd.append('file', file)
+  fd.append('options', JSON.stringify(options))
+  return fd
 }
 
 export const api = {
@@ -372,11 +379,8 @@ export const api = {
     link.remove()
     setTimeout(() => URL.revokeObjectURL(blobUrl), 5000)
   },
-  importAssetsFile: (companyId: number, file: File) => {
-    const fd = new FormData()
-    fd.append('file', file)
-    return request<any>(`/companies/${companyId}/assets/import-file`, { method: 'POST', body: fd })
-  },
+  assetsFile: <T>(action: 'preview' | 'import', companyId: number, file: File, options: FileImportOptions) =>
+    request<T>(`/companies/${companyId}/assets/${action}-file`, { method: 'POST', body: fileWithOptions(file, options) }),
 
   // Banking (Powens & EBICS jedeclare)
   getBankingState: (companyId: number, fyId: number, includeAllYears = false) =>
@@ -398,13 +402,13 @@ export const api = {
     request<any>(`/companies/${companyId}/banking/connections/${connId}/sync`, { method: 'POST' }),
   unreconcileBankTx: (companyId: number, txId: number) =>
     request<any>(`/companies/${companyId}/banking/transactions/${txId}/unreconcile`, { method: 'POST' }),
-  importBankStatement: (companyId: number, formatType: string, file: File, bankAccount = '512000', connectionId?: number) => {
-    const fd = new FormData()
-    fd.append('file', file)
+  bankStatement: <T>(
+    action: 'preview' | 'import', companyId: number, formatType: string, file: File, bankAccount = '512000', connectionId?: number, options: FileImportOptions = {}
+  ) => {
     const connQ = connectionId ? `&connection_id=${connectionId}` : ''
-    return request<any>(`/companies/${companyId}/banking/import-statement?format_type=${formatType}&bank_account=${encodeURIComponent(bankAccount)}${connQ}`, {
+    return request<T>(`/companies/${companyId}/banking/${action}-statement?format_type=${formatType}&bank_account=${encodeURIComponent(bankAccount)}${connQ}`, {
       method: 'POST',
-      body: fd,
+      body: fileWithOptions(file, options),
     })
   },
   downloadBankReconciliationPdf: async (companyId: number, fyId: number) => {
@@ -739,12 +743,8 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/pay`, { method: 'PATCH' }),
   getConsolidation: (millesime: number, intercompanyElim: number) =>
     request<any>(`/v3/consolidation?millesime=${millesime}&intercompany_elim=${intercompanyElim}`),
-  payrollFile: <T>(action: 'preview' | 'import', companyId: number, fyId: number, file: File, options: PayrollFileOptions) => {
-    const fd = new FormData()
-    fd.append('file', file)
-    fd.append('options', JSON.stringify(options))
-    return request<T>(`/companies/${companyId}/v3/payroll-file/${action}?fiscal_year_id=${fyId}`, { method: 'POST', body: fd })
-  },
+  payrollFile: <T>(action: 'preview' | 'import', companyId: number, fyId: number, file: File, options: PayrollFileOptions) =>
+    request<T>(`/companies/${companyId}/v3/payroll-file/${action}?fiscal_year_id=${fyId}`, { method: 'POST', body: fileWithOptions(file, options) }),
   previewFec: (
     file: File,
     options?: {

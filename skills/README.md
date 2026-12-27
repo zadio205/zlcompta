@@ -20,9 +20,12 @@ le [connecteur IA](../docs/MCP.md). Le skill décrit la méthode, ZLCompta fait 
 | [`zlcompta-fec`](zlcompta-fec/SKILL.md) | Dire si le FEC peut être remis, et quoi corriger | lecture |
 | [`zlcompta-liasse`](zlcompta-liasse/SKILL.md) | Relire la liasse, du résultat comptable au résultat fiscal et à l'impôt | saisie (lecture pour une relecture) |
 | [`zlcompta-crm`](zlcompta-crm/SKILL.md) | Revue du pipeline du cabinet et prochaines actions | révision |
+| [`zlcompta-import-paie`](zlcompta-import-paie/SKILL.md) | Adapter et importer un fichier de paie TXT ou CSV de tout logiciel | saisie |
+| [`zlcompta-import-immobilisations`](zlcompta-import-immobilisations/SKILL.md) | Adapter et importer un fichier d'immobilisations, colonnes absentes comprises | saisie |
+| [`zlcompta-import-banque`](zlcompta-import-banque/SKILL.md) | Adapter et importer un relevé TXT ou CSV de toute banque | saisie |
 | [`zlcompta-controle-cloture`](zlcompta-controle-cloture/SKILL.md) | Dire si le dossier est prêt à clôturer, sans rien modifier | lecture |
 
-Pas de skill pour la télétransmission EDI et la paie : le connecteur n'a pas d'outil pour ces missions.
+Pas de skill pour la télétransmission EDI ni pour le calcul des bulletins : le connecteur n'a pas d'outil pour ces missions.
 
 ## Installer
 

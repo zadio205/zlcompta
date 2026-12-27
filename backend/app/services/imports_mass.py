@@ -1340,7 +1340,7 @@ def mass_reclassify_account(
     return {"reclassified_lines": len(lines), "from_account": from_account, "to_account": to_account}
 
 
-def _default_asset_life_years(acc_num: str) -> int:
+def default_asset_life_years(acc_num: str) -> int:
     if acc_num.startswith(("205", "208", "2183")):
         return 3
     if acc_num.startswith(("215", "2182")):
@@ -1413,7 +1413,7 @@ def detect_fec_post_import_suggestions(db: Session, company_id: int, fiscal_year
                 "expense_account": "681110" if acc.startswith("20") else "681120",
                 "acquisition_date": str(entry.ecriture_date),
                 "acquisition_value": val,
-                "useful_life_years": _default_asset_life_years(acc),
+                "useful_life_years": default_asset_life_years(acc),
                 "method": "LINEAIRE",
                 "piece_ref": entry.piece_ref or "",
             })

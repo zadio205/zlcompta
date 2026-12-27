@@ -302,6 +302,42 @@ def test_new_writes_refused_on_closed_year(mcp):
     assert _ok(s.call("verifier_piste_audit", company_id=s.cid))["verification"]["is_intact"]
 
 
+def test_import_skills_scenarios(mcp):
+    """Un fichier incomplet s'analyse sans rien écrire, se complète par réglages, puis s'importe une seule fois."""
+    s = mcp
+    base = dict(company_id=s.cid)
+
+    def adapt(kind, content, settings, **extra):
+        call = dict(base, type_fichier=kind, contenu=content, **extra)
+        first = _ok(s.call("analyser_fichier_import", **call))
+        assert not first["pret_a_importer"] and first["valeurs_ajoutees"]
+        ok, err = s.call("importer_fichier", **call)
+        assert not ok and "date" in err  # une date ne s'invente pas
+        call["reglages"] = settings
+        ready = _ok(s.call("analyser_fichier_import", **call))
+        assert ready["pret_a_importer"], ready["problemes"]
+        return ready, call
+
+    ready, call = adapt("PAIE", "Compte;Débit;Crédit\n641000;1234,00;\n421000;;1234,00\n", {"valeurs_par_defaut": {"date": "2025-10-31", "label": "Paie d'octobre"}}, fiscal_year_id=s.fid)
+    done = _ok(s.call("importer_fichier", **call))
+    entry = _ok(s.call("detail_ecriture", company_id=s.cid, ecriture_id=done["ecritures"][0]["id"]))
+    assert entry["statut"] == "OUVERTE" and entry["date"] == "2025-10-31" and entry["lignes"][0]["libelle"] == "Paie d'octobre"
+    _refused(s.call("importer_fichier", **call), "déjà enregistrée")
+    _refused(s.call("analyser_fichier_import", company_id=s.cid, type_fichier="PAIE", contenu="a;b\n1;2"), "fiscal_year_id")
+
+    ready, call = adapt("IMMOBILISATIONS", "Bien;Prix HT\nServeur d'import;4000\n", {"valeurs_par_defaut": {"date": "2025-10-01", "years": "4"}})
+    assert ready["lignes"][0]["values"]["years"] == "4 ans" and ready["nombre"] == 1
+    assert _ok(s.call("importer_fichier", **call))["creees"] == 1
+    assert _ok(s.call("importer_fichier", **call))["deja_au_fichier"] == 1
+
+    ready, call = adapt("BANQUE", "Libellé;Montant\nVIR IMPORT;77,00\nPRLV IMPORT;-7,00\n", {"valeurs_par_defaut": {"date": "2025-10-05"}})
+    assert ready["total"] == 70
+    assert _ok(s.call("importer_fichier", **call))["ajoutees"] == 2
+    assert _ok(s.call("importer_fichier", **call))["deja_importees"] == 2
+    _refused(s.call("analyser_fichier_import", **dict(call, compte_banque="606000")), "512")
+    assert _ok(s.call("verifier_piste_audit", company_id=s.cid))["verification"]["is_intact"]
+
+
 def test_fec_skill_scenario(mcp):
     """Aucune nature d'anomalie n'est masquée par le nombre de brouillards."""
     s = mcp

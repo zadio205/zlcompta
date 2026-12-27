@@ -19,7 +19,8 @@ import {
   Zap,
 } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
-import { Company, FiscalYear } from '../types'
+import { FileImportPanel } from '../components/imports/FileImportPanel'
+import { Company, FileImportOptions, FileImportPreview, FiscalYear } from '../types'
 import { FRENCH_TVA_RATES, formatTvaRate, parseTvaRate } from '../utils/tvaRates'
 
 interface Props {
@@ -65,6 +66,7 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
   const [connPowensAccountId, setConnPowensAccountId] = useState('')
   const [connWebhookSecret, setConnWebhookSecret] = useState('')
   const [oauthCodes, setOauthCodes] = useState<Record<number, string>>({})
+  const [importFile, setImportFile] = useState<{ file: File; key: number } | null>(null)
   const [lastImportReport, setLastImportReport] = useState<any | null>(null)
 
   const notify = (text: string, type: 'ok' | 'err' = 'ok') => {
@@ -194,17 +196,25 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
     }
   }
 
+  const account = bankAccount.trim() || '512000'
+  const connection = importConnId ? parseInt(importConnId, 10) : undefined
+
+  const importStatement = async (f: File, options?: FileImportOptions) => {
+    const res = await api.bankStatement<any>('import', company.id, fmtType, f, account, connection, options)
+    setLastImportReport({ ...res.report, inserted: res.inserted, skipped_duplicates: res.skipped_duplicates, filename: f.name })
+    notify(`Import ${res.report.format} : ${res.inserted} ligne(s) ajoutée(s), ${res.skipped_duplicates} doublon(s) ignoré(s).`)
+    load()
+  }
+
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
     e.target.value = '' // permet de choisir à nouveau le même fichier corrigé
     if (!f) return
     setMsg('')
     try {
-      const cid = importConnId ? parseInt(importConnId, 10) : undefined
-      const res = await api.importBankStatement(company.id, fmtType, f, bankAccount.trim() || '512000', cid)
-      setLastImportReport({ ...res.report, inserted: res.inserted, skipped_duplicates: res.skipped_duplicates, filename: f.name })
-      notify(`Import ${res.report.format} : ${res.inserted} ligne(s) ajoutée(s), ${res.skipped_duplicates} doublon(s) ignoré(s).`)
-      load()
+      const { preview } = await api.bankStatement<{ preview: FileImportPreview | null }>('preview', company.id, fmtType, f, account, connection)
+      if (preview) setImportFile({ file: f, key: Date.now() }) // TXT ou CSV : colonnes à contrôler avant l'import
+      else await importStatement(f)
     } catch (err: any) {
       notify(err.message, 'err')
     }
@@ -891,7 +901,7 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs font-semibold">
                 <Upload className="w-4 h-4 text-pistache-600" />
-                Import de relevé bancaire (Détection auto, CFONB 120, CAMT.053, MT940, OFX/QFX, CSV FR, Excel .xlsx) :
+                Import de relevé bancaire (Détection auto, CFONB 120, CAMT.053, MT940, OFX/QFX, TXT ou CSV de toute banque, Excel .xlsx) :
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex items-center gap-1.5 text-xs">
@@ -933,7 +943,7 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
                   <option value="CAMT053">CAMT.053 (ISO 20022 XML)</option>
                   <option value="MT940">MT940 (SWIFT)</option>
                   <option value="OFX">OFX / QFX</option>
-                  <option value="CSV">CSV bancaire (FR / Débit-Crédit)</option>
+                  <option value="CSV">TXT ou CSV bancaire</option>
                   <option value="XLSX">Excel (.xlsx)</option>
                 </select>
                 <label className="px-3.5 py-1.5 rounded-xl bg-[#14291a] text-white text-xs font-semibold cursor-pointer">
@@ -947,6 +957,22 @@ export const BanquePage: React.FC<Props> = ({ company, fy }) => {
                 </label>
               </div>
             </div>
+
+            {importFile && (
+              <FileImportPanel
+                key={`${importFile.key}-${account}-${importConnId}`} // un autre compte change les doublons
+                title="Import du relevé"
+                file={importFile.file}
+                memory="zl-banque-colonnes"
+                noun={['opération', 'opérations']}
+                onPreview={async (options) => {
+                  const res = await api.bankStatement<{ preview: FileImportPreview }>('preview', company.id, 'CSV', importFile.file, account, connection, options)
+                  return res.preview
+                }}
+                onImport={(options) => importStatement(importFile.file, options)}
+                onClose={() => setImportFile(null)}
+              />
+            )}
 
             {lastImportReport && (
               <div className="p-3 rounded-xl bg-[#f5f8f1] dark:bg-forest-800 border border-[#dce6d2] text-xs flex flex-wrap items-center gap-4">

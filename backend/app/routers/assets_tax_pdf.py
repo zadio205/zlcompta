@@ -10,7 +10,7 @@ Router consolidé ZLCompta v2 :
 import re
 from datetime import date
 from typing import Optional
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from ..cerfa_editions import filing_edition
@@ -19,12 +19,11 @@ from ..auth.context import current_user
 from ..models import Company, FacturXInvoice, FiscalYear, FixedAsset, LocalUser, TaxFormAdjustment
 from ..schemas import ApiModel, FacturXImportXMLRequest, FixedAssetUpdate
 from ..services.accounting import compute_financial_statements, compute_general_ledger, compute_trial_balance
+from ..services.asset_file import assets_csv_template, import_assets_file, preview_assets_file
 from ..services.assets import (
     derive_depreciation_account,
     dispose_fixed_asset,
-    generate_assets_csv_template,
     get_assets_full_overview,
-    import_assets_from_tabular_file,
     is_non_depreciable_account,
 )
 from ..services.cerfa_officiel import render_official_forms
@@ -32,6 +31,7 @@ from ..services.closing import allocate_result, check_pre_closing, close_fiscal_
 from ..services.continuous import run_auto_depreciation
 from ..services.edi import build_tva_pdf, compute_liasse_fiscale
 from ..services.cii import InvalidInvoice, parse_cii
+from ..services.file_import import parse_options
 from ..services.facturx import import_facturx_xml, import_warnings
 from ..services.pdf_engine import _eur, build_facturx_hybrid_pdf, build_table_pdf, extract_facturx_from_pdf
 from ..services.tax_forms import compute_all_tax_forms, get_or_create_adjustment
@@ -180,7 +180,7 @@ def assets_overview(company_id: int, fiscal_year_id: int = Query(...), db: Sessi
 
 @router.get("/companies/{company_id}/assets/import-template")
 def assets_import_template(company_id: int):
-    csv_bytes = generate_assets_csv_template()
+    csv_bytes = assets_csv_template()
     return Response(
         content=csv_bytes,
         media_type="text/csv; charset=utf-8",
@@ -188,14 +188,14 @@ def assets_import_template(company_id: int):
     )
 
 
+@router.post("/companies/{company_id}/assets/preview-file")
+def assets_preview_file(company_id: int, file: UploadFile = File(...), options: str = Form("{}"), db: Session = Depends(get_db)):
+    return preview_assets_file(db, company_id, file.file.read(), parse_options(options))
+
+
 @router.post("/companies/{company_id}/assets/import-file")
-async def assets_import_file(
-    company_id: int,
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-):
-    raw = await file.read()
-    return import_assets_from_tabular_file(db, company_id, raw, file.filename or "immobilisations.csv")
+def assets_import_file(company_id: int, file: UploadFile = File(...), options: str = Form("{}"), db: Session = Depends(get_db)):
+    return import_assets_file(db, company_id, file.file.read(), parse_options(options))
 
 
 @router.post("/companies/{company_id}/assets/book-depreciations")

@@ -93,6 +93,7 @@ publique, servie **à la racine d'un sous-domaine** (ex. `https://mcp.moncabinet
 | lecture | `lister_pieces` | Pièces GED + résumé OCR |
 | lecture | `dossier_revision`, `feuille_travail_compte` | Dossier de travail, cycles, feuille par compte/tiers |
 | lecture | `immobilisations` | Biens, dotations à passer, rapprochement 20/21/28/681/145 |
+| lecture | `analyser_fichier_import` | Aperçu d'un fichier TXT ou CSV de paie, d'immobilisations ou de banque : colonnes, valeurs par défaut, problèmes |
 | lecture | `emprunts` | Échéances, capital restant dû, intérêts courus, écart avec le 164 |
 | lecture | `credits_bails` | Loyers, engagements restants, écart avec le 612 |
 | lecture | `controler_fec` | Rapport de contrôle du FEC (sans le fichier) |
@@ -109,6 +110,7 @@ publique, servie **à la racine d'un sous-domaine** (ex. `https://mcp.moncabinet
 | saisie | `rattacher_piece` | Rattache une pièce GED à l'écriture qu'elle justifie |
 | saisie | `lettrer`, `delettrer` | Lettrage / délettrage |
 | saisie | `rapprocher_operation_bancaire` | Comptabilise une opération bancaire importée (journal BQ) |
+| saisie | `importer_fichier` | Enregistre ce fichier avec les mêmes réglages : tout ou rien, sans doublon |
 | saisie | `creer_immobilisation` | Fiche d'un bien déjà comptabilisé, sans écriture |
 | saisie | `comptabiliser_dotations` | Dotations manquantes de l'exercice, en brouillard, une seule fois |
 | saisie | `comptabiliser_echeances_emprunt`, `comptabiliser_icne` | Échéances et intérêts courus d'un emprunt, en brouillard |

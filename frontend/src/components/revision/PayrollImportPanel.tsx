@@ -2,7 +2,11 @@ import React, { useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, Loader2, Upload, Users } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
 import type { Company, FiscalYear, PayrollColumn, PayrollFileOptions, PayrollFilePreview, PayrollFileResult } from '../../types'
+import { fileShape, recallColumns, rememberColumns } from '../../utils/columnMemory'
 import { ignoreSecondClick } from '../../utils/doubleClick'
+import { AddedValues } from '../imports/AddedValues'
+import { FileColumns } from '../imports/FileColumns'
+import { box, field } from '../imports/styles'
 
 const COLUMNS: [PayrollColumn, string][] = [
   ['account', 'Compte'],
@@ -19,24 +23,9 @@ const COLUMNS: [PayrollColumn, string][] = [
   ['aux', 'Compte auxiliaire'],
 ]
 
-const field = 'px-2.5 py-1.5 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-950 text-xs'
-const box = 'p-3.5 rounded-xl bg-[#f6f9f2] dark:bg-forest-800/70 border border-[#dce6d2] dark:border-forest-700 text-xs'
-/** Règle graduée : 1, 11, 21… au-dessus du caractère de ce rang. */
-const ruler = (length: number) => Array.from({ length: Math.ceil(length / 10) }, (_, i) => String(i * 10 + 1).padEnd(10, '·')).join('')
 const frDate = (iso: string) => iso.split('-').reverse().join('/')
 
-// Un export garde ses colonnes d'un mois à l'autre : celles indiquées à la main sont retenues sur ce poste
 const MEMORY = 'zl-paie-colonnes'
-// Première lecture d'un fichier aux colonnes inconnues : sa forme, plutôt que son contenu qui change chaque mois
-const signature = (p: PayrollFilePreview) => [...p.sample.map((r) => r.length), 'x', ...p.raw_lines.map((l) => l.length)].join('-')
-type Layout = Pick<PayrollFileOptions, 'header_row' | 'columns' | 'cuts' | 'cents'>
-const readMemory = (): Record<string, Layout> => {
-  try {
-    return JSON.parse(localStorage.getItem(MEMORY) || '{}') || {}
-  } catch {
-    return {}
-  }
-}
 
 interface Props {
   company: Company
@@ -64,8 +53,8 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
       const res = await api.payrollFile<PayrollFilePreview>('preview', company.id, fy.id, target, next)
       if (mine !== latest.current) return
       if (!next.columns && !next.cuts && !next.cents) {
-        shape.current = res.recognised && !res.guessed ? '' : signature(res)
-        const known = shape.current ? readMemory()[shape.current] : undefined
+        shape.current = res.recognised && !res.guessed ? '' : fileShape(res)
+        const known = recallColumns(MEMORY, shape.current)
         setRemembered(!!known)
         if (known) return await check(target, { ...next, ...known })
       }
@@ -93,14 +82,6 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
     if (file) void check(file, { ...options, ...patch })
   }
 
-  const setColumn = (role: PayrollColumn, value: string) => {
-    if (!preview) return
-    const columns = { ...preview.columns }
-    if (value === '') delete columns[role]
-    else columns[role] = Number(value)
-    change({ columns, header_row: preview.header_row })
-  }
-
   const run = async () => {
     if (!file || !preview || busy) return
     setBusy('IMPORT')
@@ -112,12 +93,7 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
         create_accounts: true, // les comptes à créer sont affichés au-dessus du bouton
       })
       if (shape.current && (options.columns || options.cuts || options.cents)) {
-        const layout: Layout = { header_row: preview.header_row, columns: preview.columns, cuts: options.cuts, cents: options.cents }
-        try {
-          localStorage.setItem(MEMORY, JSON.stringify({ ...readMemory(), [shape.current]: layout }))
-        } catch {
-          // stockage indisponible : les colonnes seront à indiquer de nouveau
-        }
+        rememberColumns(MEMORY, shape.current, { header_row: preview.header_row, columns: preview.columns, cuts: options.cuts, cents: options.cents })
       }
       setResult(res)
       setPreview(null)
@@ -131,8 +107,9 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
   }
 
   const toCreate = preview?.accounts.filter((a) => !a.exists) || []
-  const width = Math.max(0, ...(preview?.sample.map((r) => r.length) || []))
-  const columnName = (i: number) => (preview && preview.header_row >= 0 && preview.sample[0]?.[i]) || `Colonne ${i + 1}`
+
+  // Les choix en cours de contrôle comptent déjà : le suivant s'y ajoute au lieu de les effacer
+  const shown = preview && { ...preview, columns: options.columns ?? preview.columns, header_row: options.header_row ?? preview.header_row }
 
   return (
     <section aria-labelledby="titre-paie" className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 space-y-4">
@@ -199,12 +176,6 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
                 ))}
               </select>
             </label>
-            {preview.needs_date && (
-              <label>
-                <span className="block font-semibold mb-1">Date de l'écriture</span>
-                <input type="date" className={field} min={fy.start_date} max={fy.end_date} value={options.entry_date || ''} onChange={(e) => change({ entry_date: e.target.value || undefined })} />
-              </label>
-            )}
             <label className="flex items-center gap-2 py-1.5 cursor-pointer">
               <input type="checkbox" className="accent-pistache-600" checked={!!options.one_line_per_account} onChange={(e) => change({ one_line_per_account: e.target.checked })} />
               Une seule ligne par compte (sans le détail par salarié)
@@ -215,68 +186,20 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
             <summary className="font-bold cursor-pointer">Colonnes du fichier</summary>
             <div className="mt-3 space-y-3">
               {remembered && <p>Colonnes reprises de votre dernier import de ce format : vérifiez-les.</p>}
-              {preview.cuts.length > 0 && (
-                <div className="space-y-2">
-                  <label className="block">
-                    <span className="block font-semibold mb-1">Début de chaque colonne (positions séparées par un espace)</span>
-                    <input
-                      key={preview.cuts.join(' ')}
-                      className={`${field} num w-full`}
-                      defaultValue={preview.cuts.join(' ')}
-                      onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-                      onBlur={(e) => {
-                        const cuts = (e.target.value.match(/\d+/g) || []).map(Number).filter((n) => n > 0)
-                        if (cuts.length && cuts.join() !== preview.cuts.join()) change({ cuts, columns: undefined, header_row: undefined })
-                      }}
-                    />
-                  </label>
-                  <pre className="overflow-x-auto rounded-lg border border-[#e3ecd9] dark:border-forest-700 bg-white dark:bg-forest-900 p-2 text-[11px] num">
-                    {[ruler(Math.max(...preview.raw_lines.map((l) => l.length))), ...preview.raw_lines].join('\n')}
-                  </pre>
-                </div>
-              )}
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" className="accent-pistache-600" checked={!!options.cents} onChange={(e) => change({ cents: e.target.checked })} />
-                Montants écrits en centimes, sans virgule
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {COLUMNS.map(([role, name]) => (
-                  <label key={role}>
-                    <span className="block font-semibold mb-1">{name}</span>
-                    <select aria-label={name} className={`${field} w-full`} value={preview.columns[role] ?? ''} onChange={(e) => setColumn(role, e.target.value)}>
-                      <option value="">Aucune</option>
-                      {Array.from({ length: width }, (_, i) => (
-                        <option key={i} value={i}>{columnName(i)}</option>
-                      ))}
-                    </select>
-                  </label>
-                ))}
-                <label>
-                  <span className="block font-semibold mb-1">Ligne des titres (0 si aucune)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    className={`${field} w-full`}
-                    value={preview.header_row + 1}
-                    onChange={(e) => change({ header_row: Math.max(0, Number(e.target.value) || 0) - 1, columns: preview.columns })}
-                  />
-                </label>
-              </div>
-              <div className="overflow-x-auto rounded-lg border border-[#e3ecd9] dark:border-forest-700 bg-white dark:bg-forest-900">
-                <table className="text-[11px] num whitespace-nowrap">
-                  <tbody>
-                    {preview.sample.map((row, i) => (
-                      <tr key={i} className="border-b border-[#eef3e8] dark:border-forest-800">
-                        {Array.from({ length: width }, (_, c) => (
-                          <td key={c} className="px-2 py-1">{row[c]}</td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              {shown && <FileColumns fields={COLUMNS} preview={shown} cents={!!options.cents} onChange={change} />}
             </div>
           </details>
+
+          <AddedValues
+            values={preview.defaults.map((d) => ({
+              ...d,
+              kind: d.kind === 'journal' ? 'info' : d.kind,
+              value: d.kind === 'journal' ? `Journal ${preview.journal_code}, choisi ci-dessus` : d.value,
+            }))}
+            min={fy.start_date}
+            max={fy.end_date}
+            onChange={(role, value) => change({ [role === 'date' ? 'entry_date' : role === 'piece' ? 'piece_ref' : 'label']: value || undefined })}
+          />
 
           {preview.problems.length > 0 && (
             <div role="alert" className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 text-xs text-red-800 dark:text-red-200">

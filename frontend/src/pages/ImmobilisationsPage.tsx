@@ -15,7 +15,8 @@ import {
 } from 'lucide-react'
 import { vatRateFor } from '../utils/tvaRates'
 import { api, fmtEur } from '../api/client'
-import { Company, FiscalYear } from '../types'
+import { FileImportPanel } from '../components/imports/FileImportPanel'
+import { Company, FileImportOptions, FileImportPreview, FiscalYear } from '../types'
 
 interface Props {
   company: Company
@@ -79,7 +80,7 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
   const [suggestions, setSuggestions] = useState<any[]>([])
   const [selectedKeys, setSelectedKeys] = useState<Record<string, boolean>>({})
   const [applyingSuggestions, setApplyingSuggestions] = useState(false)
-  const [importingFile, setImportingFile] = useState(false)
+  const [importFile, setImportFile] = useState<{ file: File; key: number } | null>(null)
 
   const notify = (text: string, type: 'ok' | 'err' = 'ok') => {
     setMsgType(type)
@@ -223,23 +224,18 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
     }
   }
 
-  const handleImportTabular = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const chooseImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
-    e.target.value = ''
+    e.target.value = '' // le même fichier corrigé peut être choisi à nouveau
     if (!f) return
-    setImportingFile(true)
     setMsg('')
-    try {
-      const res = await api.importAssetsFile(company.id, f)
-      notify(
-        `Import fichier d'immobilisations : ${res.imported_count} bien(s) créé(s), ${res.skipped_count} doublon(s) ignoré(s) ✓`
-      )
-      load()
-    } catch (err: any) {
-      notify(err.message || 'Erreur import fichier immobilisations.', 'err')
-    } finally {
-      setImportingFile(false)
-    }
+    setImportFile({ file: f, key: Date.now() })
+  }
+
+  const importAssets = async (file: File, options: FileImportOptions) => {
+    const res = await api.assetsFile<{ imported_count: number; skipped_count: number }>('import', company.id, file, options)
+    notify(`Import fichier d'immobilisations : ${res.imported_count} bien(s) créé(s), ${res.skipped_count} doublon(s) ignoré(s) ✓`)
+    load()
   }
 
   const handleApplyAssetSuggestions = async () => {
@@ -362,11 +358,24 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
           </button>
           <label className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-90 cursor-pointer transition">
             <Upload className="w-3.5 h-3.5" />
-            {importingFile ? 'Import...' : 'Importer CSV / Excel (.xlsx)'}
-            <input type="file" accept=".csv,.xlsx,.xlsm,.txt" onChange={handleImportTabular} className="hidden" />
+            Importer TXT / CSV / Excel
+            <input type="file" accept=".txt,.csv,.xlsx,.xls,.xlsm" onChange={chooseImportFile} className="sr-only" />
           </label>
         </div>
       </div>
+
+      {importFile && (
+        <FileImportPanel
+          key={importFile.key}
+          title="Import des immobilisations"
+          file={importFile.file}
+          memory="zl-immos-colonnes"
+          noun={['fiche', 'fiches']}
+          onPreview={(options) => api.assetsFile<FileImportPreview>('preview', company.id, importFile.file, options)}
+          onImport={(options) => importAssets(importFile.file, options)}
+          onClose={() => setImportFile(null)}
+        />
+      )}
 
       {/* Assistant Reprise FEC */}
       {suggestions.length > 0 && (

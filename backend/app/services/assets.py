@@ -10,11 +10,8 @@ Module Complet des Immobilisations & Amortissements :
 - État de rapprochement Immobilisations <-> Comptabilité Générale (20x/21x, 28x, 681x, 145000)
 """
 import calendar
-import csv
-import io
-import math
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import List, Optional
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -22,7 +19,6 @@ from ..database import take_write_lock
 from ..models import Account, Company, EntryLine, FixedAsset, FiscalYear, JournalEntry
 from ..schemas import JournalEntryCreate
 from .accounting import compute_trial_balance, create_journal_entry
-from .imports_mass import decode_fec_bytes
 from .paf import append_audit_block
 from .tva import normal_vat_rate
 
@@ -786,173 +782,4 @@ def dispose_fixed_asset(
         "tva": tva,
         "plus_moins_value": pv_mv,
         **q,
-    }
-
-
-def _parse_asset_date(raw) -> Optional[date]:
-    if isinstance(raw, datetime):
-        return raw.date()
-    if isinstance(raw, date):
-        return raw
-    s = str(raw or "").strip()
-    if not s:
-        return None
-    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y%m%d", "%d/%m/%y"):
-        try:
-            return datetime.strptime(s[:10], fmt).date()
-        except ValueError:
-            continue
-    return None
-
-
-def _parse_asset_float(raw, default: float = 0.0) -> float:
-    s = re.sub(r"[\s\u00a0€]", "", str(raw or "")).replace(",", ".")
-    if not s:
-        return default
-    try:
-        value = round(float(s), 2)
-    except ValueError:
-        return default
-    return value if math.isfinite(value) else default
-
-
-def _norm_col(raw: str) -> str:
-    import unicodedata
-
-    t = unicodedata.normalize("NFKD", str(raw or "").strip().lower())
-    t = "".join(ch for ch in t if not unicodedata.combining(ch))
-    return re.sub(r"[^a-z0-9]+", "_", t).strip("_")
-
-
-def generate_assets_csv_template() -> bytes:
-    buf = io.StringIO()
-    writer = csv.writer(buf, delimiter=";")
-    writer.writerow(["Libellé", "Compte immo", "Date acquisition", "Valeur origine HT", "Durée (ans)", "Mode", "Valeur résiduelle", "Localisation"])
-    writer.writerow(["MacBook Pro M4 Cabinet", "218300", "2025-01-15", "2800.00", "3", "LINEAIRE", "0", "Siège social"])
-    writer.writerow(["Véhicule utilitaire Renault", "218200", "2025-03-01", "22500.00", "5", "DEGRESSIF", "0", "Agence"])
-    return ("\ufeff" + buf.getvalue()).encode("utf-8")
-
-
-def import_assets_from_tabular_file(db: Session, company_id: int, file_bytes: bytes, filename: str) -> dict:
-    """Importe un fichier d'immobilisations (.csv ou .xlsx) dans FixedAsset en évitant les doublons exacts."""
-    low = (filename or "").lower()
-    rows: List[List[str]] = []
-
-    if low.endswith((".xlsx", ".xlsm")):
-        try:
-            import openpyxl
-
-            wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
-            ws = wb.active
-            for r in ws.iter_rows(values_only=True):
-                if any(v is not None and str(v).strip() for v in r):
-                    rows.append(["" if v is None else (v.strftime("%Y-%m-%d") if isinstance(v, (date, datetime)) else str(v).strip()) for v in r])
-            wb.close()
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Impossible de lire le fichier Excel : {exc}")
-    else:
-        text = decode_fec_bytes(file_bytes)
-        non_empty = [ln for ln in text.splitlines() if ln.strip()]
-        if not non_empty:
-            raise HTTPException(status_code=400, detail="Fichier CSV d'immobilisations vide.")
-        hdr = non_empty[0]
-        delim = max([";", ",", "\t"], key=lambda d: hdr.count(d))
-        reader = csv.reader(io.StringIO("\n".join(non_empty)), delimiter=delim)
-        rows = [[c.strip() for c in r] for r in reader if any(c.strip() for c in r)]
-
-    if len(rows) < 2:
-        raise HTTPException(status_code=400, detail="Le fichier doit contenir au moins un en-tête et une ligne d'immobilisation.")
-
-    col_idx = {_norm_col(h): i for i, h in enumerate(rows[0])}
-
-    def _pick(row: List[str], candidates: tuple, default: str = "") -> str:
-        for cand in candidates:
-            for k, i in col_idx.items():
-                if k == cand or cand in k:
-                    if i < len(row) and str(row[i]).strip():
-                        return str(row[i]).strip()
-        return default
-
-    existing = {
-        (
-            a.name.strip().lower(),
-            a.asset_account.strip(),
-            str(a.acquisition_date),
-            round(float(a.acquisition_value), 2),
-        )
-        for a in db.query(FixedAsset).filter(FixedAsset.company_id == company_id).all()
-    }
-
-    imported = []
-    skipped_count = 0
-    errors = []
-
-    for r_num, row in enumerate(rows[1:], start=2):
-        name = _pick(row, ("libelle", "nom", "designation", "name", "intitule", "bien"))
-        acc = re.sub(r"\s+", "", _pick(row, ("compte_immo", "compte", "asset_account", "account"), "218300"))[:20]
-        raw_val = _pick(row, ("valeur_origine", "valeur_brute", "valeur", "montant", "brut", "acquisition_value", "prix"))
-        val = _parse_asset_float(raw_val, 0.0)
-        if not name or val <= 0:
-            errors.append(f"Ligne {r_num} ignorée (libellé ou valeur ≤ 0)")
-            continue
-        if not acc.startswith("2"):
-            acc = "218300"
-
-        acq_dt = _parse_asset_date(_pick(row, ("date_acquisition", "date_mise_en_service", "acquisition_date", "date"))) or date.today()
-        years_raw = _pick(row, ("duree", "annees", "ans", "useful_life_years"), "5")
-        try:
-            years = max(1, min(50, int(float(years_raw.replace(",", ".")))))
-        except ValueError:
-            years = 5
-
-        raw_mode = _pick(row, ("mode", "methode", "method"), "LINEAIRE").upper()
-        if "NON" in raw_mode or is_non_depreciable_account(acc):
-            method = "NON_AMORTISSABLE"
-        elif "DEGR" in raw_mode:
-            method = "DEGRESSIF"
-        elif "DEROG" in raw_mode:
-            method = "DEROGATOIRE"
-        else:
-            method = "LINEAIRE"
-
-        res_val = _parse_asset_float(_pick(row, ("valeur_residuelle", "residual_value"), "0"), 0.0)
-        if res_val >= val:
-            res_val = 0.0
-        serial = _pick(row, ("numero_serie", "serie", "serial"), "")[:80]
-        loc = _pick(row, ("localisation", "emplacement", "location"), "Siège social")[:120]
-
-        dep_acc = derive_depreciation_account(acc, method)
-        exp_acc = "681110" if acc.startswith("20") else "681120"
-
-        sig = (name.lower(), acc, str(acq_dt), round(val, 2))
-        if sig in existing:
-            skipped_count += 1
-            continue
-
-        asset = FixedAsset(
-            company_id=company_id,
-            name=name[:200],
-            serial_number=serial,
-            location=loc,
-            asset_account=acc,
-            depreciation_account=dep_acc[:20],
-            expense_account=exp_acc,
-            acquisition_date=acq_dt,
-            acquisition_value=val,
-            residual_value=res_val,
-            useful_life_years=years,
-            method=method,
-            is_active=True,
-        )
-        db.add(asset)
-        db.flush()
-        existing.add(sig)
-        imported.append({"id": asset.id, "name": asset.name, "asset_account": asset.asset_account, "depreciation_account": asset.depreciation_account, "acquisition_value": asset.acquisition_value})
-
-    db.commit()
-    return {
-        "imported_count": len(imported),
-        "skipped_count": skipped_count,
-        "errors": errors[:20],
-        "assets": imported,
     }

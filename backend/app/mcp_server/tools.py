@@ -15,6 +15,7 @@ Garde-fous :
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections import defaultdict
 from datetime import date, datetime
@@ -60,12 +61,15 @@ from ..services.accounting import (
     create_journal_entry,
     unlettrage_lines,
 )
+from ..services.asset_file import import_assets_file, preview_assets_file
 from ..services.assets import create_fixed_asset, depreciation_lines, get_assets_full_overview
-from ..services.banking import book_bank_transaction, get_bank_reconciliation_state
+from ..services.bank_file import read_bank_file
+from ..services.banking import book_bank_transaction, get_bank_reconciliation_state, ingest_bank_transactions, preview_statement_file, statement_target
 from ..services.continuous import run_auto_depreciation
 from ..services.crm_mzc import move_opportunity_stage
 from ..services.crm_review import review_crm
 from ..services.fec import generate_fec
+from ..services.file_import import FileOptions, refuse_problems
 from ..services.liasse_review import liasse_cell, liasse_form, review_liasse
 from ..services.loans_analytics import (
     book_leasing_rent,
@@ -76,6 +80,7 @@ from ..services.loans_analytics import (
     loan_maturities,
 )
 from ..services.paf import append_audit_block, verify_audit_chain
+from ..services.payroll_import import PayrollFileOptions, import_payroll_file, preview_payroll_file
 from ..services.tax_forms import get_or_create_adjustment
 from ..services.tva import find_vat_lock, is_vat_neutral
 from ..services.revision import (
@@ -292,6 +297,51 @@ class LigneEcriture(ApiModel):
     comp_aux_num: str = Field("", description="Compte auxiliaire tiers (ex. F-ORANGE) pour 401/411, sinon vide.")
     comp_aux_lib: str = Field("", description="Libellé du tiers auxiliaire.")
     taux_tva: Optional[float] = Field(None, description="Taux de TVA de la ligne (20, 10, 5.5, 2.1) si pertinent.")
+
+
+class ReglagesImport(ApiModel):
+    colonnes: Optional[dict[str, int]] = Field(None, description="Rôle -> rang de la colonne, à partir de 0. Remplace toute la reconnaissance : redonner aussi les colonnes déjà justes. Rôles : voir `roles` et `colonnes` de analyser_fichier_import.")
+    ligne_titres: Optional[int] = Field(None, description="Rang de la ligne de titres, à partir de 0 ; -1 si le fichier n'en a pas.")
+    positions: Optional[list[int]] = Field(None, description="Texte à largeur fixe : position du premier caractère de chaque colonne, à partir de 1.")
+    centimes: bool = Field(False, description="Montants écrits en centimes, sans virgule.")
+    valeurs_par_defaut: dict[str, str] = Field(default_factory=dict, description="Rôle -> valeur des colonnes absentes ou des cellules vides. Date au format AAAA-MM-JJ, ex. {\"date\": \"2025-03-31\"}.")
+    journal: str = Field("", description="PAIE : code du journal.")
+    comptes: dict[str, str] = Field(default_factory=dict, description="PAIE : compte du fichier -> compte du dossier.")
+    creer_comptes: bool = Field(False, description="PAIE : crée les comptes absents du plan comptable.")
+    une_ligne_par_compte: bool = Field(False, description="PAIE : regroupe les lignes d'un même compte, sans le détail par salarié.")
+
+
+TypeImport = Literal["PAIE", "IMMOBILISATIONS", "BANQUE"]
+MAX_FILE_TEXT = 2_000_000
+SHOWN_SHEETS = 100
+
+
+def _check_bank_account(number: str) -> None:
+    if not re.fullmatch(r"512[0-9A-Za-z]{0,9}", number):
+        raise ToolError("Le compte de banque commence par 512.")
+
+
+def _file_options(type_fichier: str, r: ReglagesImport) -> FileOptions | PayrollFileOptions:
+    common = {"header_row": r.ligne_titres, "columns": r.colonnes, "cuts": r.positions, "cents": r.centimes}
+    if type_fichier != "PAIE":
+        return FileOptions(**common, defaults=r.valeurs_par_defaut)
+    unknown = set(r.valeurs_par_defaut) - {"date", "label", "piece"}
+    if unknown:
+        raise ToolError(f"Valeur par défaut impossible en paie : {', '.join(sorted(unknown))}. Choix : date, label, piece.")
+    try:
+        day = date.fromisoformat(r.valeurs_par_defaut["date"]) if r.valeurs_par_defaut.get("date") else None
+    except ValueError as e:
+        raise ToolError("Date par défaut illisible : AAAA-MM-JJ attendu.") from e
+    return PayrollFileOptions(
+        **common, entry_date=day, label=r.valeurs_par_defaut.get("label", ""), piece_ref=r.valeurs_par_defaut.get("piece", ""), journal_code=r.journal,
+        accounts=r.comptes, create_accounts=r.creer_comptes, one_line_per_account=r.une_ligne_par_compte,
+    )
+
+
+def _file_bytes(contenu: str) -> bytes:
+    if len(contenu) > MAX_FILE_TEXT:
+        raise ToolError("Fichier trop long pour le connecteur : importez-le depuis l'écran de ZLCompta.")
+    return contenu.encode("utf-8")
 
 
 # --------------------------------------------------------------------------------------
@@ -1159,6 +1209,81 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
                     "compte_dotation": asset.expense_account, "methode": asset.method, "audit_hash": h}
 
         return _run("creer_immobilisation", SCOPE_SAISIE, company_id, args, fn)
+
+    @mcp.tool(title="Analyser un fichier à importer", annotations=READ)
+    def analyser_fichier_import(
+        company_id: int, type_fichier: TypeImport, contenu: str, fiscal_year_id: Optional[int] = None, compte_banque: str = "512000",
+        reglages: Optional[ReglagesImport] = None,
+    ) -> dict:
+        """Lit un fichier TXT ou CSV de paie, d'immobilisations ou de banque et montre ce que l'import donnerait, sans rien enregistrer :
+        colonnes reconnues, `valeurs_ajoutees` pour les colonnes absentes, avertissements, problèmes, doublons, premières lignes.
+        `contenu` est le texte intégral du fichier, recopié tel quel. fiscal_year_id est obligatoire pour la PAIE."""
+        settings = reglages or ReglagesImport()
+        args = {"company_id": company_id, "type_fichier": type_fichier, "caracteres": len(contenu), "fiscal_year_id": fiscal_year_id}
+
+        def fn(db: Session, p: Principal):
+            raw, options = _file_bytes(contenu), _file_options(type_fichier, settings)
+            if type_fichier == "PAIE":
+                if fiscal_year_id is None:
+                    raise ToolError("Indiquez fiscal_year_id pour un fichier de paie.")
+                preview = preview_payroll_file(db, company_id, _fy(db, company_id, fiscal_year_id).id, raw, options)
+                details = {
+                    "journal": preview["journal_code"], "ecritures": preview["entries"], "totaux_a_comparer_au_livre_de_paie": preview["totals"],
+                    "comptes": preview["accounts"], "roles": ["account", "debit", "credit", "amount", "sense", "date", "label", "account_label", "piece", "entry_num", "journal", "aux"],
+                }
+            else:
+                if type_fichier == "BANQUE":
+                    _check_bank_account(compte_banque)
+                    preview = preview_statement_file(db, company_id, raw, options, compte_banque)
+                else:
+                    preview = preview_assets_file(db, company_id, raw, options)
+                details = {
+                    "nombre": preview["count"], "deja_importes": preview["duplicates"], "total": preview["total"], "lignes": preview["rows"],
+                    "roles": {f["role"]: f["name"] for f in preview["fields"]},
+                }
+            return {
+                "pret_a_importer": not preview["problems"], "colonnes": preview["columns"], "colonnes_reconnues": preview["recognised"],
+                "colonnes_deduites_du_contenu": preview["guessed"], "ligne_titres": preview["header_row"], "apercu_brut": preview["raw_lines"] or preview["sample"],
+                "positions": preview["cuts"], "valeurs_ajoutees": preview["defaults"], "avertissements": preview["warnings"],
+                "problemes": preview["problems"], "nombre_problemes": preview["problems_count"], **details,
+            }
+
+        return _run("analyser_fichier_import", SCOPE_LECTURE, company_id, args, fn)
+
+    @mcp.tool(title="Importer un fichier TXT ou CSV", annotations=WRITE_IDEMPOTENT)
+    def importer_fichier(
+        company_id: int, type_fichier: TypeImport, contenu: str, fiscal_year_id: Optional[int] = None, compte_banque: str = "512000",
+        reglages: Optional[ReglagesImport] = None,
+    ) -> dict:
+        """Enregistre un fichier déjà vu avec analyser_fichier_import, avec les mêmes réglages : écritures de paie en brouillard, fiches
+        d'immobilisation, ou opérations bancaires à rapprocher. Tout ou rien : refusé s'il reste un problème. Ce qui est déjà importé n'est pas doublé."""
+        settings = reglages or ReglagesImport()
+        args = {"company_id": company_id, "type_fichier": type_fichier, "caracteres": len(contenu), "fiscal_year_id": fiscal_year_id}
+
+        def fn(db: Session, p: Principal):
+            raw, options = _file_bytes(contenu), _file_options(type_fichier, settings)
+            if type_fichier == "PAIE":
+                if fiscal_year_id is None:
+                    raise ToolError("Indiquez fiscal_year_id pour un fichier de paie.")
+                res = import_payroll_file(db, company_id, _fy(db, company_id, fiscal_year_id).id, raw, options)
+                out = {"ecritures": res["entries"], "comptes_crees": res["accounts_created"], "journal": res["journal_code"], "avertissements": res["warnings"]}
+                trace = {"ecritures": [e["ecriture_num"] for e in res["entries"]], "comptes_crees": res["accounts_created"]}
+            elif type_fichier == "IMMOBILISATIONS":
+                res = import_assets_file(db, company_id, raw, options)
+                out = {"creees": res["imported_count"], "deja_au_fichier": res["skipped_count"], "fiches": res["assets"][:SHOWN_SHEETS], "avertissements": res["warnings"]}
+                trace = {"fiches": [a["id"] for a in res["assets"]]}
+            else:
+                _check_bank_account(compte_banque)
+                preview, movements = read_bank_file(raw, options)
+                refuse_problems(preview)
+                target, iban = statement_target(db, company_id, None)
+                res = ingest_bank_transactions(db, company_id, target.id if target else None, iban, movements, compte_banque)
+                out = {"ajoutees": res["inserted"], "deja_importees": res["skipped_duplicates"], "avertissements": preview["warnings"]}
+                trace = {"operations": res["inserted"], "compte": compte_banque}
+            trace["valeurs_par_defaut"] = settings.valeurs_par_defaut
+            return {**out, "audit_hash": _audit(db, p, company_id, "MCP_IMPORT_FICHIER", type_fichier, trace)}
+
+        return _run("importer_fichier", SCOPE_SAISIE, company_id, args, fn)
 
     @mcp.tool(title="Comptabiliser les dotations aux amortissements", annotations=WRITE_IDEMPOTENT)
     def comptabiliser_dotations(company_id: int, fiscal_year_id: int, simulation: bool = False, avec_derogatoire: bool = True) -> dict:
