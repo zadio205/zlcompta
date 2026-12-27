@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 ROLE_EC = "EXPERT_COMPTABLE"
 ROLE_COLLAB = "COLLABORATEUR"
+ROLE_CLIENT = "DIRIGEANT"  # client du cabinet : uniquement son espace, jamais la comptabilité
 
 
 def is_server_mode() -> bool:
@@ -31,6 +32,10 @@ class CurrentUser:
     @property
     def is_admin(self) -> bool:
         return self.role == ROLE_EC
+
+    @property
+    def is_client(self) -> bool:
+        return self.role == ROLE_CLIENT
 
 
 current_user_var: ContextVar[Optional[CurrentUser]] = ContextVar("zlc_current_user", default=None)

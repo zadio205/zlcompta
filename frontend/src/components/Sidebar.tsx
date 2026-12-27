@@ -27,6 +27,7 @@ import {
   ChevronsUpDown,
   Check,
   LogOut,
+  Inbox,
 } from 'lucide-react'
 import { LocalUser, PageId } from '../types'
 import { getCleanDisplayName, getUserInitials } from './ProfileSettingsModal'
@@ -60,6 +61,7 @@ const SECTIONS: { title: string; items: { id: PageId; label: string; icon: React
       { id: 'portefeuille', label: 'Portefeuille Cabinet', icon: <Briefcase className="w-4 h-4 shrink-0" /> },
       { id: 'dashboard', label: 'Cockpit Financier', icon: <LayoutDashboard className="w-4 h-4 shrink-0" /> },
       { id: 'fiche_client', label: 'Fiche Client (Dossier)', icon: <Building2 className="w-4 h-4 shrink-0" /> },
+      { id: 'espace_client', label: 'Espace Client & Pièces', icon: <Inbox className="w-4 h-4 shrink-0" /> },
       { id: 'crm', label: 'CRM Cabinet & Pipeline', icon: <Users className="w-4 h-4 shrink-0" /> },
       { id: 'tiers_facturation', label: 'Tiers, Factures & Âgée', icon: <Receipt className="w-4 h-4 shrink-0" /> },
     ],

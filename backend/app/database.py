@@ -145,6 +145,12 @@ _TRIGGERS = (
     "CREATE TRIGGER IF NOT EXISTS trg_entry_deleted_links AFTER DELETE ON journal_entries BEGIN "
     + " ".join(_release_link_sql(t, "linked_entry_id = OLD.id") + ";" for t in _ENTRY_LINKS)
     + " END",
+    # Même raison pour l'espace client : une demande ou un dépôt ne doit jamais désigner l'écriture ou la pièce suivante
+    """CREATE TRIGGER IF NOT EXISTS trg_entry_deleted_requests AFTER DELETE ON journal_entries BEGIN
+    UPDATE document_requests SET linked_entry_id = NULL WHERE linked_entry_id = OLD.id; END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_ged_deleted_client_links AFTER DELETE ON ged_documents BEGIN
+    UPDATE client_deposits SET ged_document_id = NULL WHERE ged_document_id = OLD.id;
+    DELETE FROM shared_documents WHERE ged_document_id = OLD.id; END""",
     # Dernier rempart : une écriture validée ne change plus. Lettrage, pointage et numéro (corrigé avec trace) restent libres
     f"""CREATE TRIGGER IF NOT EXISTS trg_validated_entry_update
     BEFORE UPDATE OF company_id, fiscal_year_id, journal_code, ecriture_date, piece_ref, piece_date, label, status ON journal_entries

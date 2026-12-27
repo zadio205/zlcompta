@@ -1,0 +1,316 @@
+"""Espace client : le client ne voit que son dossier et son espace, et ses envois arrivent dans la GED."""
+import io
+import json
+import re
+import zipfile
+from datetime import date, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.access import SIGNED_WEBHOOK
+from app.auth.middleware import ServerAuthMiddleware
+from app.auth.service import COOKIE_NAME, create_account, open_session, resolve_session, set_dossiers
+from app.database import BACKUPS_DIR, SessionLocal
+from app.main import app
+from app.models import ClientDeposit, DocumentRequest, DossierAccess, FiscalYear, GedDocument, JournalEntry, LocalUser, SharedDocument, UserCredential
+from app.services.paf import verify_audit_chain
+from helpers import entry_payload, new_company
+
+PDF = b"%PDF-1.4\n%%EOF"
+
+
+def _account(name: str, role: str, company_ids: list) -> TestClient:
+    with SessionLocal() as db:
+        user = create_account(db, username=name, full_name=name.title(), email="", role=role, password="un secret assez long", must_change=False)
+        set_dossiers(db, user.id, all_dossiers=False, company_ids=company_ids)
+        db.commit()
+        token = open_session(db, user, "127.0.0.1", "test")
+    return TestClient(ServerAuthMiddleware(app), cookies={COOKIE_NAME: token}, raise_server_exceptions=False)
+
+
+@pytest.fixture(scope="module")
+def desk():
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture(scope="module")
+def world(desk):
+    mine, other = new_company(desk, name="Boulangerie Martin"), new_company(desk, name="CONFIDENTIEL-B")
+    return {
+        "mine": mine["id"], "fy": mine["fiscal_years"][0]["id"], "other": other["id"], "other_fy": other["fiscal_years"][0]["id"],
+        "client": _account("paul.martin", "DIRIGEANT", [mine["id"]]), "rival": _account("zoe.rival", "DIRIGEANT", [other["id"]]),
+        "collab": _account("lea.col", "COLLABORATEUR", [mine["id"]]),
+    }
+
+
+def _ask(desk, cid, **fields) -> int:
+    assert desk.post(f"/api/companies/{cid}/client-space/requests", json={"title": "Kbis", "category": "JURIDIQUE", **fields}).status_code == 200
+    return desk.get(f"/api/companies/{cid}/client-space").json()["requests"][-1]["id"]
+
+
+def _send(client, cid, name="piece.pdf", content=PDF, **data):
+    return client.post(f"/api/espace-client/dossiers/{cid}/envois", data=data, files={"file": (name, content, "text/html")} if name else None)
+
+
+def _state(desk, cid, request_id) -> str:
+    return next(r["state"] for r in desk.get(f"/api/companies/{cid}/client-space").json()["requests"] if r["id"] == request_id)
+
+
+def test_a_client_reaches_nothing_but_the_client_space(world):
+    """Toutes les routes de l'application, y compris celles qui seront ajoutées : refusées par défaut."""
+    public = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/logout", "/api/auth/password"}
+    checked = 0
+    for path, methods in app.openapi()["paths"].items():
+        if path in public or path.startswith("/api/espace-client/"):
+            continue
+        for method in methods:
+            url = re.sub(r"\{[^}]+\}", str(world["mine"]), path)
+            if SIGNED_WEBHOOK.fullmatch(url):
+                continue  # appel d'un partenaire : la signature est vérifiée, pas la session
+            r = world["client"].request(method.upper(), url)
+            assert r.status_code == 403, (method, path, r.status_code)
+            checked += 1
+    assert checked > 250
+    assert world["client"].get("/openapi.json").status_code == 403
+
+
+def test_the_client_space_is_closed_to_the_cabinet_and_to_the_desktop(desk, world):
+    for c in (desk, world["collab"]):
+        assert c.get("/api/espace-client/dossiers").status_code == 403
+
+
+def test_one_client_never_sees_another(desk, world):
+    cid, other = world["mine"], world["other"]
+    assert [d["id"] for d in world["client"].get("/api/espace-client/dossiers").json()] == [cid]
+    foreign = _ask(desk, other, title="Demande secrète")
+    sent = _send(world["rival"], other, "secret.pdf", request_id=foreign).json()["id"]
+    with SessionLocal() as db:
+        doc = db.query(GedDocument).filter_by(company_id=other).first().id
+    desk.post(f"/api/companies/{other}/client-space/shared", json={"ged_document_id": doc})
+    shared = desk.get(f"/api/companies/{other}/client-space").json()["shared"][0]["id"]
+    assert world["rival"].get(f"/api/espace-client/dossiers/{other}/documents/{shared}/fichier").content == PDF
+    for cid_used in (cid, other):
+        base = f"/api/espace-client/dossiers/{cid_used}"
+        assert world["client"].get(f"{base}/envois/{sent}/fichier").status_code == 404
+        assert world["client"].get(f"{base}/documents/{shared}/fichier").status_code == 404
+        assert _send(world["client"], cid_used, request_id=foreign).status_code == 404
+    assert world["client"].get(f"/api/espace-client/dossiers/{other}").status_code == 404
+    assert _send(world["client"], other).status_code == 404
+    assert "CONFIDENTIEL" not in world["client"].get(f"/api/espace-client/dossiers/{cid}").text
+    # Un collaborateur sans droit sur l'autre dossier non plus
+    assert world["collab"].get(f"/api/companies/{other}/client-space").status_code == 403
+    assert all(d["company_id"] == cid for d in world["collab"].get("/api/companies/cabinet/client-space").json())
+
+
+def test_a_client_account_never_gets_every_file(world):
+    """Même si l'ancien réglage « tous les dossiers » est resté dans la base."""
+    with SessionLocal() as db:
+        cred = db.query(UserCredential).join(DossierAccess, DossierAccess.user_id == UserCredential.user_id).filter(DossierAccess.company_id == world["other"]).first()
+        cred.all_dossiers = cred.can_validate = True
+        db.commit()
+    user = resolve_session(world["rival"].cookies[COOKIE_NAME])
+    assert user.dossiers == {world["other"]} and not user.can_validate and not user.is_admin
+
+
+def test_request_deposit_refusal_then_acceptance(desk, world):
+    cid, client = world["mine"], world["client"]
+    rid = _ask(desk, cid, title="Statuts signés", due_on=(date.today() - timedelta(days=1)).isoformat())
+    before = next(r for r in client.get(f"/api/espace-client/dossiers/{cid}").json()["requests"] if r["id"] == rid)
+    assert (before["state"], before["late"]) == ("A_FOURNIR", True)
+    assert "Statuts signés" in desk.get(f"/api/companies/{cid}/client-space").json()["reminder"]
+
+    first = _send(client, cid, "floue.pdf", request_id=rid).json()
+    assert _state(desk, cid, rid) == "A_VERIFIER" and first["deposited_by"] == "Paul.Martin"
+    root = f"/api/companies/{cid}/client-space/deposits/{first['id']}"
+    assert desk.post(f"{root}/refuse", json={"reason": " "}).status_code == 400
+    assert desk.post(f"{root}/refuse", json={"reason": "Photo illisible"}).status_code == 200
+    assert desk.post(f"{root}/accept").status_code == 409  # déjà traité
+    view = client.get(f"/api/espace-client/dossiers/{cid}").json()
+    refused = next(d for d in view["deposits"] if d["id"] == first["id"])
+    assert (refused["status"], refused["refusal_reason"], refused["has_file"]) == ("REFUSEE", "Photo illisible", False)
+    assert _state(desk, cid, rid) == "A_RENVOYER"
+    with SessionLocal() as db:
+        assert db.query(GedDocument).filter_by(company_id=cid, filename="floue.pdf").count() == 0
+
+    second = _send(client, cid, "nette.pdf", request_id=rid).json()["id"]
+    assert world["collab"].post(f"/api/companies/{cid}/client-space/deposits/{second}/accept").json() == {"attached": False}
+    assert _state(desk, cid, rid) == "ACCEPTEE"
+    assert client.get(f"/api/espace-client/dossiers/{cid}/envois/{second}/fichier").content == PDF
+    assert _send(client, cid, request_id=rid).status_code == 409
+    desk.post(f"/api/companies/{cid}/client-space/requests/{rid}/close", json={"closed_as": ""})
+    assert _state(desk, cid, rid) == "A_FOURNIR"
+    desk.post(f"/api/companies/{cid}/client-space/requests/{rid}/close", json={"closed_as": "ANNULEE"})
+    assert rid not in [r["id"] for r in client.get(f"/api/espace-client/dossiers/{cid}").json()["requests"]]
+    with SessionLocal() as db:
+        assert verify_audit_chain(db, cid)["is_intact"]
+
+
+def test_the_client_can_answer_without_a_document(desk, world):
+    cid, client = world["mine"], world["client"]
+    rid = _ask(desk, cid, title="Bail")
+    assert _send(client, cid, name="", request_id=rid).status_code == 400
+    assert _send(client, cid, name="", comment="Bonjour").status_code == 400  # sans demande, rien à répondre
+    answer = _send(client, cid, name="", request_id=rid, comment="Le bail est verbal").json()
+    assert (answer["comment"], answer["has_file"]) == ("Le bail est verbal", False)
+    assert desk.post(f"/api/companies/{cid}/client-space/deposits/{answer['id']}/accept").status_code == 200
+    assert _state(desk, cid, rid) == "ACCEPTEE"
+
+
+@pytest.mark.parametrize("name, content", [("page.html", b"<script>"), ("x.svg", b"<svg/>"), ("faux.pdf", b"<html>"), ("vide.pdf", b""), ("sans", PDF), ("a.exe", b"MZ")])
+def test_unexpected_files_are_refused(world, name, content):
+    assert _send(world["client"], world["mine"], name, content).status_code == 400
+
+
+def test_the_browser_does_not_choose_the_name_or_the_type(world):
+    assert _send(world["client"], world["mine"], "../../etc/mal.pdf", category="AUTRE").status_code == 200
+    with SessionLocal() as db:
+        doc = db.query(GedDocument).filter_by(company_id=world["mine"], filename="mal.pdf").one()
+        assert doc.mime_type == "application/pdf" and "/dossier_%d/ged/" % world["mine"] in doc.file_path
+
+
+def test_too_big(world):
+    assert _send(world["client"], world["mine"], "gros.pdf", PDF + b"0" * (26 * 1024 * 1024)).status_code == 413
+
+
+def test_a_deposit_survives_a_failure_of_the_ocr(world, monkeypatch):
+    def broken(*a, **k):
+        raise RuntimeError("OCR en panne")
+
+    monkeypatch.setattr("app.services.ged_ocr.extract_invoice_ocr_from_bytes", broken)
+    assert _send(world["client"], world["mine"], "illisible.jpg", b"\xff\xd8\xff\xe0", category="ACHATS").status_code == 200
+    with SessionLocal() as db:
+        assert db.query(GedDocument).filter_by(filename="illisible.jpg").one().status == "A_TRAITER"
+
+
+def test_missing_invoices_are_asked_once_then_attached_to_their_entry(desk, world):
+    cid, fy = world["mine"], world["fy"]
+    entry = desk.post(f"/api/companies/{cid}/entries", json={
+        **entry_payload(fy, day="2025-03-10"),
+        "lines": [
+            {"account_num": "606400", "line_label": "Fournitures", "debit": 100, "credit": 0},
+            {"account_num": "445660", "line_label": "TVA", "debit": 20, "credit": 0},
+            {"account_num": "401000", "line_label": "Papeterie", "debit": 0, "credit": 120, "comp_aux_num": "FPAP", "comp_aux_lib": "Papeterie Lune"},
+        ],
+    }).json()
+    root = f"/api/companies/{cid}/client-space"
+    found = desk.get(f"{root}/missing-invoices?fiscal_year_id={fy}").json()
+    assert [(m["entry_id"], m["party"], m["amount"], m["vat"]) for m in found] == [(entry["id"], "Papeterie Lune", 120.0, 20.0)]
+    body = {"fiscal_year_id": fy, "entry_ids": [entry["id"]]}
+    assert desk.post(f"{root}/requests/missing-invoices", json=body).json() == {"created": 1}
+    assert desk.post(f"{root}/requests/missing-invoices", json=body).json() == {"created": 0}
+    request = desk.get(root).json()["requests"][-1]
+    assert request["title"] == "Facture Papeterie Lune, 120,00 €"
+    shown = world["client"].get(f"/api/espace-client/dossiers/{cid}").json()["requests"]
+    assert all("linked_entry_id" not in r and "created_by" not in r for r in shown)
+
+    sent = _send(world["client"], cid, request_id=request["id"]).json()["id"]
+    assert desk.post(f"{root}/deposits/{sent}/accept").json() == {"attached": True}
+    with SessionLocal() as db:
+        doc = db.get(GedDocument, db.get(ClientDeposit, sent).ged_document_id)
+        assert (doc.linked_entry_id, doc.status) == (entry["id"], "RATTACHEE")
+    assert desk.get(f"{root}/missing-invoices?fiscal_year_id={fy}").json() == []
+
+
+def test_an_invoice_attached_elsewhere_is_no_longer_asked(desk, world):
+    cid, fy = world["mine"], world["fy"]
+    entry = desk.post(f"/api/companies/{cid}/entries", json=entry_payload(fy, amount=55)).json()
+    root = f"/api/companies/{cid}/client-space"
+    desk.post(f"{root}/requests/missing-invoices", json={"fiscal_year_id": fy, "entry_ids": [entry["id"]]})
+    rid = desk.get(root).json()["requests"][-1]["id"]
+    doc = desk.post(f"/api/companies/{cid}/v3/ged/upload?category=AUTRE", files={"file": ("f.pdf", PDF)}).json()["id"]
+    assert desk.post(f"/api/companies/{cid}/v3/ged/{doc}/attach", json={"entry_id": entry["id"]}).status_code == 200
+    assert _state(desk, cid, rid) == "ACCEPTEE"
+
+
+def test_monthly_requests_appear_when_the_month_is_over(desk, world):
+    cid = world["mine"]
+    today = date.today()
+    first = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
+    body = {"title": "Relevé bancaire", "first_month": first.isoformat(), "last_month": today.isoformat(), "due_day": 31}
+    url = f"/api/companies/{cid}/client-space/requests/monthly"
+    assert desk.post(url, json=body).json() == {"created": 2}
+    assert desk.post(url, json=body).json() == {"created": 0}
+    assert desk.post(url, json={**body, "last_month": f"{today.year + 5}-01-01"}).status_code == 400
+    assert desk.post(url, json={**body, "last_month": f"{first.year - 1}-01-01"}).status_code == 400
+    mine = [r for r in desk.get(f"/api/companies/{cid}/client-space").json()["requests"] if r["title"].startswith("Relevé")]
+    assert [r["upcoming"] for r in mine] == [False, True]
+    visible = [r["id"] for r in world["client"].get(f"/api/espace-client/dossiers/{cid}").json()["requests"]]
+    assert mine[0]["id"] in visible and mine[1]["id"] not in visible
+    assert _send(world["client"], cid, request_id=mine[1]["id"]).status_code == 404
+
+
+def test_a_reused_number_never_opens_another_document(desk, world):
+    """SQLite redonne le numéro d'une pièce supprimée : ni dépôt ni partage ne doivent désigner la suivante."""
+    cid = world["mine"]
+    sent = _send(world["client"], cid, "a-supprimer.pdf", category="AUTRE").json()["id"]
+    with SessionLocal() as db:
+        doc = db.get(ClientDeposit, sent).ged_document_id
+    root = f"/api/companies/{cid}/client-space"
+    desk.post(f"{root}/shared", json={"ged_document_id": doc})
+    desk.post(f"{root}/shared", json={"ged_document_id": doc})
+    shared = desk.get(root).json()["shared"]
+    assert len(shared) == 1
+    assert desk.delete(f"/api/companies/{cid}/v3/ged/{doc}").status_code == 200
+    again = desk.post(f"/api/companies/{cid}/v3/ged/upload?category=AUTRE", files={"file": ("interne.pdf", PDF)}).json()["id"]
+    assert again == doc
+    assert world["client"].get(f"/api/espace-client/dossiers/{cid}/envois/{sent}/fichier").status_code == 404
+    assert world["client"].get(f"/api/espace-client/dossiers/{cid}/documents/{shared[0]['id']}/fichier").status_code == 404
+    entry = desk.post(f"/api/companies/{cid}/entries", json=entry_payload(world["fy"], amount=77)).json()["id"]
+    desk.post(f"{root}/requests/missing-invoices", json={"fiscal_year_id": world["fy"], "entry_ids": [entry]})
+    rid = desk.get(root).json()["requests"][-1]["id"]
+    assert desk.delete(f"/api/companies/{cid}/entries/{entry}").status_code == 200
+    with SessionLocal() as db:
+        assert db.get(JournalEntry, entry) is None and db.get(DocumentRequest, rid).linked_entry_id is None
+
+
+def test_a_piece_already_booked_cannot_be_refused(desk, world):
+    cid = world["mine"]
+    sent = _send(world["client"], cid, "comptabilisee.pdf", category="AUTRE").json()["id"]
+    entry = desk.post(f"/api/companies/{cid}/entries", json=entry_payload(world["fy"], amount=88)).json()["id"]
+    with SessionLocal() as db:
+        doc = db.get(ClientDeposit, sent).ged_document_id
+    desk.post(f"/api/companies/{cid}/v3/ged/{doc}/attach", json={"entry_id": entry})
+    assert desk.post(f"/api/companies/{cid}/client-space/deposits/{sent}/refuse", json={"reason": "non"}).status_code == 409
+    with SessionLocal() as db:
+        assert db.get(ClientDeposit, sent).status == "RECUE" and db.get(GedDocument, doc) is not None
+
+
+def test_backup_keeps_the_exchanges_but_not_foreign_client_accesses(desk, world):
+    cid, client = world["mine"], world["client"]
+    raw = desk.post("/api/system/backup/dossiers/create-local", json={"company_ids": [cid]})
+    assert raw.status_code == 200, raw.text
+    with SessionLocal() as db:
+        rival = db.query(LocalUser.id).filter_by(username="zoe.rival").scalar()
+        paul = db.query(LocalUser.id).filter_by(username="paul.martin").scalar()
+        counts = [db.query(m).filter_by(company_id=cid).count() for m in (DocumentRequest, ClientDeposit, SharedDocument)]
+    path = BACKUPS_DIR / raw.json()["backup"]["rel_path"]
+    # Archive venue d'un autre cabinet : le numéro de compte y désigne quelqu'un d'autre
+    out = io.BytesIO()
+    with zipfile.ZipFile(path) as src, zipfile.ZipFile(out, "w") as dst:
+        for item in src.namelist():
+            data = src.read(item)
+            if item.endswith("data.json"):
+                tables = json.loads(data)
+                tables["dossier_access"] = [{"user_id": rival, "company_id": cid}]
+                data = json.dumps(tables).encode()
+            dst.writestr(item, data)
+    res = desk.post("/api/system/backup/restore", files={"file": ("d.zip", out.getvalue(), "application/zip")})
+    assert res.status_code == 200, res.text
+    with SessionLocal() as db:
+        users = {u for (u,) in db.query(DossierAccess.user_id).filter_by(company_id=cid)}
+        assert paul in users and rival not in users
+        assert counts == [db.query(m).filter_by(company_id=cid).count() for m in (DocumentRequest, ClientDeposit, SharedDocument)]
+    assert client.get(f"/api/espace-client/dossiers/{cid}").status_code == 200
+
+
+def test_an_archived_file_can_be_read_but_receives_nothing(desk, world):
+    other = world["other"]
+    desk.post(f"/api/companies/{other}/archive")
+    assert world["rival"].get(f"/api/espace-client/dossiers/{other}").json()["read_only"] is True
+    with SessionLocal() as db:
+        before = db.query(GedDocument).count(), db.query(FiscalYear).count()
+    assert _send(world["rival"], other).status_code == 409
+    with SessionLocal() as db:
+        assert before == (db.query(GedDocument).count(), db.query(FiscalYear).count())

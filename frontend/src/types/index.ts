@@ -491,10 +491,83 @@ export interface ServerAccount extends LocalUser {
   company_ids: number[]
 }
 
+export type CollectState = 'A_FOURNIR' | 'A_VERIFIER' | 'A_RENVOYER' | 'ACCEPTEE' | 'ANNULEE'
+
+/** Pièce demandée au client. */
+export interface DocumentRequest {
+  id: number
+  title: string
+  detail: string
+  category: string
+  due_on: string | null
+  state: CollectState
+  late: boolean
+}
+
+/** Envoi du client : un fichier, ou une réponse écrite. */
+export interface ClientDeposit {
+  id: number
+  request_id: number | null
+  filename: string
+  comment: string
+  status: 'RECUE' | 'ACCEPTEE' | 'REFUSEE'
+  refusal_reason: string
+  deposited_at: string
+  deposited_by: string
+  has_file: boolean
+}
+
+export interface SharedDocument {
+  id: number
+  label: string
+  filename: string
+  shared_at: string
+}
+
+/** Collecte des pièces d'un dossier, vue du cabinet. */
+export interface CabinetClientSpace {
+  company_id: number
+  requests: (DocumentRequest & { linked_entry_id: number | null; available_on: string | null; upcoming: boolean; created_by: string })[]
+  deposits: (ClientDeposit & { ged_document_id: number | null })[]
+  shared: (SharedDocument & { ged_document_id: number })[]
+  clients: string[]
+  reminder: string
+}
+
+/** Ce que reçoit le client. */
+export interface ClientSpaceView {
+  company_id: number
+  name: string
+  requests: DocumentRequest[]
+  deposits: ClientDeposit[]
+  shared: SharedDocument[]
+  max_file_mb: number
+  accepted_types: string[]
+  read_only: boolean
+}
+
+export interface MissingInvoice {
+  entry_id: number
+  date: string
+  party: string
+  piece_ref: string
+  amount: number
+  vat: number
+}
+
+export interface CollectOverviewRow {
+  company_id: number
+  name: string
+  waiting: number
+  late: number
+  to_check: number
+}
+
 export type PageId =
   | 'portefeuille'
   | 'dashboard'
   | 'fiche_client'
+  | 'espace_client'
   | 'tiers_facturation'
   | 'saisie'
   | 'ged_ocr'

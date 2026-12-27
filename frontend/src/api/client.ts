@@ -1,4 +1,4 @@
-import type { AuthStatus, DataCheckupReport, EntriesPage, JournalEntry, ServerAccount, TaxOfficeDirectory, UsualAccounts } from '../types'
+import type { AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, EntriesPage, JournalEntry, MissingInvoice, ServerAccount, TaxOfficeDirectory, UsualAccounts } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
@@ -105,6 +105,43 @@ export const api = {
     request<any>(`/auth/users/${userId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   resetAccountPasswordServer: (userId: number) =>
     request<any>(`/auth/users/${userId}/reset-password`, { method: 'POST' }),
+
+  // Collecte des pièces, côté cabinet
+  getCollectOverview: () => request<CollectOverviewRow[]>('/companies/cabinet/client-space'),
+  getCabinetClientSpace: (companyId: number) => request<CabinetClientSpace>(`/companies/${companyId}/client-space`),
+  addDocumentRequest: (companyId: number, data: { title: string; detail: string; category: string; fiscal_year_id: number; due_on: string | null }) =>
+    request<any>(`/companies/${companyId}/client-space/requests`, { method: 'POST', body: JSON.stringify(data) }),
+  addMonthlyDocumentRequests: (companyId: number, data: { title: string; detail: string; category: string; first_month: string; last_month: string; due_day: number }) =>
+    request<{ created: number }>(`/companies/${companyId}/client-space/requests/monthly`, { method: 'POST', body: JSON.stringify(data) }),
+  listMissingInvoices: (companyId: number, fyId: number) =>
+    request<MissingInvoice[]>(`/companies/${companyId}/client-space/missing-invoices?fiscal_year_id=${fyId}`),
+  askMissingInvoices: (companyId: number, data: { fiscal_year_id: number; entry_ids: number[]; due_on: string | null }) =>
+    request<{ created: number }>(`/companies/${companyId}/client-space/requests/missing-invoices`, { method: 'POST', body: JSON.stringify(data) }),
+  closeDocumentRequest: (companyId: number, requestId: number, closedAs: '' | 'ACCEPTEE' | 'ANNULEE') =>
+    request<any>(`/companies/${companyId}/client-space/requests/${requestId}/close`, { method: 'POST', body: JSON.stringify({ closed_as: closedAs }) }),
+  acceptDeposit: (companyId: number, depositId: number) =>
+    request<{ attached: boolean }>(`/companies/${companyId}/client-space/deposits/${depositId}/accept`, { method: 'POST' }),
+  refuseDeposit: (companyId: number, depositId: number, reason: string) =>
+    request<any>(`/companies/${companyId}/client-space/deposits/${depositId}/refuse`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  shareGedDocument: (companyId: number, gedDocumentId: number, label: string) =>
+    request<any>(`/companies/${companyId}/client-space/shared`, { method: 'POST', body: JSON.stringify({ ged_document_id: gedDocumentId, label }) }),
+  unshareDocument: (companyId: number, sharedId: number) =>
+    request<any>(`/companies/${companyId}/client-space/shared/${sharedId}`, { method: 'DELETE' }),
+
+  // Espace client, côté client
+  listMyCompanies: () => request<{ id: number; name: string }[]>('/espace-client/dossiers'),
+  getMyClientSpace: (companyId: number) => request<ClientSpaceView>(`/espace-client/dossiers/${companyId}`),
+  sendClientDeposit: (companyId: number, data: { requestId?: number; category?: string; comment?: string; file?: File }) => {
+    const fd = new FormData()
+    if (data.requestId) fd.append('request_id', String(data.requestId))
+    if (data.category) fd.append('category', data.category)
+    if (data.comment) fd.append('comment', data.comment)
+    if (data.file) fd.append('file', data.file)
+    return request<any>(`/espace-client/dossiers/${companyId}/envois`, { method: 'POST', body: fd })
+  },
+  downloadMyFile: (companyId: number, kind: 'envois' | 'documents', id: number, filename: string) =>
+    downloadBlobFromUrl(`${API_BASE}/espace-client/dossiers/${companyId}/${kind}/${id}/fichier`, filename),
+
   // Serveur MCP (connecteur assistants IA)
   getMcpInfo: () => request<any>('/mcp/info'),
   listMcpTokens: () => request<any[]>('/mcp/tokens'),

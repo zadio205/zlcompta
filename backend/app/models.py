@@ -1118,3 +1118,50 @@ class AiWorkflowProposal(Base):
     result_json = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
     decided_at = Column(DateTime, nullable=True)
+
+
+class DocumentRequest(Base):
+    """Pièce demandée au client. Son état affiché se déduit des dépôts (services/client_space.py)."""
+    __tablename__ = "document_requests"
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=True)
+    title = Column(String(200), nullable=False)
+    detail = Column(Text, default="", nullable=False)
+    category = Column(String(40), default="ACHATS", nullable=False)  # catégorie de la GED
+    linked_entry_id = Column(Integer, nullable=True, index=True)  # écriture passée sans facture
+    available_on = Column(Date, nullable=True)  # le client ne la voit pas avant (demandes mensuelles)
+    due_on = Column(Date, nullable=True)
+    closed_as = Column(String(20), default="", nullable=False)  # vide, ACCEPTEE, ANNULEE
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_by = Column(String(150), default="", nullable=False)
+
+
+class ClientDeposit(Base):
+    """Envoi du client : une pièce rangée dans la GED, ou une réponse écrite sans pièce."""
+    __tablename__ = "client_deposits"
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    request_id = Column(Integer, ForeignKey("document_requests.id"), nullable=True, index=True)
+    ged_document_id = Column(Integer, nullable=True, index=True)
+    filename = Column(String(250), default="", nullable=False)
+    comment = Column(Text, default="", nullable=False)
+    status = Column(String(20), default="RECUE", nullable=False)  # RECUE, ACCEPTEE, REFUSEE
+    refusal_reason = Column(Text, default="", nullable=False)
+    deposited_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    deposited_by = Column(String(150), default="", nullable=False)
+
+
+class SharedDocument(Base):
+    """Pièce de la GED que le cabinet met à la disposition du client."""
+    __tablename__ = "shared_documents"
+    __table_args__ = (Index("uq_shared_documents", "company_id", "ged_document_id", unique=True),)
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    ged_document_id = Column(Integer, nullable=False)
+    label = Column(String(200), default="", nullable=False)
+    shared_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    shared_by = Column(String(150), default="", nullable=False)
