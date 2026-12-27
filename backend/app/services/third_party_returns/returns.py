@@ -48,6 +48,8 @@ ZONES: Dict[str, List[dict]] = {
         {"code": "BS", "label": "Soumis aux cotisations des indépendants (plus de 10 % du capital)"},
     ],
 }
+MANUAL = "MANUEL:"  # repère d'un bénéficiaire sans écriture
+MAX_AMOUNT = 9_999_999_999  # dix chiffres dans les fichiers
 PAID_ZONES = tuple(z["code"] for z in ZONES[DAS2] if z["code"] not in ("RAS", "TVA"))
 OPTIONS = {
     DAS2: {
@@ -124,7 +126,7 @@ def _errors(kind: str, identity: dict, amounts: Dict[str, int], options: List[st
     errors = common_errors(identity)
     if any(amount < 0 for amount in amounts.values()):
         errors.append("Un montant négatif ne se déclare pas.")
-    if any(amount > 9_999_999_999 for amount in amounts.values()):
+    if any(amount > MAX_AMOUNT for amount in amounts.values()):
         errors.append("Montant trop grand pour le fichier de la DGFiP.")
     if kind == IFU:
         if identity["country_code"]:
@@ -147,13 +149,15 @@ def _errors(kind: str, identity: dict, amounts: Dict[str, int], options: List[st
     return errors
 
 
-def _row_warnings(kind: str, identity: dict, amounts: Dict[str, int]) -> List[str]:
+def _row_warnings(kind: str, identity: dict, amounts: Dict[str, int], manual: Dict[str, float]) -> List[str]:
     warnings = []
     if kind == DAS2:
         if not identity["siret"] and not identity["country_code"]:
             warnings.append("SIRET absent : à indiquer s'il est connu.")
         if not identity["profession"]:
             warnings.append("Profession absente.")
+        if amounts.get("DA") and "TVA" not in manual:
+            warnings.append("TVA nette sur droits d'auteur à saisir si vous la retenez pour l'auteur (0 sinon) : ZLCompta ne la calcule pas.")
     elif amounts.get("DQ", 0) + amounts.get("BS", 0) > amounts.get("AY", 0) + amounts.get("AZ", 0) + amounts.get("AR", 0):
         warnings.append("L'assiette sociale dépasse les revenus déclarés.")
     return warnings
@@ -225,7 +229,8 @@ def build_return(db: Session, company_id: int, kind: str, year: int) -> dict:
         keys = [b.source_key, *json.loads(b.merged_keys_json)]
         taken.update(keys)
         parts = [found[k] for k in keys if k in found]
-        if parts or b.id in saved:
+        # Ajouté à la main : aucune écriture ne le ramènerait l'année suivante
+        if parts or b.id in saved or b.source_key.startswith(MANUAL):
             groups.append((b, b.source_key, _merge(parts)))
     groups += [(None, key, _merge([part])) for key, part in found.items() if key not in taken]
 
@@ -254,7 +259,7 @@ def build_return(db: Session, company_id: int, kind: str, year: int) -> dict:
             "merged_keys": json.loads(b.merged_keys_json) if b else [], "computed": {z: round(v, 2) for z, v in computed.items()}, "manual": manual,
             "amounts": amounts, "options": options, "note": line.note if line else "", "total": total, "unpaid": data["unpaid"], "payments": data["payments"],
             "state": state, "errors": errors if due and not excluded else [],
-            "warnings": list(dict.fromkeys(data["warnings"])) + (_row_warnings(kind, identity, amounts) if due and not excluded else []),
+            "warnings": list(dict.fromkeys(data["warnings"])) + (_row_warnings(kind, identity, amounts, manual) if due and not excluded else []),
         })
     rows.sort(key=lambda r: (-r["total"], r["name"]))
 
@@ -324,15 +329,17 @@ def save_row(db: Session, company_id: int, kind: str, year: int, data: dict) -> 
         raise HTTPException(status_code=400, detail="Zone ou option inconnue de cette déclaration.")
     if any(amount < 0 for amount in data["amounts"].values()):
         raise HTTPException(status_code=400, detail="Un montant négatif ne se déclare pas.")
+    if any(amount > MAX_AMOUNT for amount in data["amounts"].values()):
+        raise HTTPException(status_code=400, detail="Montant trop grand pour le fichier de la DGFiP.")
     if data["key"]:
         b = _get_or_create(db, company_id, kind, year, data["key"])
     else:
         name = display_name(identity)
         if not name:
             raise HTTPException(status_code=400, detail="Indiquez le nom du bénéficiaire.")
-        key = f"MANUEL:{label_key(name)}"
+        key = f"{MANUAL}{label_key(name)}"
         if _beneficiary(db, company_id, kind, key):
-            raise HTTPException(status_code=409, detail=f"{name} a déjà été ajouté à la main.")
+            raise HTTPException(status_code=409, detail=f"{name} a déjà été ajouté à la main : ouvrez sa fiche, au besoin parmi les bénéficiaires non déclarés.")
         b = ReturnBeneficiary(company_id=company_id, kind=kind, source_key=key)
         db.add(b)
         db.flush()

@@ -21,6 +21,8 @@ ZLCompta part des **paiements** de l'année, TTC, et non des factures. Il rappro
 
 Un bénéficiaire est déclaré quand le total versé dans l'année **dépasse 2 400 €**. Les autres restent visibles avec **Voir les bénéficiaires non déclarés**. La colonne **Facturé, non réglé** montre ce qui sera déclaré l'année du paiement.
 
+Pour des droits d'auteur, saisissez la **TVA nette** si vous la retenez pour l'auteur : ZLCompta ne la calcule pas et le rappelle sur la ligne.
+
 ## IFU : dividendes et intérêts
 
 L'IFU reprend, dès le premier euro :

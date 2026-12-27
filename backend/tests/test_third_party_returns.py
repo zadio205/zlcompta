@@ -220,6 +220,26 @@ def test_beneficiary_added_by_hand(client, dossier):
     row = {"key": "", "identity": {"company_name": "Ajout"}, "manual": {"H": 3000}, "options": []}
     assert save(client, dossier, row).json()["rows"][0]["total"] == 3000
     assert save(client, dossier, row).status_code == 409
+    second_year(client, dossier[0])
+    later = next(iter(rows(client, dossier, year=2026).values()))  # l'identité se reprend l'année suivante
+    assert (later["name"], later["total"], later["state"]) == ("Ajout", 0, "SOUS_SEUIL")
+    assert save(client, dossier, later, year=2026, amounts={"H": 2500}).json()["rows"][0]["total"] == 2500
+
+
+def test_amounts_out_of_range_are_refused(client, dossier):
+    body = '{"key": "", "identity": {"company_name": "Trop"}, "amounts": {"H": %s}}'
+    for amount, status in (("1e309", 422), ("NaN", 422), ("10000000000", 400)):
+        r = client.put(url(dossier[0], tail="/rows"), content=body % amount, headers={"Content-Type": "application/json"})
+        assert r.status_code == status, r.text
+    assert rows(client, dossier) == {}
+
+
+def test_author_vat_is_asked_for(client, dossier):
+    row = {"key": "", "identity": {"company_name": "Auteur"}, "manual": {"DA": 3000}, "options": []}
+    asked = save(client, dossier, row).json()["rows"][0]
+    assert any("TVA nette" in w for w in asked["warnings"])
+    answered = save(client, dossier, asked, amounts={"DA": 3000, "TVA": 0}).json()["rows"][0]
+    assert not any("TVA nette" in w for w in answered["warnings"])
 
 
 def test_siret_and_address_rules():
