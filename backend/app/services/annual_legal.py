@@ -333,9 +333,12 @@ def _deadlines(file: AnnualLegalFile, fy: FiscalYear, form: str, sole: bool, fil
         state = "FAIT" if done else "SUIVI" if not tracked else "RETARD" if due < today else "PROCHE" if due <= today + timedelta(days=30) else "A_VENIR"
         out.append({"code": code, "label": label, "due": str(due), "done": str(done) if done else None, "late": bool(done and done > due), "state": state, "basis": basis})
 
-    if not sole and form != "SNC":
+    if not sole:
         due = (file.meeting_date or limit) - timedelta(days=15)
-        add("CONVOCATION", "Convocation des associés", due, file.convocation_date or approved_on, "Quinze jours au moins avant l'assemblée, davantage si les statuts le prévoient")
+        basis = "Quinze jours au moins avant l'assemblée, davantage si les statuts le prévoient"
+        if form == "SNC":
+            basis = "Comptes, rapport et résolutions envoyés quinze jours au moins avant l'assemblée (R221-7)"
+        add("CONVOCATION", "Convocation des associés", due, file.convocation_date or approved_on, basis)
     if form in CIVIL_FORMS:
         basis = "Une fois par an (art. 1856 du code civil) ; six mois selon l'usage, sauf autre délai des statuts"
     elif form in SAS_FORMS and not sole:
@@ -419,7 +422,8 @@ def checks(case: LegalCase, today: Optional[date] = None) -> List[dict]:
                 default = "" if case.form in SAS_FORMS else " Sans clause, il faut l'unanimité de tous les associés."
                 add(WARNING, f"« {title} » n'est pas votée à l'unanimité : vérifiez la majorité prévue par les statuts.{default}")
     if file.convocation_date and file.meeting_date and not case.sole and file.meeting_date - file.convocation_date < timedelta(days=15):
-        add(WARNING, "Moins de quinze jours séparent la convocation de l'assemblée.")
+        risk = " Dans une SNC, la délibération peut être annulée (L221-7)." if case.form == "SNC" else ""
+        add(WARNING, f"Moins de quinze jours séparent la convocation de l'assemblée.{risk}")
     if abs(case.unallocated) >= 0.01:
         add(WARNING, f"Un résultat antérieur de {_plain(abs(case.unallocated))} € attend encore son affectation au compte 12.")
     if case.report_required is None:

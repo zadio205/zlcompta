@@ -387,12 +387,12 @@ def _confidentiality(case: LegalCase) -> Blocks:
         "SIMPLIFIEE": "Déclaration de publication simplifiée des comptes annuels",
     }
     subject = {
-        "CONFIDENTIEL": f"que les comptes annuels de l'exercice clos le {end}, déposés en annexe au registre du commerce et des sociétés, ne seront pas rendus publics, en application du premier alinéa de l'article L. 232-25 du code de commerce",
-        "RESULTAT": f"que le compte de résultat de l'exercice clos le {end}, déposé en annexe au registre du commerce et des sociétés, ne sera pas rendu public, en application du deuxième alinéa de l'article L. 232-25 du code de commerce",
-        "SIMPLIFIEE": f"que ne sera rendue publique qu'une présentation simplifiée du bilan et de l'annexe de l'exercice clos le {end}, en application du troisième alinéa de l'article L. 232-25 du code de commerce",
+        "CONFIDENTIEL": f"déclare que les comptes annuels de l'exercice clos le {end} et qui sont déposés en annexe au registre du commerce et des sociétés ne seront pas rendus publics en application de l'article L. 232-25 du code de commerce et du premier alinéa de l'article L. 524-6-6 du code rural et de la pêche maritime",
+        "RESULTAT": f"demande que le compte de résultat de l'exercice clos le {end}, déposé en annexe au registre du commerce et des sociétés, ne sera pas rendu public, en application du deuxième alinéa de l'article L. 232-25 du code de commerce",
+        "SIMPLIFIEE": f"demande que ne sera rendue publique qu'une présentation simplifiée du bilan et de l'annexe de l'exercice clos le {end}, en application du troisième alinéa de l'article L. 232-25 du code de commerce",
     }
     pledge = {
-        "CONFIDENTIEL": "la société répond à la définition des micro-entreprises au sens de l'article L. 123-16-1 du code de commerce, n'est pas mentionnée à l'article L. 123-16-2 du même code et n'a pas pour activité la gestion de titres de participations ou de valeurs mobilières",
+        "CONFIDENTIEL": "la société répond à la définition des micro-entreprises au sens de l'article L. 123-16-1 du code de commerce, n'est pas mentionnée à l'article L. 123-16-2 du même code et n'a pas pour activité la gestion des titres de participations et de valeurs mobilières",
         "RESULTAT": "la société répond à la définition des petites entreprises au sens de l'article L. 123-16 du code de commerce, n'est pas mentionnée à l'article L. 123-16-2 du même code et n'appartient pas à un groupe au sens de l'article L. 233-16 du même code",
         "SIMPLIFIEE": "la société répond à la définition des moyennes entreprises au sens de l'article L. 123-16 du code de commerce, n'est pas mentionnée à l'article L. 123-16-2 du même code et n'appartient pas à un groupe au sens de l'article L. 233-16 du même code",
     }
@@ -403,7 +403,7 @@ def _confidentiality(case: LegalCase) -> Blocks:
         ("text", f"Immatriculation au registre du commerce et des sociétés : {c.siren} RCS {c.rcs_city or BLANK}"),
         ("text", f"Représentant légal signataire (nom, prénom, qualité) : {case.director or BLANK}, {BLANK if not case.director else 'représentant légal'}"),
         ("head", "2. Objet de la déclaration"),
-        ("text", f"Le déclarant demande {subject[kind]}."),
+        ("text", f"Le déclarant {subject[kind]}."),
         ("head", "3. Engagement"),
         ("text", f"Le soussigné atteste sur l'honneur l'exactitude des renseignements portés sur la présente déclaration et que {pledge[kind]}."),
         ("text", "Toute fausse déclaration de confidentialité des comptes annuels constitue un faux et un usage de faux passible des peines d'amende et d'emprisonnement prévues aux articles 441-1 et suivants du code pénal."),

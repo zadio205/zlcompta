@@ -153,6 +153,7 @@ def test_full_year_from_minutes_to_filing(client):
     assert package.namelist() == ["1-comptes-annuels.pdf", "2-affectation-du-resultat.pdf", "3-declaration.pdf"]
     declaration = " ".join(PdfReader(io.BytesIO(package.read("3-declaration.pdf"))).pages[0].extract_text().split())
     assert "L. 123-16-1" in declaration and "441-1" in declaration
+    assert "déclare que les comptes annuels" in declaration and "L. 524-6-6 du code rural" in declaration  # modèle de l'annexe 1-5
     assert "dispensée d'établir une annexe" in " ".join(PdfReader(io.BytesIO(package.read("1-comptes-annuels.pdf"))).pages[0].extract_text().split())
 
     state = save(client, cid, fy, filed_on="2026-07-25", dividends_paid_on="2026-12-10")
@@ -190,6 +191,14 @@ def test_sa_quorum_and_unanimity_warnings(client):
     assert state["files_accounts"] is False and step(state, "DEPOT") is None and state["has_agreements"] is False
     assert any("unanimité" in c["text"] for c in state["checks"]) and state["dividend_years"] == []
     assert client.get(url(cid, fy, "/filing-package")).status_code == 400
+
+
+def test_snc_sends_the_accounts_fifteen_days_before(client):
+    cid, fy = society(client, "SNC")
+    state = save(client, cid, fy, **{**READY, "convocation_date": None})
+    assert step(state, "CONVOCATION")["due"] == "2026-05-05" and step(state, "APPROBATION")["due"] == "2026-06-30"
+    state = save(client, cid, fy, convocation_date="2026-05-10")
+    assert step(state, "CONVOCATION")["late"] and any("peut être annulée" in c["text"] for c in state["checks"])
 
 
 def test_sole_shareholder(client):
