@@ -686,3 +686,53 @@ export interface DataCheckupReport {
     items: { code: string; label: string; count: number; action: 'CORRIGER' | 'VERIFIER' }[]
   }[]
 }
+
+export interface Payable {
+  entry_id: number
+  account_num: string
+  supplier_code: string
+  supplier_name: string
+  iban: string
+  bic: string
+  iban_missing: boolean
+  iban_check: '' | 'NOUVEAU' | 'CHANGE'
+  piece_ref: string
+  label: string
+  invoice_date: string
+  due_date: string
+  amount: number
+  in_transfer: number
+  remaining: number
+  remittance: string
+  blocked: string
+  warnings: string[]
+}
+
+export interface PaymentOrder {
+  id: number
+  supplier_name: string
+  piece_ref: string
+  iban: string
+  amount: number
+  state: 'EN_COURS' | 'REGLE' | 'ANNULE' | 'SANS_ECRITURE'
+}
+
+export interface PaymentBatch {
+  id: number
+  message_id: string
+  execution_date: string
+  debtor_iban: string
+  created_at: string
+  created_by: string
+  orders: PaymentOrder[]
+  total: number
+  cancelled: boolean
+}
+
+export interface PaymentsOverview {
+  accounts: { iban: string; bic: string; label: string }[]
+  unusable_accounts: string[]
+  execution_date: string
+  payables: Payable[]
+  batches: PaymentBatch[]
+}
