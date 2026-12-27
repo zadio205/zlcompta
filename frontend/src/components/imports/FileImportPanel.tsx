@@ -83,6 +83,9 @@ export const FileImportPanel: React.FC<Props> = ({ title, file, memory, noun, on
 
   const fresh = preview ? preview.count - preview.duplicates : 0
 
+  // Les choix en cours de contrôle comptent déjà : le suivant s'y ajoute au lieu de les effacer
+  const shown = preview && { ...preview, columns: options.columns ?? preview.columns, header_row: options.header_row ?? preview.header_row }
+
   return (
     <section ref={panel} aria-label={title} className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 space-y-3">
       <div className="flex items-center justify-between gap-2">
@@ -122,7 +125,7 @@ export const FileImportPanel: React.FC<Props> = ({ title, file, memory, noun, on
             <summary className="font-bold cursor-pointer">Colonnes du fichier</summary>
             <div className="mt-3 space-y-3">
               {remembered && <p>Colonnes reprises de votre dernier import de ce format : vérifiez-les.</p>}
-              <FileColumns fields={preview.fields.map((f) => [f.role, f.name])} preview={preview} cents={!!options.cents} onChange={change} />
+              {shown && <FileColumns fields={preview.fields.map((f) => [f.role, f.name])} preview={shown} cents={!!options.cents} onChange={change} />}
             </div>
           </details>
 

@@ -262,6 +262,11 @@ try {
     await input.setInputFiles(file('releve.txt', 'Réf;Somme\nA1;-42,00\nA2;100,00\n'))
     panel = main.getByRole('region', { name: 'Import du relevé' })
     await panel.getByText(/Montants non reconnus/).waitFor()
+    // Serveur lent : un second réglage ne doit pas effacer le premier, encore en cours
+    await page.route('**/preview-statement*', async (route) => {
+      await new Promise((r) => setTimeout(r, 400))
+      await route.continue()
+    })
     await panel.getByLabel('Montant (si une seule colonne)', { exact: true }).selectOption('1')
     await panel.getByLabel('Ligne des titres (0 si aucune)').fill('1')
     await panel.getByText(/2 opération\(s\) sans date/).waitFor()
@@ -271,6 +276,7 @@ try {
     if (process.env.CAPTURES) await panel.screenshot({ path: join(process.env.CAPTURES, 'banque.png') })
     await run().click()
     await main.getByText(/2 ligne\(s\) ajoutée\(s\)/).waitFor()
+    await page.unroute('**/preview-statement*')
     // Un format bancaire normalisé s'importe sans passer par les colonnes
     await input.setInputFiles(file('releve.txt', 'OFXHEADER:100\n<OFX><STMTTRN><DTPOSTED>20251115<TRNAMT>10.00<NAME>VIR OFX</STMTTRN></OFX>'))
     await main.getByText(/1 ligne\(s\) ajoutée\(s\)/).waitFor()

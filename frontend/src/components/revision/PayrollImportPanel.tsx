@@ -108,6 +108,9 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
 
   const toCreate = preview?.accounts.filter((a) => !a.exists) || []
 
+  // Les choix en cours de contrôle comptent déjà : le suivant s'y ajoute au lieu de les effacer
+  const shown = preview && { ...preview, columns: options.columns ?? preview.columns, header_row: options.header_row ?? preview.header_row }
+
   return (
     <section aria-labelledby="titre-paie" className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -183,7 +186,7 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
             <summary className="font-bold cursor-pointer">Colonnes du fichier</summary>
             <div className="mt-3 space-y-3">
               {remembered && <p>Colonnes reprises de votre dernier import de ce format : vérifiez-les.</p>}
-              <FileColumns fields={COLUMNS} preview={preview} cents={!!options.cents} onChange={change} />
+              {shown && <FileColumns fields={COLUMNS} preview={shown} cents={!!options.cents} onChange={change} />}
             </div>
           </details>
 
