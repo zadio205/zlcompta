@@ -385,7 +385,8 @@ def deposit(
     if content is not None:
         filename = Path(filename.replace("\\", "/")).name[-200:]
         mime_type = _checked_type(filename, content)
-        fy = _year(db, company_id, request.fiscal_year_id) if request and request.fiscal_year_id else _year_of(db, company_id, date.today())
+        # Une demande sans exercice (relevé d'un mois hors des exercices du dossier) n'est pas rangée dans celui d'aujourd'hui
+        fy = _year(db, company_id, request.fiscal_year_id) if request else _year_of(db, company_id, date.today())
         # Sans exercice ouvert, la pièce reste visible au cabinet dans tous les exercices
         fy_id = fy.id if fy and not fy.is_closed else None
         store = dict(db=db, company_id=company_id, fiscal_year_id=fy_id, folder="ANNUEL", category=category, filename=filename, mime_type=mime_type, file_bytes=content)

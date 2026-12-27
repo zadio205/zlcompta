@@ -241,6 +241,19 @@ def test_monthly_requests_appear_when_the_month_is_over(desk, world):
     assert _send(world["client"], cid, request_id=mine[1]["id"]).status_code == 404
 
 
+def test_a_statement_outside_every_year_is_not_filed_in_the_current_one(desk):
+    company = new_company(desk, initial_millesime=date.today().year)
+    cid, client = company["id"], _account("ines.hors", "DIRIGEANT", [company["id"]])
+    body = {"title": "Relevé ancien", "first_month": "2019-03-01", "last_month": "2019-03-01"}
+    assert desk.post(f"/api/companies/{cid}/client-space/requests/monthly", json=body).json() == {"created": 1}
+    rid = desk.get(f"/api/companies/{cid}/client-space").json()["requests"][0]["id"]
+    asked, free = _send(client, cid, "mars.pdf", request_id=rid), _send(client, cid, "libre.pdf", category="AUTRE")
+    assert (asked.status_code, free.status_code) == (200, 200)
+    with SessionLocal() as db:
+        years = {d.filename: d.fiscal_year_id for d in db.query(GedDocument).filter_by(company_id=cid)}
+    assert years == {"mars.pdf": None, "libre.pdf": company["fiscal_years"][0]["id"]}
+
+
 def test_a_reused_number_never_opens_another_document(desk, world):
     """SQLite redonne le numéro d'une pièce supprimée : ni dépôt ni partage ne doivent désigner la suivante."""
     cid = world["mine"]
