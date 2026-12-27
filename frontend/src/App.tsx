@@ -29,6 +29,7 @@ const EmpruntsAnalytiquePage = lazy(() => import('./pages/EmpruntsAnalytiquePage
 const ComptesPage = lazy(() => import('./pages/ComptesPage').then((m) => ({ default: m.ComptesPage })))
 const RevisionImportsPage = lazy(() => import('./pages/RevisionImportsPage').then((m) => ({ default: m.RevisionImportsPage })))
 const CrmFacturationPage = lazy(() => import('./pages/CrmFacturationPage').then((m) => ({ default: m.CrmFacturationPage })))
+const TempsPage = lazy(() => import('./pages/TempsPage').then((m) => ({ default: m.TempsPage })))
 const GouvernanceV3Page = lazy(() => import('./pages/GouvernanceV3Page').then((m) => ({ default: m.GouvernanceV3Page })))
 const EtatsFinanciersPage = lazy(() => import('./pages/EtatsFinanciersPage').then((m) => ({ default: m.EtatsFinanciersPage })))
 const FiscalHubPage = lazy(() => import('./pages/FiscalHubPage').then((m) => ({ default: m.FiscalHubPage })))
@@ -286,6 +287,7 @@ export function App({ session }: { session: ServerSession | null }) {
                   />
                 )}
                 {activePage === 'crm' && <CrmFacturationPage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'temps' && <TempsPage companies={companies} company={selectedCompany} user={selectedUser} />}
                 {activePage === 'gouvernance' && <GouvernanceV3Page company={selectedCompany} fy={selectedFy} />}
                 {activePage === 'etats' && (
                   <EtatsFinanciersPage
