@@ -93,7 +93,7 @@ try {
   const screens = [
     'Portefeuille Cabinet', 'Cockpit Financier', 'Fiche Client (Dossier)', 'Espace Client & Pièces', 'CRM Cabinet & Pipeline', 'Temps passés', 'Tiers, Factures & Âgée',
     'Saisie & Journaux', 'OCR Factures & GED', 'Banque & Règles', 'Balance N/N-1 & Grand Livre', 'Immobilisations & 5 PDF',
-    'Emprunts, Analytique & Budget', 'Révision, TVA & Cut-Off', 'Bilan, CR, Clôture & FEC', 'Liasse, Plaquette & EDI',
+    'Emprunts, Analytique & Budget', 'Révision, TVA & Cut-Off', 'Bilan, CR, Clôture & FEC', 'Juridique annuel', 'Liasse, Plaquette & EDI',
     'Factur-X PDF/A-3', 'NDF/IK, Devises, Conso & LAB', 'Benford & Chaîne PAF', 'Clôture Continue & Cash', 'Carbone & Bilan CARE',
     'Veille réglementaire',
   ]
@@ -125,6 +125,20 @@ try {
     await main.getByRole('tab', { name: 'Saisie' }).click()
     await row.getByRole('button', { name: 'Supprimer' }).click()
     await main.getByText('Aucun temps saisi cette semaine.').waitFor()
+  })
+
+  await step('Juridique annuel : saisie, contrôles et document', async () => {
+    await open('Juridique annuel')
+    await main.getByLabel('Date de la décision').fill('2026-05-20')
+    await main.getByLabel('Conventions avec les dirigeants ou associés').selectOption('NEANT')
+    await main.getByLabel(/^Dépenses somptuaires/).fill('0')
+    await main.getByRole('button', { name: 'Enregistrer', exact: true }).click()
+    await main.getByText('Enregistré.').waitFor()
+    assert.equal(await main.getByText(/Dites s'il existe des conventions/).count(), 0)
+    const [file] = await Promise.all([page.waitForEvent('download'), main.getByRole('button', { name: /^Word/ }).last().click()])
+    assert.match(file.suggestedFilename(), /\.docx$/)
+    await main.getByRole('tab', { name: 'Tous les dossiers' }).click()
+    await main.getByText('Prochaine étape').waitFor()
   })
 
   await step('Import de la paie : colonnes indiquées, compte à créer, puis doublon refusé', async () => {

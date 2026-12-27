@@ -2,7 +2,7 @@
 title: "Factur-X PDF/A-3"
 description: "Émettre et importer des factures électroniques Factur-X (EN 16931) et gérer l'e-reporting."
 sidebar:
-  order: 4
+  order: 5
 ---
 
 Cet écran prépare la facturation électronique obligatoire : factures **Factur-X** (PDF/A-3 avec XML **EN 16931** intégré) et e-reporting.

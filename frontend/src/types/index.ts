@@ -579,6 +579,7 @@ export type PageId =
   | 'crm'
   | 'temps'
   | 'etats'
+  | 'juridique'
   | 'fiscal_hub'
   | 'plaquette'
   | 'edi'
@@ -685,6 +686,99 @@ export interface DataCheckupReport {
     company_name: string
     items: { code: string; label: string; count: number; action: 'CORRIGER' | 'VERIFIER' }[]
   }[]
+}
+
+/** Juridique annuel : ce que le cabinet saisit pour l'approbation des comptes d'un exercice. */
+export interface AnnualLegalInput {
+  convocation_date: string | null
+  meeting_date: string | null
+  meeting_time: string
+  meeting_place: string
+  chair_name: string
+  second_consultation: boolean
+  dividends: number
+  other_reserves: number
+  agreements_status: '' | 'NEANT' | 'EXISTE'
+  agreements_text: string
+  non_deductible_expenses: number | null
+  non_deductible_tax: number | null
+  prior_dividends: Record<string, number>
+  headcount: number | null
+  relief_excluded: boolean
+  in_group: boolean
+  auditor_name: string
+  report_activity: string
+  report_events: string
+  report_outlook: string
+  report_research: string
+  debates: string
+  attendance: Record<string, { status: string; proxy: string }>
+  votes: Record<string, { against: number; abstain: number; excluded: number }>
+  dividends_paid_on: string | null
+  filing_required: boolean | null
+  publication: string
+  filed_on: string | null
+  filing_reference: string
+}
+
+export interface LegalCheck {
+  level: 'BLOQUANT' | 'ATTENTION' | 'INFO'
+  text: string
+}
+
+export interface LegalDeadline {
+  code: string
+  label: string
+  due: string
+  done: string | null
+  late: boolean
+  state: 'FAIT' | 'SUIVI' | 'RETARD' | 'PROCHE' | 'A_VENIR'
+  basis: string
+}
+
+export interface AnnualLegalState {
+  file: AnnualLegalInput & { approved_at: string | null; approved_by: string }
+  legal_form: string
+  sole: boolean
+  is_tax: boolean
+  has_agreements: boolean
+  is_closed: boolean
+  approved: boolean
+  director: string
+  seat: string
+  associates: { name: string; shares: number; shares_pct: number; status: string; proxy: string }[]
+  resolutions: { code: string; title: string; in_favour?: number; adopted?: boolean }[]
+  figures: { resultat_net: number; capitaux_propres: number; total_bilan: number; chiffre_affaires: number }
+  plan: {
+    reserve_legale: number
+    autres_reserves: number
+    dividendes: number
+    pertes_imputees: number
+    report_a_nouveau: number
+    distribuable: number
+    amounts: Record<string, number>
+  } | null
+  size: string | null
+  size_label: string
+  report_required: boolean | null
+  files_accounts: boolean | null
+  publications: { code: string; label: string }[]
+  dividend_years: string[]
+  booked: { ecriture_num: string; date: string; matches: boolean } | null
+  deadlines: LegalDeadline[]
+  checks: LegalCheck[]
+  filing_checks: LegalCheck[]
+  documents: { code: string; label: string; note: string }[]
+}
+
+export interface LegalOverviewRow {
+  company_id: number
+  name: string
+  legal_form: string
+  fiscal_year_id: number
+  fiscal_year_label: string
+  end_date: string
+  next: LegalDeadline | null
 }
 
 export type PayrollColumn = 'account' | 'account_label' | 'date' | 'journal' | 'piece' | 'entry_num' | 'label' | 'debit' | 'credit' | 'amount' | 'sense' | 'aux' | 'aux_label' | 'analytic'

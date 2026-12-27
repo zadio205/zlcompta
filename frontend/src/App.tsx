@@ -34,6 +34,7 @@ const TempsPage = lazy(() => import('./pages/TempsPage').then((m) => ({ default:
 const GouvernanceV3Page = lazy(() => import('./pages/GouvernanceV3Page').then((m) => ({ default: m.GouvernanceV3Page })))
 const EtatsFinanciersPage = lazy(() => import('./pages/EtatsFinanciersPage').then((m) => ({ default: m.EtatsFinanciersPage })))
 const FiscalHubPage = lazy(() => import('./pages/FiscalHubPage').then((m) => ({ default: m.FiscalHubPage })))
+const JuridiquePage = lazy(() => import('./pages/JuridiquePage').then((m) => ({ default: m.JuridiquePage })))
 const PlaquettePage = lazy(() => import('./pages/PlaquettePage').then((m) => ({ default: m.PlaquettePage })))
 const EdiTeletransmissionPage = lazy(() => import('./pages/EdiTeletransmissionPage').then((m) => ({ default: m.EdiTeletransmissionPage })))
 const AuditPafPage = lazy(() => import('./pages/AuditPafPage').then((m) => ({ default: m.AuditPafPage })))
@@ -308,6 +309,21 @@ export function App({ session }: { session: ServerSession | null }) {
                     company={selectedCompany}
                     fy={selectedFy}
                     onReloadCompanies={() => loadCompanies(selectedCompany.id)}
+                  />
+                )}
+                {activePage === 'juridique' && (
+                  <JuridiquePage
+                    key={`${selectedCompany.id}-${selectedFy.id}`}
+                    company={selectedCompany}
+                    fy={selectedFy}
+                    role={selectedUser?.role}
+                    onNavigate={setActivePage}
+                    onOpenDossier={(companyId, fyId) => {
+                      const found = companies.find((c) => c.id === companyId)
+                      if (!found) return
+                      setSelectedCompany(found)
+                      setSelectedFy(found.fiscal_years.find((f) => f.id === fyId) || defaultFiscalYear(found.fiscal_years))
+                    }}
                   />
                 )}
                 {activePage === 'fiscal_hub' && <FiscalHubPage company={selectedCompany} fy={selectedFy} />}
