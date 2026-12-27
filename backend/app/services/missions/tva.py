@@ -12,7 +12,7 @@ from typing import Dict, List
 from sqlalchemy.orm import Session
 
 from ...models import Company, FacturXInvoice, FiscalYear, JournalEntry
-from ..tva import VAT_RATES, _is_cutoff, _rate_from_label, compute_vat, is_opening, is_vat_settlement, normal_vat_rate, resolve_tva_period_bounds
+from ..tva import VAT_RATES, _is_cutoff, _rate_from_label, compute_vat, is_opening, is_taxed_deposit, is_vat_settlement, normal_vat_rate, resolve_tva_period_bounds
 from .commun import centimes, euros, jour
 from .etude import Etude, ligne_ecran, lire_pieces
 
@@ -43,7 +43,7 @@ def analyser(db: Session, company: Company, fy: FiscalYear, demande: dict) -> Et
         if is_opening(x) or is_vat_settlement(x) or _is_cutoff(x.lines):
             continue
         net = {l.id: centimes(l.debit) - centimes(l.credit) for l in x.lines}
-        ventes = [l for l in x.lines if l.account_num.startswith("70")]
+        ventes = [l for l in x.lines if l.account_num.startswith("70") or is_taxed_deposit(l)]
         base = -sum(net[l.id] for l in ventes)
         collectee = -sum(net[l.id] for l in x.lines if l.account_num.startswith("4457"))
         if franchise:

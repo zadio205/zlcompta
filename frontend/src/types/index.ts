@@ -730,6 +730,55 @@ export interface DataCheckupReport {
   }[]
 }
 
+/** Ligne d'un devis, d'une facture ou d'un abonnement. */
+export interface InvoiceLine {
+  description: string
+  quantity: number
+  unit_price: number
+  tva_rate: number
+  account_num: string
+  amount_ht?: number
+}
+
+export interface CommercialDocument {
+  id: number
+  third_party_id: number
+  doc_type: 'DEVIS' | 'FACTURE' | 'AVOIR'
+  kind: string // type du document, ou ACOMPTE / SOLDE pour une facture tirée d'un devis
+  doc_number: string
+  party_name: string
+  issue_date: string
+  due_date: string
+  status: string
+  description: string
+  amount_ht: number
+  amount_ttc: number
+  lines: InvoiceLine[]
+  quote_number: string
+  credited: boolean
+  facturx_id: number | null
+  deposits: { doc_number: string; amount_ht: number; amount_ttc: number }[]
+  remaining_ht: number
+}
+
+export interface Subscription {
+  id: number
+  third_party_id: number
+  party_name: string
+  label: string
+  months: number
+  start_date: string
+  end_date: string | null
+  status: 'ACTIF' | 'SUSPENDU' | 'TERMINE'
+  tva_exemption_reason: string
+  lines: InvoiceLine[]
+  amount_ht: number
+  amount_ttc: number
+  next_date: string
+  due: { start: string; end: string }[]
+  invoices: { doc_id: number; doc_number: string; start: string }[]
+}
+
 /** Juridique annuel : ce que le cabinet saisit pour l'approbation des comptes d'un exercice. */
 export interface AnnualLegalInput {
   convocation_date: string | null

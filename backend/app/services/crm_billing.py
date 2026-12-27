@@ -3,17 +3,18 @@ CRM Tiers enrichi (Annuaire Entreprises INSEE), Cycle Devis -> Facture Factur-X 
 Balance Âgée Clients/Fournisseurs & Relances Impayés.
 """
 from datetime import date, timedelta
-from typing import Optional
+from typing import Dict, Iterable, List, Optional
 import httpx
 from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session, lazyload
 from ..database import take_write_lock
-from ..models import CommercialDoc, EntryLine, FacturXInvoice, FiscalYear, JournalEntry, ThirdParty
-from ..schemas import FacturXCreateRequest, JournalEntryCreate
+from ..models import CommercialDoc, CommercialDocLine, CommercialDocLink, EntryLine, FacturXInvoice, FiscalYear, JournalEntry, ThirdParty
+from ..schemas import FacturXCreateRequest, InvoiceLineIn, JournalEntryCreate, PreviousInvoice
 from .accounting import apply_lettrage, create_journal_entry
 from .cii import InvalidInvoice
 from .facturx import create_facturx_invoice
+from .invoice_lines import InvoiceLine, deduction_lines, deposit_lines, display_rate, negated, operation_category, read_lines, total_ht, totals, vat_breakdown
 
 
 _INSEE_LEGAL_FORM_MAP = {
@@ -284,10 +285,10 @@ def ensure_doc_number_free(db: Session, company_id: int, doc_type: str, number: 
         raise HTTPException(status_code=400, detail=f"Le numéro {number} est déjà utilisé.")
 
 
-def _issue_slot(db: Session, company_id: int, doc_type: str, origin: CommercialDoc) -> tuple:
+def _issue_slot(db: Session, company_id: int, doc_type: str, origin: Optional[CommercialDoc] = None) -> tuple:
     """
     Date et exercice d'une facture ou d'un avoir que l'on émet : aujourd'hui, ou la fin de l'exercice du document
-    d'origine s'il est le seul ouvert. Jamais avant le dernier document de la même suite.
+    d'origine, s'il y en a un, quand il est le seul ouvert. Jamais avant le dernier document de la même suite.
     """
     today = date.today()
     fy = (
@@ -297,7 +298,7 @@ def _issue_slot(db: Session, company_id: int, doc_type: str, origin: CommercialD
     )
     if fy:
         return today, fy
-    fy = db.query(FiscalYear).filter(FiscalYear.id == origin.fiscal_year_id, FiscalYear.company_id == company_id).first()
+    fy = db.query(FiscalYear).filter(FiscalYear.id == origin.fiscal_year_id, FiscalYear.company_id == company_id).first() if origin else None
     if not fy or fy.is_closed:
         raise HTTPException(status_code=400, detail="Aucun exercice ouvert à la date du jour : ouvrez l'exercice avant de facturer.")
     last = (
@@ -317,65 +318,243 @@ def _country_code(country: Optional[str]) -> str:
     raise HTTPException(status_code=400, detail=f"Client à l'étranger : indiquez son pays sur deux lettres dans sa fiche (BE, DE, ES…), au lieu de « {country} ».")
 
 
-def convert_quote_to_invoice(db: Session, company_id: int, doc_id: int, tva_exemption_reason: str = "") -> dict:
-    take_write_lock(db, company_id)  # avant de lire le statut : un double clic facturerait deux fois
-    quote = db.query(CommercialDoc).filter(CommercialDoc.id == doc_id, CommercialDoc.company_id == company_id).first()
-    if not quote or quote.doc_type != "DEVIS":
-        raise HTTPException(status_code=404, detail="Devis introuvable.")
-    if quote.status == "CONVERTI":
-        raise HTTPException(status_code=400, detail=f"Le devis {quote.doc_number} est déjà facturé.")
-    party = db.query(ThirdParty).filter(ThirdParty.id == quote.third_party_id).first()
-    issue_date, fy = _issue_slot(db, company_id, "FACTURE", quote)
-    inv_num = next_doc_number(db, company_id, "FACTURE", issue_date)
-    due = issue_date + timedelta(days=party.payment_terms_days if party else 30)
+def doc_lines(db: Session, docs: Iterable[CommercialDoc]) -> Dict[int, List[InvoiceLine]]:
+    """Lignes de chaque document. Un document d'avant les lignes multiples en a une, égale à son montant."""
+    docs = list(docs)
+    out: Dict[int, List[InvoiceLine]] = {d.id: [] for d in docs}
+    if docs:
+        rows = db.query(CommercialDocLine).filter(CommercialDocLine.company_id == docs[0].company_id)
+        if len(docs) < 100:
+            rows = rows.filter(CommercialDocLine.doc_id.in_(list(out)))
+        for r in rows.order_by(CommercialDocLine.doc_id, CommercialDocLine.position):
+            if r.doc_id in out:
+                out[r.doc_id].append(InvoiceLine(r.description, r.quantity, r.unit_price, r.tva_rate, r.amount_ht, r.account_num or ""))
+    for d in docs:
+        if not out[d.id]:
+            sign = -1.0 if d.amount_ht < 0 else 1.0
+            out[d.id] = [InvoiceLine(d.description or "", sign, abs(d.amount_ht), d.tva_rate, d.amount_ht)]
+    return out
 
-    # Crée automatiquement la Factur-X EN 16931 + écriture comptable VE
+
+def add_document(db: Session, company_id: int, lines: List[InvoiceLine], **fields) -> CommercialDoc:
+    """Enregistre un document et ses lignes, sans commit. Ses montants viennent toujours des lignes."""
+    breakdown = vat_breakdown(lines) if fields["doc_type"] != "AVOIR" else vat_breakdown(negated(lines))
+    ht, tva, ttc = totals(breakdown)
+    sign = -1 if fields["doc_type"] == "AVOIR" else 1
+    doc = CommercialDoc(
+        company_id=company_id, amount_ht=sign * ht, amount_tva=sign * tva, amount_ttc=sign * ttc, tva_rate=display_rate(breakdown), **fields
+    )
+    db.add(doc)
+    db.flush()
+    for position, l in enumerate(lines):
+        db.add(CommercialDocLine(
+            company_id=company_id, doc_id=doc.id, position=position, description=l.description[:500], quantity=l.quantity,
+            unit_price=l.unit_price, tva_rate=l.tva_rate, amount_ht=l.amount_ht, account_num=l.account_num,
+        ))
+    return doc
+
+
+def _credit_marker(invoice: CommercialDoc) -> str:
+    return f"Avoir sur {invoice.doc_number} — "
+
+
+def _has_credit_note(db: Session, invoice: CommercialDoc) -> bool:
+    return bool(
+        db.query(CommercialDoc.id)
+        .filter(
+            CommercialDoc.company_id == invoice.company_id, CommercialDoc.doc_type == "AVOIR",
+            CommercialDoc.description.startswith(_credit_marker(invoice), autoescape=True),
+        )
+        .first()
+    )
+
+
+def invoices_of_quote(db: Session, quote: CommercialDoc, kind: str) -> List[CommercialDoc]:
+    """Factures de ce type tirées du devis et toujours valables : celles qui ont un avoir n'en font plus partie."""
+    rows = (
+        db.query(CommercialDoc)
+        .join(CommercialDocLink, CommercialDocLink.doc_id == CommercialDoc.id)
+        .filter(CommercialDocLink.company_id == quote.company_id, CommercialDocLink.quote_id == quote.id, CommercialDocLink.kind == kind)
+        .order_by(CommercialDoc.id)
+        .all()
+    )
+    return [d for d in rows if not _has_credit_note(db, d)]
+
+
+def _find_party(db: Session, company_id: int, party_id: int) -> ThirdParty:
+    party = db.query(ThirdParty).filter(ThirdParty.id == party_id, ThirdParty.company_id == company_id).first()
+    if not party:
+        raise HTTPException(status_code=404, detail="Fiche tiers introuvable.")
+    return party
+
+
+def issue_invoice(
+    db: Session, company_id: int, party: ThirdParty, lines: List[InvoiceLine], *, fiscal_year_id: int, issue_date: date, description: str,
+    kind: str = "FACTURE", quote: Optional[CommercialDoc] = None, deposits: Iterable[CommercialDoc] = (), number: str = "",
+    due_date: Optional[date] = None, period: tuple = (None, None), tva_exemption_reason: str = "",
+) -> tuple:
+    """
+    Émet une facture de vente : numéro de la suite, Factur-X EN 16931 et écriture au journal des ventes. Sans commit :
+    l'appelant, qui tient déjà le verrou d'écriture, enregistre le tout en une fois.
+    """
+    if number:
+        ensure_doc_number_free(db, company_id, "FACTURE", number)
+    else:
+        number = next_doc_number(db, company_id, "FACTURE", issue_date)
+    # Même suite : le même numéro, au compteur final près
+    series = number.rstrip("0123456789")
+    last = (
+        db.query(func.max(CommercialDoc.issue_date))
+        .filter(CommercialDoc.company_id == company_id, CommercialDoc.doc_type == "FACTURE", CommercialDoc.doc_number.startswith(series, autoescape=True))
+        .scalar()
+    )
+    if last and last > issue_date:
+        raise HTTPException(
+            status_code=400, detail=f"La dernière facture est datée du {last:%d/%m/%Y} : la suivante ne peut pas porter une date antérieure."
+        )
+    terms = 30 if party.payment_terms_days is None else party.payment_terms_days
+    due_date = due_date or issue_date + timedelta(days=terms)
     request = FacturXCreateRequest(
-        fiscal_year_id=fy.id,
+        fiscal_year_id=fiscal_year_id,
         direction="SORTANTE",
-        invoice_number=inv_num,
+        invoice_number=number,
         issue_date=issue_date,
-        due_date=due,
-        counterparty_name=party.name if party else "Client",
-        counterparty_siren=(party.siren or "") if party else "",
-        counterparty_address=(party.address or "") if party else "",
-        counterparty_postal_code=(party.postal_code or "") if party else "",
-        counterparty_city=(party.city or "") if party else "",
-        counterparty_country=_country_code(party.country if party else ""),
-        description=quote.description or "",
-        operation_category="SERVICES",
-        amount_ht=quote.amount_ht,
-        tva_rate=quote.tva_rate,
+        due_date=due_date,
+        counterparty_name=party.name,
+        counterparty_siren=party.siren or "",
+        counterparty_address=party.address or "",
+        counterparty_postal_code=party.postal_code or "",
+        counterparty_city=party.city or "",
+        counterparty_country=_country_code(party.country),
+        description=description,
+        operation_category=operation_category(lines),
+        lines=[InvoiceLineIn(description=l.description, quantity=l.quantity, unit_price=l.unit_price, tva_rate=l.tva_rate, account_num=l.account_num) for l in lines],
+        kind=kind,
+        previous_invoices=[PreviousInvoice(number=d.doc_number, issue_date=d.issue_date) for d in deposits],
+        period_start=period[0],
+        period_end=period[1],
         tva_exemption_reason=tva_exemption_reason,
         profile="EN16931",
         auto_book=True,
     )
     try:
-        fx = create_facturx_invoice(db, company_id, request, commit=False)  # le verrou tient jusqu'au devis « converti »
+        fx = create_facturx_invoice(db, company_id, request, commit=False)
     except InvalidInvoice as exc:
         raise HTTPException(status_code=400, detail=f"Facture non créée : {exc}")
+    doc = add_document(
+        db, company_id, lines, fiscal_year_id=fiscal_year_id, third_party_id=party.id, doc_type="FACTURE", doc_number=number, issue_date=issue_date,
+        due_date=due_date, status="EMIS" if fx.amount_ttc else "PAYE", description=description[:250], linked_entry_id=fx.linked_entry_id,
+    )
+    if quote:
+        db.add(CommercialDocLink(company_id=company_id, doc_id=doc.id, quote_id=quote.id, kind=kind))
+    return doc, fx
 
-    inv_doc = CommercialDoc(
-        company_id=company_id,
-        fiscal_year_id=fy.id,
-        third_party_id=quote.third_party_id,
-        doc_type="FACTURE",
-        doc_number=inv_num,
-        issue_date=issue_date,
-        due_date=due,
-        status="EMIS",
-        description=quote.description,
-        amount_ht=quote.amount_ht,
-        tva_rate=quote.tva_rate,
-        amount_tva=quote.amount_tva,
-        amount_ttc=quote.amount_ttc,
-        linked_entry_id=fx.linked_entry_id,
+
+def create_document(
+    db: Session, company_id: int, *, fiscal_year_id: int, third_party_id: int, doc_type: str, doc_number: str, issue_date: date, due_date: date,
+    description: str, lines: List[InvoiceLineIn], tva_exemption_reason: str = "",
+) -> CommercialDoc:
+    """Devis, ou facture directe : celle-ci est émise comme celle d'un devis, avec son Factur-X et son écriture."""
+    if doc_type not in ("DEVIS", "FACTURE"):
+        raise HTTPException(status_code=400, detail="Type de document inconnu : DEVIS ou FACTURE.")
+    take_write_lock(db, company_id)
+    party = _find_party(db, company_id, third_party_id)
+    if not db.query(FiscalYear.id).filter(FiscalYear.id == fiscal_year_id, FiscalYear.company_id == company_id).first():
+        raise HTTPException(status_code=404, detail="Exercice comptable introuvable.")
+    number = doc_number.strip()
+    try:
+        read = read_lines(lines)
+        if any(l.account_num.startswith("4191") for l in read):
+            raise InvalidInvoice("un acompte se facture depuis son devis.")
+        if total_ht(read) <= 0:
+            raise InvalidInvoice("le total hors taxes doit être positif.")
+        subject = description.strip() or read[0].description
+        if doc_type == "FACTURE":
+            doc, _fx = issue_invoice(
+                db, company_id, party, read, fiscal_year_id=fiscal_year_id, issue_date=issue_date, due_date=due_date, description=subject,
+                number=number, tva_exemption_reason=tva_exemption_reason,
+            )
+        else:
+            number = number or next_doc_number(db, company_id, doc_type, issue_date)
+            ensure_doc_number_free(db, company_id, doc_type, number)
+            doc = add_document(
+                db, company_id, read, fiscal_year_id=fiscal_year_id, third_party_id=party.id, doc_type=doc_type, doc_number=number,
+                issue_date=issue_date, due_date=due_date, status="EMIS", description=subject[:250],
+            )
+    except InvalidInvoice as exc:
+        raise HTTPException(status_code=400, detail=f"Document non créé : {exc}")
+    db.commit()
+    db.refresh(doc)
+    return doc
+
+
+def _open_quote(db: Session, company_id: int, doc_id: int) -> CommercialDoc:
+    """Devis à facturer. Le verrou est pris avant de lire son statut : un double clic facturerait deux fois."""
+    take_write_lock(db, company_id)
+    quote = db.query(CommercialDoc).filter(CommercialDoc.id == doc_id, CommercialDoc.company_id == company_id).first()
+    if not quote or quote.doc_type != "DEVIS":
+        raise HTTPException(status_code=404, detail="Devis introuvable.")
+    if quote.status == "CONVERTI":
+        raise HTTPException(status_code=400, detail=f"Le devis {quote.doc_number} est déjà facturé.")
+    return quote
+
+
+def create_deposit_invoice(
+    db: Session, company_id: int, doc_id: int, *, percent: Optional[float] = None, amount_ht: Optional[float] = None, tva_exemption_reason: str = ""
+) -> dict:
+    """Facture d'acompte sur un devis, en pourcentage ou en montant HT : client au 411, acompte au 4191, TVA collectée."""
+    quote = _open_quote(db, company_id, doc_id)
+    if (percent is None) == (amount_ht is None):
+        raise HTTPException(status_code=400, detail="Indiquez un pourcentage ou un montant hors taxes, pas les deux.")
+    party = _find_party(db, company_id, quote.third_party_id)
+    deposits = invoices_of_quote(db, quote, "ACOMPTE")
+    known = doc_lines(db, [quote, *deposits])
+    share = f" de {percent:g} %".replace(".", ",") if percent is not None else ""
+    text = f"Acompte{share} sur devis {quote.doc_number} : {quote.description}"
+    try:
+        lines = deposit_lines(
+            known[quote.id], [l for d in deposits for l in known[d.id]], quote.amount_ht * percent / 100 if percent is not None else amount_ht, text[:500]
+        )
+    except InvalidInvoice as exc:
+        raise HTTPException(status_code=400, detail=f"Acompte non créé : {exc}")
+    issue_date, fy = _issue_slot(db, company_id, "FACTURE", quote)
+    doc, fx = issue_invoice(
+        db, company_id, party, lines, fiscal_year_id=fy.id, issue_date=issue_date, description=text, kind="ACOMPTE", quote=quote,
+        tva_exemption_reason=tva_exemption_reason,
+    )
+    quote.status = "ACCEPTE"
+    db.commit()
+    db.refresh(doc)
+    return {"invoice_id": doc.id, "doc_number": doc.doc_number, "facturx_id": fx.id, "amount_ht": doc.amount_ht, "amount_ttc": doc.amount_ttc}
+
+
+def convert_quote_to_invoice(db: Session, company_id: int, doc_id: int, tva_exemption_reason: str = "") -> dict:
+    """Facture le devis. S'il a des acomptes, c'est la facture de solde : ils sont repris en moins, taux par taux."""
+    quote = _open_quote(db, company_id, doc_id)
+    party = _find_party(db, company_id, quote.third_party_id)
+    deposits = invoices_of_quote(db, quote, "ACOMPTE")
+    known = doc_lines(db, [quote, *deposits])
+    lines = [*known[quote.id], *(l for d in deposits for l in deduction_lines(d.doc_number, d.issue_date, known[d.id]))]
+    issue_date, fy = _issue_slot(db, company_id, "FACTURE", quote)
+    doc, fx = issue_invoice(
+        db, company_id, party, lines, fiscal_year_id=fy.id, issue_date=issue_date, description=quote.description or "",
+        kind="SOLDE" if deposits else "FACTURE", quote=quote, deposits=deposits, tva_exemption_reason=tva_exemption_reason,
     )
     quote.status = "CONVERTI"
-    db.add(inv_doc)
     db.commit()
-    db.refresh(inv_doc)
-    return {"invoice_id": inv_doc.id, "doc_number": inv_doc.doc_number, "facturx_id": fx.id}
+    db.refresh(doc)
+    return {"invoice_id": doc.id, "doc_number": doc.doc_number, "facturx_id": fx.id, "amount_ttc": doc.amount_ttc}
+
+
+def _refuse_deducted_deposit(db: Session, invoice: CommercialDoc) -> None:
+    link = db.query(CommercialDocLink).filter(CommercialDocLink.doc_id == invoice.id, CommercialDocLink.kind == "ACOMPTE").first()
+    if not link:
+        return
+    final = invoices_of_quote(db, db.get(CommercialDoc, link.quote_id), "SOLDE")
+    if final:
+        raise HTTPException(
+            status_code=400, detail=f"Cet acompte est déduit de la facture {final[0].doc_number} : faites d'abord l'avoir de cette facture."
+        )
 
 
 def create_credit_note_from_invoice(db: Session, company_id: int, doc_id: int) -> dict:
@@ -384,13 +563,9 @@ def create_credit_note_from_invoice(db: Session, company_id: int, doc_id: int) -
     inv = db.query(CommercialDoc).filter(CommercialDoc.id == doc_id, CommercialDoc.company_id == company_id).first()
     if not inv or inv.doc_type != "FACTURE":
         raise HTTPException(status_code=404, detail="Facture introuvable.")
-    marker = f"Avoir sur {inv.doc_number} — "
-    if (
-        db.query(CommercialDoc.id)
-        .filter(CommercialDoc.company_id == company_id, CommercialDoc.doc_type == "AVOIR", CommercialDoc.description.startswith(marker, autoescape=True))
-        .first()
-    ):
+    if _has_credit_note(db, inv):
         raise HTTPException(status_code=400, detail=f"La facture {inv.doc_number} a déjà un avoir.")
+    _refuse_deducted_deposit(db, inv)
     party = db.query(ThirdParty).filter(ThirdParty.id == inv.third_party_id).first()
     issue_date, fy = _issue_slot(db, company_id, "AVOIR", inv)
     av_num = next_doc_number(db, company_id, "AVOIR", issue_date)
@@ -429,8 +604,10 @@ def create_credit_note_from_invoice(db: Session, company_id: int, doc_id: int) -
             ),
             commit=False,  # le verrou tient jusqu'à l'enregistrement de l'avoir
         )
-    avoir = CommercialDoc(
-        company_id=company_id,
+    avoir = add_document(
+        db,
+        company_id,
+        negated(doc_lines(db, [inv])[inv.id]),
         fiscal_year_id=fy.id,
         third_party_id=inv.third_party_id,
         doc_type="AVOIR",
@@ -438,14 +615,9 @@ def create_credit_note_from_invoice(db: Session, company_id: int, doc_id: int) -
         issue_date=issue_date,
         due_date=issue_date,
         status="EMIS",
-        description=f"{marker}{inv.description}"[:250],
-        amount_ht=-abs(inv.amount_ht),
-        tva_rate=inv.tva_rate,
-        amount_tva=-abs(inv.amount_tva),
-        amount_ttc=-abs(inv.amount_ttc),
+        description=f"{_credit_marker(inv)}{inv.description}"[:250],
         linked_entry_id=entry.id if entry else None,
     )
-    db.add(avoir)
     db.commit()
     db.refresh(avoir)
 
@@ -461,6 +633,37 @@ def create_credit_note_from_invoice(db: Session, company_id: int, doc_id: int) -
         "amount_ttc": avoir.amount_ttc,
         "ecriture_num": entry.ecriture_num if entry else None,
     }
+
+
+def serialize_documents(db: Session, company_id: int, docs: List[CommercialDoc]) -> Dict[int, dict]:
+    """Lignes, Factur-X, devis d'origine et acomptes de chaque document, lus en une fois."""
+    lines = doc_lines(db, docs)
+    links = db.query(CommercialDocLink).filter(CommercialDocLink.company_id == company_id).all()
+    by_doc = {l.doc_id: l for l in links}
+    linked_ids = {i for l in links for i in (l.doc_id, l.quote_id)}
+    linked = {d.id: d for d in db.query(CommercialDoc).filter(CommercialDoc.company_id == company_id, CommercialDoc.id.in_(linked_ids))} if linked_ids else {}
+    credit_notes = [t for (t,) in db.query(CommercialDoc.description).filter(CommercialDoc.company_id == company_id, CommercialDoc.doc_type == "AVOIR")]
+    facturx = dict(
+        db.query(FacturXInvoice.invoice_number, FacturXInvoice.id).filter(FacturXInvoice.company_id == company_id, FacturXInvoice.direction == "SORTANTE")
+    )
+
+    def credited(doc: CommercialDoc) -> bool:
+        return any((t or "").startswith(_credit_marker(doc)) for t in credit_notes)
+
+    out = {}
+    for d in docs:
+        link = by_doc.get(d.id)
+        deposits = [linked[l.doc_id] for l in links if l.quote_id == d.id and l.kind == "ACOMPTE" and not credited(linked[l.doc_id])] if d.doc_type == "DEVIS" else []
+        out[d.id] = {
+            "lines": [vars(l) for l in lines[d.id]],
+            "kind": link.kind if link else d.doc_type,
+            "quote_number": linked[link.quote_id].doc_number if link else "",
+            "credited": d.doc_type == "FACTURE" and credited(d),
+            "facturx_id": facturx.get(d.doc_number) if d.doc_type == "FACTURE" else None,
+            "deposits": [{"doc_number": x.doc_number, "amount_ht": x.amount_ht, "amount_ttc": x.amount_ttc} for x in deposits],
+            "remaining_ht": round(d.amount_ht - sum(x.amount_ht for x in deposits), 2),
+        }
+    return out
 
 
 def compute_aged_balance(db: Session, company_id: int, fiscal_year_id: int) -> dict:

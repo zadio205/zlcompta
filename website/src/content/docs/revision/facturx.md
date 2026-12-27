@@ -11,7 +11,9 @@ Cet écran prépare la facturation électronique obligatoire : factures **Factur
 
 ## Émettre une facture
 
-**Émettre Factur-X** : flux (vente ou achat), numéro, dates, tiers avec son **SIREN** (vide pour un particulier), adresse, désignation, quantité, catégorie, montant HT et taux de TVA. Sans TVA, le motif est obligatoire. Cochez **Flux soumis à e-reporting** pour les ventes B2C ou export. **Générer XML EN 16931 & comptabiliser** contrôle le fichier avec le schéma officiel, puis crée la facture et son écriture.
+Pour un client enregistré, un acompte ou un abonnement, passez par [Tiers, Factures & Âgée](../../cabinet/tiers-factures/).
+
+**Émettre Factur-X** : flux (vente ou achat), numéro, dates, tiers avec son **SIREN** (vide pour un particulier), adresse, catégorie, puis une ligne par bien ou service avec sa quantité, son prix unitaire HT et son taux de TVA. Une facture peut avoir plusieurs taux. Sans TVA, le motif est obligatoire. Cochez **Flux soumis à e-reporting** pour les ventes B2C ou export. **Générer XML EN 16931 & comptabiliser** contrôle le fichier avec le schéma officiel, puis crée la facture et son écriture.
 
 Sur une vente, la désignation et les deux adresses sont obligatoires. Celle du vendeur vient de la fiche du dossier. ZLCompta ajoute les mentions légales au PDF et au XML : forme juridique, capital, RCS, nature de l'opération, pénalités de retard, indemnité de 40 €, escompte. Vous pouvez remplacer le texte des pénalités et de l'escompte. Les factures déjà enregistrées gardent leur contenu.
 
