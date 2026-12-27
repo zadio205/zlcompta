@@ -1,4 +1,4 @@
-import type { AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, EntriesPage, JournalEntry, MissingInvoice, PaymentsOverview, ServerAccount, TaxOfficeDirectory, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
+import type { AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, EntriesPage, JournalEntry, MissingInvoice, PaymentsOverview, PayrollFileOptions, ServerAccount, TaxOfficeDirectory, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
@@ -692,6 +692,12 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/crm/documents/${docId}/pay`, { method: 'PATCH' }),
   getConsolidation: (millesime: number, intercompanyElim: number) =>
     request<any>(`/v3/consolidation?millesime=${millesime}&intercompany_elim=${intercompanyElim}`),
+  payrollFile: <T>(action: 'preview' | 'import', companyId: number, fyId: number, file: File, options: PayrollFileOptions) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('options', JSON.stringify(options))
+    return request<T>(`/companies/${companyId}/v3/payroll-file/${action}?fiscal_year_id=${fyId}`, { method: 'POST', body: fd })
+  },
   previewFec: (
     file: File,
     options?: {

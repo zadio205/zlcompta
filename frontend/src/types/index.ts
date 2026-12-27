@@ -687,6 +687,57 @@ export interface DataCheckupReport {
   }[]
 }
 
+export type PayrollColumn = 'account' | 'account_label' | 'date' | 'journal' | 'piece' | 'entry_num' | 'label' | 'debit' | 'credit' | 'amount' | 'sense' | 'aux' | 'aux_label' | 'analytic'
+
+export interface PayrollFileOptions {
+  sheet?: number
+  header_row?: number
+  columns?: Partial<Record<PayrollColumn, number>>
+  cuts?: number[]
+  cents?: boolean
+  journal_code?: string
+  entry_date?: string
+  accounts?: Record<string, string>
+  create_accounts?: boolean
+  one_line_per_account?: boolean
+}
+
+export interface PayrollFilePreview {
+  sheets: string[]
+  sheet: number
+  header_row: number
+  columns: Partial<Record<PayrollColumn, number>>
+  recognised: boolean
+  guessed: boolean
+  layout: string
+  cuts: number[]
+  raw_lines: string[]
+  sample: string[][]
+  journals: { code: string; label: string }[]
+  journal_code: string
+  needs_date: boolean
+  accounts: { source: string; target: string; file_label: string; label: string; exists: boolean; note: string; debit: number; credit: number }[]
+  entries: {
+    date: string
+    label: string
+    piece_ref: string
+    lines_count: number
+    total: number
+    lines: { account_num: string; label: string; debit: number; credit: number }[]
+  }[]
+  totals: { label: string; amount: number }[]
+  warnings: string[]
+  problems: string[]
+  problems_count: number
+}
+
+export interface PayrollFileResult {
+  entries: { id: number; ecriture_num: string; date: string; lines_count: number }[]
+  accounts_created: string[]
+  journal_code: string
+  warnings: string[]
+}
+
 export interface Payable {
   entry_id: number
   account_num: string

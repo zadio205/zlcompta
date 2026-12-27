@@ -43,4 +43,4 @@ Le **cadrage de TVA** compare, taux par taux, la TVA théorique calculée sur le
 
 ## Imports & Lettrage
 
-Imports de masse (FEC, pièces) et lettrage des comptes tiers.
+Imports de masse (FEC, pièces, [écritures de paie](../../production/import-paie/)) et lettrage des comptes tiers.
