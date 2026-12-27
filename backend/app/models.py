@@ -1204,3 +1204,47 @@ class SharedDocument(Base):
     label = Column(String(200), default="", nullable=False)
     shared_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     shared_by = Column(String(150), default="", nullable=False)
+
+
+class AnnualLegalFile(Base):
+    """Approbation annuelle des comptes d'un exercice : décision, vote et dépôt au greffe (services/annual_legal.py)."""
+    __tablename__ = "annual_legal_files"
+    __table_args__ = (Index("uq_annual_legal_files", "company_id", "fiscal_year_id", unique=True),)
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False)
+    convocation_date = Column(Date, nullable=True)
+    meeting_date = Column(Date, nullable=True)
+    meeting_time = Column(String(10), default="", nullable=False)
+    meeting_place = Column(String(300), default="", nullable=False)  # vide : siège social
+    chair_name = Column(String(150), default="", nullable=False)  # vide : le dirigeant de la fiche client
+    second_consultation = Column(Boolean, default=False, nullable=False)
+    dividends = Column(FiniteFloat, default=0.0, nullable=False)
+    other_reserves = Column(FiniteFloat, default=0.0, nullable=False)
+    # Trois réponses à donner, jamais supposées : vides tant que personne n'a répondu
+    agreements_status = Column(String(10), default="", nullable=False)  # NEANT, EXISTE
+    non_deductible_expenses = Column(FiniteFloat, nullable=True)  # art. 39-4 du CGI
+    prior_dividends_json = Column(Text, default="{}", nullable=False)  # {"2024": 1000.0}
+    non_deductible_tax = Column(FiniteFloat, nullable=True)
+    agreements_text = Column(Text, default="", nullable=False)
+    headcount = Column(Integer, nullable=True)
+    relief_excluded = Column(Boolean, default=False, nullable=False)  # holding, société cotée, banque, assurance
+    in_group = Column(Boolean, default=False, nullable=False)
+    auditor_name = Column(String(150), default="", nullable=False)
+    report_activity = Column(Text, default="", nullable=False)
+    report_events = Column(Text, default="", nullable=False)
+    report_outlook = Column(Text, default="", nullable=False)
+    report_research = Column(Text, default="", nullable=False)
+    attendance_json = Column(Text, default="{}", nullable=False)  # {"Nom": {"status": "PRESENT", "proxy": ""}}
+    debates = Column(Text, default="", nullable=False)  # résumé des débats
+    votes_json = Column(Text, default="{}", nullable=False)  # {"COMPTES": {"against": 0, "abstain": 0, "excluded": 0}}
+    approved_at = Column(DateTime, nullable=True)
+    approved_by = Column(String(150), default="", nullable=False)
+    # Identité de la société le jour de l'approbation : une fiche client modifiée ensuite ne change pas le procès-verbal
+    snapshot_json = Column(Text, default="", nullable=False)
+    dividends_paid_on = Column(Date, nullable=True)
+    filing_required = Column(Boolean, nullable=True)  # SNC seulement : dépend de ses associés
+    publication = Column(String(15), default="PUBLIC", nullable=False)  # PUBLIC, CONFIDENTIEL, RESULTAT, SIMPLIFIEE
+    filed_on = Column(Date, nullable=True)
+    filing_reference = Column(String(80), default="", nullable=False)

@@ -36,3 +36,5 @@ La clôture vérifie que le bilan est équilibré, que le FEC ne comporte pas d'
 ## Affecter le résultat
 
 Après l'assemblée, revenez sur l'exercice clôturé, saisissez la **date de l'assemblée** et les **dividendes** éventuels, puis cliquez sur **Affecter le résultat**. ZLCompta impute d'abord les pertes antérieures, dote la réserve légale (5 % du bénéfice, dans la limite de 10 % du capital) et porte le reste en report à nouveau. L'écriture arrive en brouillard dans l'exercice où tombe l'assemblée : relisez-la, puis validez-la.
+
+Pour rédiger aussi le procès-verbal et préparer le dépôt au greffe, passez par [Juridique annuel](../juridique-annuel/) : l'écriture suit alors la décision enregistrée.

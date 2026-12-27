@@ -8,7 +8,7 @@ Moteur de Clôture d'Exercice Réelle, Affectation du Résultat & Génération d
 """
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -60,7 +60,7 @@ def _find_next_fiscal_year(db: Session, fy: FiscalYear) -> Optional[FiscalYear]:
     return later
 
 
-def _balance_by_auxiliary(db: Session, fiscal_year_id: int, journal_codes: tuple = ()) -> Dict[_AUX_KEY, dict]:
+def balance_by_auxiliary(db: Session, fiscal_year_id: int, journal_codes: tuple = ()) -> Dict[_AUX_KEY, dict]:
     """Soldes des classes 1 à 5 par compte et par tiers."""
     q = (
         db.query(
@@ -88,12 +88,12 @@ def _opening_lines(db: Session, fy: FiscalYear, next_fy: FiscalYear, resultat_ne
     À-nouveaux à passer sur N+1, tiers par tiers. Ceux déjà présents (FEC importé, saisie provisoire) sont déduits :
     seule la différence est reprise, pour ne jamais compter deux fois le même solde.
     """
-    target = _balance_by_auxiliary(db, fy.id)
+    target = balance_by_auxiliary(db, fy.id)
     if abs(resultat_net) >= 0.01:
         key = ("120000" if resultat_net > 0 else "129000", "")
         slot = target.setdefault(key, {"account_label": f"Résultat exercice {fy.millesime} à affecter", "aux_label": "", "net": 0.0})
         slot["net"] = round(slot["net"] - resultat_net, 2)
-    already = _balance_by_auxiliary(db, next_fy.id, journal_codes=("AN", "RAN"))
+    already = balance_by_auxiliary(db, next_fy.id, journal_codes=("AN", "RAN"))
     lines = []
     for key in sorted(set(target) | set(already)):
         info = target.get(key) or already[key]
@@ -148,7 +148,7 @@ def check_pre_closing(db: Session, company_id: int, fiscal_year_id: int) -> dict
         "checks": checks,
         "next_start_date": str(_next_period(fy)[0]),
         "next_end_date": str(_next_period(fy)[1]),
-        "result_allocated": fy.is_closed and _allocation_entry(db, fy) is not None,
+        "result_allocated": fy.is_closed and allocation_entry(db, fy) is not None,
         "can_close": can_close,
     }
 
@@ -245,7 +245,7 @@ def close_fiscal_year_and_open_next(
     }
 
 
-def _allocation_entry(db: Session, fy: FiscalYear) -> Optional[JournalEntry]:
+def allocation_entry(db: Session, fy: FiscalYear) -> Optional[JournalEntry]:
     """Affectation déjà passée pour cet exercice (hors extourne)."""
     return (
         db.query(JournalEntry)
@@ -258,6 +258,63 @@ def _allocation_entry(db: Session, fy: FiscalYear) -> Optional[JournalEntry]:
     )
 
 
+def plan_allocation(
+    resultat: float,
+    legal_form: str,
+    capital: float,
+    credit_of: Callable[[str], float],
+    dividendes: float = 0.0,
+    autres_reserves: float = 0.0,
+    reserve_legale_pct: float = 5.0,
+) -> dict:
+    """
+    Répartition du résultat : pertes antérieures, réserve légale jusqu'à 10 % du capital, autres réserves, dividendes, et le
+    reste en report à nouveau. `credit_of(racine)` donne le solde créditeur d'un compte avant l'affectation. Les montants par
+    compte (`amounts`) sont positifs au crédit.
+    """
+    dividendes, autres_reserves = round(dividendes, 2), round(autres_reserves, 2)
+    if dividendes < 0 or autres_reserves < 0 or not 0 <= reserve_legale_pct <= 100:
+        raise HTTPException(status_code=400, detail="Dividendes et réserves doivent être positifs.")
+    amounts: Dict[str, float] = defaultdict(float)
+    dot_reserve = pertes_imputees = 0.0
+    ran_anterieur = max(0.0, credit_of("110"))
+    if resultat < 0:
+        if dividendes > 0 or autres_reserves > 0:
+            raise HTTPException(status_code=400, detail="Aucun dividende ne peut être pris sur une perte.")
+        distribuable = 0.0
+        amounts["129000"] += -resultat
+        amounts["119000"] -= -resultat
+    else:
+        pertes = max(0.0, -credit_of("119"))
+        pertes_imputees = min(pertes, resultat)
+        benefice_net_pertes = round(max(0.0, resultat - pertes), 2)
+        if (legal_form or "").upper() in _LEGAL_RESERVE_FORMS:
+            plafond = round(float(capital or 0.0) * 0.10, 2)
+            dot_reserve = round(min(max(0.0, plafond - credit_of("1061")), benefice_net_pertes * reserve_legale_pct / 100.0), 2)
+        distribuable = round(benefice_net_pertes - dot_reserve + ran_anterieur, 2)
+        if dividendes + autres_reserves > distribuable + 0.009:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Dividendes et autres réserves supérieurs au bénéfice distribuable ({distribuable:.2f} € après pertes antérieures et réserve légale).",
+            )
+        amounts["120000"] -= resultat
+        amounts["119000"] += pertes_imputees
+        amounts["106100"] += dot_reserve
+        amounts["106800"] += autres_reserves
+        amounts["457000"] += dividendes
+        amounts["110000"] += round(benefice_net_pertes - dot_reserve - autres_reserves - dividendes, 2)
+    return {
+        "amounts": {num: round(amt, 2) for num, amt in amounts.items() if abs(amt) >= 0.01},
+        "reserve_legale": dot_reserve,
+        "autres_reserves": autres_reserves,
+        "dividendes": dividendes,
+        "pertes_imputees": round(pertes_imputees, 2),
+        "report_a_nouveau": round(amounts["110000"] + amounts["119000"], 2),
+        "ran_anterieur": ran_anterieur,
+        "distribuable": distribuable,
+    }
+
+
 def allocate_result(
     db: Session,
     company_id: int,
@@ -266,10 +323,11 @@ def allocate_result(
     dividendes_amount: float = 0.0,
     reserve_legale_pct: float = 5.0,
     actor_role: str = "EXPERT_COMPTABLE",
+    autres_reserves: float = 0.0,
 ) -> dict:
     """
     Affecte le résultat d'un exercice clôturé, à la date de l'assemblée qui l'a décidé (écriture en brouillard) :
-    pertes antérieures, puis réserve légale jusqu'à 10 % du capital, dividendes, et le reste en report à nouveau.
+    la répartition est celle de `plan_allocation`.
     """
     if actor_role != "EXPERT_COMPTABLE":
         raise HTTPException(status_code=403, detail="Seul le rôle Expert-Comptable est autorisé à affecter le résultat.")
@@ -281,7 +339,7 @@ def allocate_result(
         raise HTTPException(status_code=404, detail="Exercice introuvable.")
     if not fy.is_closed:
         raise HTTPException(status_code=400, detail="Clôturez l'exercice avant d'affecter son résultat.")
-    existing = _allocation_entry(db, fy)
+    existing = allocation_entry(db, fy)
     if existing:
         raise HTTPException(
             status_code=400,
@@ -302,13 +360,9 @@ def allocate_result(
             status_code=400,
             detail=f"Aucun exercice ouvert après la clôture ne contient la date du {assembly_date:%d/%m/%Y}.",
         )
-    dividendes = round(dividendes_amount, 2)
-    if dividendes < 0 or not 0 <= reserve_legale_pct <= 100:
-        raise HTTPException(status_code=400, detail="Dividendes et réserve légale doivent être positifs.")
-
     company = db.query(Company).filter(Company.id == company_id).first()
     resultat = compute_financial_statements(db, company_id, fy.id)["compte_de_resultat"]["resultat_net"]
-    opening = _balance_by_auxiliary(db, target.id)
+    opening = balance_by_auxiliary(db, target.id)
 
     def credit_of(prefix: str) -> float:
         return round(-sum(v["net"] for (num, _aux), v in opening.items() if num.startswith(prefix)), 2)
@@ -317,34 +371,13 @@ def allocate_result(
     if abs(resultat) < 0.01:
         raise HTTPException(status_code=400, detail=f"Le résultat {fy.millesime} est nul : rien à affecter.")
 
-    amounts: Dict[str, float] = defaultdict(float)  # crédit positif, débit négatif
-    dot_reserve = 0.0
-    if resultat < 0:
-        if dividendes > 0:
-            raise HTTPException(status_code=400, detail="Aucun dividende ne peut être pris sur une perte.")
-        amounts["129000"] += -resultat
-        amounts["119000"] -= -resultat
-    else:
-        pertes = max(0.0, -credit_of("119"))
-        ran_anterieur = max(0.0, credit_of("110"))
-        benefice_net_pertes = round(max(0.0, resultat - pertes), 2)
-        if (company.legal_form or "").upper() in _LEGAL_RESERVE_FORMS:
-            plafond = round(float(company.capital_social or 0.0) * 0.10, 2)
-            dot_reserve = round(min(max(0.0, plafond - credit_of("1061")), benefice_net_pertes * reserve_legale_pct / 100.0), 2)
-        distribuable = round(benefice_net_pertes - dot_reserve + ran_anterieur, 2)
-        if dividendes > distribuable + 0.009:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Dividendes supérieurs au bénéfice distribuable ({distribuable:.2f} € après pertes antérieures et réserve légale).",
-            )
-        amounts["120000"] -= resultat
-        amounts["119000"] += min(pertes, resultat)
-        amounts["106100"] += dot_reserve
-        amounts["457000"] += dividendes
-        amounts["110000"] += round(benefice_net_pertes - dot_reserve - dividendes, 2)
+    plan = plan_allocation(
+        resultat, company.legal_form, company.capital_social, credit_of, dividendes_amount, autres_reserves, reserve_legale_pct
+    )
 
     labels = {
         "106100": "Dotation à la réserve légale",
+        "106800": "Dotation aux autres réserves",
         "457000": "Dividendes attribués aux associés",
         "110000": "Report à nouveau créditeur",
         "119000": "Report à nouveau débiteur",
@@ -356,8 +389,7 @@ def allocate_result(
             "debit": round(-amt, 2) if amt < 0 else 0.0,
             "credit": round(amt, 2) if amt > 0 else 0.0,
         }
-        for num, amt in amounts.items()
-        if abs(amt) >= 0.01
+        for num, amt in plan["amounts"].items()
     ]
     entry = create_journal_entry(
         db,
@@ -379,7 +411,8 @@ def allocate_result(
         "entry_id": entry.id,
         "fiscal_year_label": target.label,
         "resultat_net": resultat,
-        "reserve_legale": dot_reserve,
-        "dividendes": dividendes,
-        "report_a_nouveau": round(amounts["110000"] + amounts["119000"], 2),
+        "reserve_legale": plan["reserve_legale"],
+        "autres_reserves": plan["autres_reserves"],
+        "dividendes": plan["dividendes"],
+        "report_a_nouveau": plan["report_a_nouveau"],
     }

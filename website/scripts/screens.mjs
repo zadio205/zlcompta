@@ -28,6 +28,7 @@ export const SCREENS = [
   ['Emprunts, Analytique & Budget', 'emprunts'],
   ['Révision, TVA & Cut-Off', 'revision'],
   ['Bilan, CR, Clôture & FEC', 'etats'],
+  ['Juridique annuel', 'juridique'],
   ['Liasse, Plaquette & EDI', 'liasse'],
   ['Factur-X PDF/A-3', 'facturx'],
   ['NDF/IK, Devises, Conso & LAB', 'gouvernance'],

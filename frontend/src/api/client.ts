@@ -1,4 +1,4 @@
-import type { AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, EntriesPage, JournalEntry, MissingInvoice, ServerAccount, TaxOfficeDirectory, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
+import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, EntriesPage, JournalEntry, LegalOverviewRow, MissingInvoice, ServerAccount, TaxOfficeDirectory, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
@@ -127,6 +127,21 @@ export const api = {
     request<any>(`/companies/${companyId}/client-space/shared`, { method: 'POST', body: JSON.stringify({ ged_document_id: gedDocumentId, label }) }),
   unshareDocument: (companyId: number, sharedId: number) =>
     request<any>(`/companies/${companyId}/client-space/shared/${sharedId}`, { method: 'DELETE' }),
+
+  // Juridique annuel
+  getLegalOverview: () => request<LegalOverviewRow[]>('/companies/cabinet/annual-legal'),
+  getAnnualLegal: (companyId: number, fyId: number) =>
+    request<AnnualLegalState>(`/companies/${companyId}/annual-legal?fiscal_year_id=${fyId}`),
+  saveAnnualLegal: (companyId: number, fyId: number, data: Partial<AnnualLegalInput>) =>
+    request<AnnualLegalState>(`/companies/${companyId}/annual-legal?fiscal_year_id=${fyId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  approveAnnualAccounts: (companyId: number, fyId: number, approved: boolean) =>
+    request<AnnualLegalState>(`/companies/${companyId}/annual-legal/approval?fiscal_year_id=${fyId}`, { method: 'POST', body: JSON.stringify({ approved }) }),
+  bookLegalAllocation: (companyId: number, fyId: number) =>
+    request<AnnualLegalState>(`/companies/${companyId}/annual-legal/allocation?fiscal_year_id=${fyId}`, { method: 'POST' }),
+  downloadLegalDocument: (companyId: number, fyId: number, code: string, format: 'pdf' | 'docx') =>
+    downloadBlobFromUrl(`${API_BASE}/companies/${companyId}/annual-legal/documents/${code}?fiscal_year_id=${fyId}&file_format=${format}`, `${code}.${format}`),
+  downloadFilingPackage: (companyId: number, fyId: number) =>
+    downloadBlobFromUrl(`${API_BASE}/companies/${companyId}/annual-legal/filing-package?fiscal_year_id=${fyId}`, 'depot-comptes.zip'),
 
   // Espace client, côté client
   listMyCompanies: () => request<{ id: number; name: string }[]>('/espace-client/dossiers'),
