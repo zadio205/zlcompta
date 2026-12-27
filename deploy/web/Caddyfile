@@ -1,0 +1,9 @@
+# HTTPS avec un certificat reconnu, obtenu et renouvelé automatiquement
+{$ZLCOMPTA_DOMAIN} {
+	reverse_proxy portail:8443
+}
+
+# Adresse sans « www » : renvoyée vers le site. Un appareil n'est reconnu que sur une seule adresse.
+{$ZLCOMPTA_REDIRECT_DOMAIN:http://sans-redirection.invalid} {
+	redir https://{$ZLCOMPTA_DOMAIN}{uri} permanent
+}

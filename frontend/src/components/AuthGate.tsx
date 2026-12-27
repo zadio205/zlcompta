@@ -1,87 +1,29 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { KeyRound, Loader2, LogIn, ShieldCheck } from 'lucide-react'
+import { KeyRound, LogIn, ShieldCheck } from 'lucide-react'
 import { api, AUTH_REQUIRED_EVENT } from '../api/client'
 import { AuthStatus, LocalUser } from '../types'
 import { rememberRights } from '../utils/rights'
-import { ZlLogo } from './ZlLogo'
-
-export const SOURCE_URL = 'https://github.com/zadio205/zlcompta'
+import { Card, Field } from './GateCard'
+import { InvitationGate } from './InvitationGate'
 
 export interface ServerSession {
   user: LocalUser
   logout: () => void
+  /** Accès par lien d'invitation, sans mot de passe. */
+  byInvitation: boolean
+  /** Propriétaire du logiciel, dans l'espace de démonstration du portail web. */
+  managesCabinets: boolean
 }
 
-const inputClass =
-  'w-full px-3.5 py-2.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-sm focus:outline-none focus:ring-2 focus:ring-pistache-500'
-
-const Field: React.FC<{ label: string; hint?: string } & React.InputHTMLAttributes<HTMLInputElement>> = ({
-  label,
-  hint,
-  ...props
-}) => (
-  <label className="block text-xs font-semibold text-[#445949] dark:text-slate-300 space-y-1">
-    <span>{label}</span>
-    <input required className={inputClass} {...props} />
-    {hint && <span className="block font-normal text-[11px] text-[#5c7361] dark:text-slate-400">{hint}</span>}
-  </label>
-)
-
-const Card: React.FC<{
-  title: string
-  intro: string
-  error: string
-  busy: boolean
-  submitLabel: string
-  icon: React.ReactNode
-  onSubmit: () => void
-  children: React.ReactNode
-}> = ({ title, intro, error, busy, submitLabel, icon, onSubmit, children }) => (
-  <div className="min-h-screen flex flex-col items-center justify-center gap-4 p-4 bg-[#fafbf8] dark:bg-forest-950 text-[#14291a] dark:text-[#edf5ea]">
-    <form
-      onSubmit={(e) => {
-        e.preventDefault()
-        onSubmit()
-      }}
-      className="w-full max-w-sm rounded-3xl bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-800 p-7 shadow-sm space-y-4"
-    >
-      <ZlLogo variant="badge" className="w-14 h-14 rounded-2xl p-1.5" />
-      <div>
-        <h1 className="text-xl font-bold tracking-tight">{title}</h1>
-        <p className="text-xs text-[#5c7361] dark:text-slate-300 mt-1">{intro}</p>
-      </div>
-      {error && (
-        <div
-          role="alert"
-          className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300"
-        >
-          {error}
-        </div>
-      )}
-      {children}
-      <button
-        type="submit"
-        disabled={busy}
-        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-90 cursor-pointer disabled:opacity-50"
-      >
-        {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : icon}
-        {submitLabel}
-      </button>
-    </form>
-    <p className="text-[11px] text-[#5c7361] dark:text-slate-400">
-      Données hébergées par votre cabinet • Logiciel libre AGPL-3.0 •{' '}
-      <a href={SOURCE_URL} target="_blank" rel="noreferrer" className="underline">
-        Code source
-      </a>
-    </p>
-  </div>
-)
+const hasInvitation = () => window.location.hash.includes('invitation=')
 
 export const AuthGate: React.FC<{ children: (session: ServerSession | null) => React.ReactNode }> = ({ children }) => {
   const [status, setStatus] = useState<AuthStatus | null>(null)
   const [form, setForm] = useState({ code: '', username: '', full_name: '', email: '', password: '', next: '', confirm: '' })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  // Un lien d'invitation passe avant une session déjà ouverte : il peut venir d'un autre cabinet
+  const [invited, setInvited] = useState(hasInvitation)
 
   const refresh = useCallback(
     () =>
@@ -98,8 +40,13 @@ export const AuthGate: React.FC<{ children: (session: ServerSession | null) => R
 
   useEffect(() => {
     refresh()
+    const onLink = () => hasInvitation() && setInvited(true)
     window.addEventListener(AUTH_REQUIRED_EVENT, refresh)
-    return () => window.removeEventListener(AUTH_REQUIRED_EVENT, refresh)
+    window.addEventListener('hashchange', onLink)
+    return () => {
+      window.removeEventListener(AUTH_REQUIRED_EVENT, refresh)
+      window.removeEventListener('hashchange', onLink)
+    }
   }, [refresh])
 
   const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) =>
@@ -124,6 +71,14 @@ export const AuthGate: React.FC<{ children: (session: ServerSession | null) => R
 
   if (!status) return <div className="p-8 text-sm text-[#5c7361]">Initialisation de ZLCompta...</div>
   if (!status.server_mode) return <>{children(null)}</>
+
+  if (status.by_invitation && (!status.user || invited)) {
+    const enter = async () => {
+      await refresh()
+      setInvited(false)
+    }
+    return <InvitationGate status={status} onEntered={enter} />
+  }
 
   const passwordHint = `${status.min_password_length} caractères minimum. Une phrase de plusieurs mots convient bien.`
 
@@ -220,5 +175,5 @@ export const AuthGate: React.FC<{ children: (session: ServerSession | null) => R
     api.logout().finally(refresh)
   }
   // La clé remonte l'application à neuf quand un autre utilisateur se connecte sur le même poste.
-  return <React.Fragment key={status.user.id}>{children({ user: status.user, logout })}</React.Fragment>
+  return <React.Fragment key={status.user.id}>{children({ user: status.user, logout, byInvitation: !!status.by_invitation, managesCabinets: !!status.manages_cabinets })}</React.Fragment>
 }

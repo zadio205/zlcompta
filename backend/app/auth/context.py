@@ -17,6 +17,21 @@ def is_server_mode() -> bool:
     return os.environ.get("ZLCOMPTA_SERVER_MODE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def is_invitation_mode() -> bool:
+    """Accès par lien d'invitation et appareil reconnu, sans identifiant ni mot de passe."""
+    return is_server_mode() and os.environ.get("ZLCOMPTA_ACCESS", "").strip().lower() == "invitation"
+
+
+def is_hosted() -> bool:
+    """Cabinet servi par le portail web : la machine n'appartient pas au cabinet et en sert d'autres."""
+    return is_server_mode() and bool(os.environ.get("ZLCOMPTA_PORTAL_SECRET"))
+
+
+def is_demo_space() -> bool:
+    """Espace de démonstration du propriétaire du logiciel, qui y gère aussi la liste des cabinets."""
+    return is_hosted() and os.environ.get("ZLCOMPTA_DEMO_SPACE") == "1"
+
+
 @dataclass(frozen=True)
 class CurrentUser:
     id: int

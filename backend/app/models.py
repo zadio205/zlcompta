@@ -71,6 +71,55 @@ class WebSession(Base):
     user_agent = Column(String(200), default="")
 
 
+class WebInvitation(Base):
+    """Lien d'invitation à usage unique. Seule l'empreinte SHA-256 du lien est stockée."""
+
+    __tablename__ = "web_invitations"
+
+    id = Column(Integer, primary_key=True)
+    token_hash = Column(String(64), unique=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("local_users.id"), nullable=False, index=True)
+    invited_by = Column(String(120), default="", nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+    # Code d'activation : envoyé par e-mail à l'ouverture du lien, ou remis par la personne qui invite (sans échéance propre)
+    code_hash = Column(String(64), default="", nullable=False)
+    code_expires_at = Column(DateTime, nullable=True)
+    code_tries = Column(Integer, default=0, nullable=False)
+    codes_sent = Column(Integer, default=0, nullable=False)
+
+
+class WebDevice(Base):
+    """Navigateur reconnu, activé par un lien d'invitation. L'effacer retire l'accès."""
+
+    __tablename__ = "web_devices"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("local_users.id"), nullable=False, index=True)
+    token_hash = Column(String(64), unique=True, nullable=False)
+    session_hash = Column(String(64), default="", nullable=False)  # session ouverte depuis cet appareil
+    label = Column(String(80), default="", nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    last_seen_at = Column(DateTime, nullable=False)
+    pin_hash = Column(String(200), nullable=False)  # code personnel, propre à cet appareil
+    pin_tries = Column(Integer, default=0, nullable=False)
+    # Clé d'accès (empreinte, visage ou code de l'appareil), facultative
+    credential_id = Column(String(1400), default="", nullable=False)
+    public_key = Column(Text, default="", nullable=False)
+    sign_count = Column(Integer, default=0, nullable=False)
+
+
+class WebRecoveryCode(Base):
+    """Code de secours d'un expert-comptable qui a perdu tous ses appareils."""
+
+    __tablename__ = "web_recovery_codes"
+
+    user_id = Column(Integer, ForeignKey("local_users.id"), primary_key=True)
+    code_hash = Column(String(64), unique=True, nullable=False)
+    created_at = Column(DateTime, nullable=False)
+
+
 class Company(Base):
     __tablename__ = "companies"
 

@@ -52,6 +52,10 @@ def main() -> None:
         from app.server_mode import main as server_main
 
         sys.exit(server_main(sys.argv[2:]))
+    if len(sys.argv) > 1 and sys.argv[1] == "portail":
+        from app.portal.__main__ import main as portal_main
+
+        sys.exit(portal_main(sys.argv[2:]))
     os.environ.setdefault("ZLCOMPTA_ENV", "production")
     os.environ.setdefault("ZLCOMPTA_SEED_DEMO", "0")
     _configure_logging()

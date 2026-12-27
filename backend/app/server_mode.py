@@ -2,6 +2,9 @@
 
     python server_entry.py server                         (ou « zlcompta-backend server »)
     python server_entry.py server reset-password <identifiant>
+    python server_entry.py server --invitation            (accès par lien, sans mot de passe)
+    python server_entry.py server inviter "Prénom Nom"    (lien d'un expert-comptable)
+    python server_entry.py server rattacher <portail> <clé>
 """
 from __future__ import annotations
 
@@ -130,6 +133,36 @@ def _reset_password(username: str) -> int:
     return 0
 
 
+def create_accountant_link(full_name: str, email: str = "") -> dict:
+    """Premier accès ou dépannage : ajoute un appareil à un expert-comptable, créé s'il n'existe pas.
+
+    Réservé à qui a déjà la main sur la machine, donc sur les données.
+    """
+    from .auth import devices
+    from .auth.context import ROLE_EC
+    from .database import SessionLocal
+    from .migrations import open_database
+    from .models import LocalUser
+
+    open_database()
+    with SessionLocal() as db:
+        user = db.query(LocalUser).filter(LocalUser.full_name == full_name.strip(), LocalUser.role == ROLE_EC).first()
+        if user is None:
+            user = devices.add_person(db, full_name=full_name, email=email, role=ROLE_EC)
+        user.is_active = True
+        link = devices.invite(db, user, "l'administrateur du serveur", by_hand=True)
+        db.commit()
+    return link
+
+
+def print_link(link: dict, address: str) -> None:
+    print(
+        f"\n  LIEN D'INVITATION de {link['full_name']}, valable 7 jours et une seule fois :\n  {address}/#invitation={link['token']}\n"
+        f"\n  CODE D'ACTIVATION, demandé après l'ouverture du lien : {link['activation_code']}\n",
+        flush=True,
+    )
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="zlcompta-backend server", description="ZLCompta en mode serveur cabinet")
     parser.add_argument("--host", default=os.environ.get("ZLCOMPTA_HOST", "0.0.0.0"))
@@ -148,21 +181,55 @@ def main(argv: list[str]) -> int:
         default=os.environ.get("ZLCOMPTA_BEHIND_PROXY", "") == "1",
         help="HTTP simple, uniquement derrière un reverse proxy qui assure le HTTPS",
     )
+    parser.add_argument(
+        "--invitation",
+        action="store_true",
+        default=os.environ.get("ZLCOMPTA_ACCESS", "") == "invitation",
+        help="accès par lien d'invitation et appareil reconnu, sans identifiant ni mot de passe",
+    )
+    parser.add_argument("--uds", default="", help=argparse.SUPPRESS)  # lancé par le portail web
     sub = parser.add_subparsers(dest="command")
+    link = sub.add_parser("inviter", help="crée le lien d'invitation d'un expert-comptable")
+    link.add_argument("full_name", help="prénom et nom, entre guillemets")
+    link.add_argument("--email", default="")
     reset = sub.add_parser("reset-password", help="donne un mot de passe temporaire à un compte")
     reset.add_argument("username")
+    attach = sub.add_parser("rattacher", help="envoie au portail web la liste des personnes du cabinet (jamais les dossiers)")
+    attach.add_argument("portal", help="adresse du portail, par exemple https://app.exemple.fr")
+    attach.add_argument("key", help="clé remise par le propriétaire du logiciel")
+    sub.add_parser("detacher", help="arrête cet envoi")
     args = parser.parse_args(argv)
 
     if bool(args.tls_cert) != bool(args.tls_key):
         parser.error("--tls-cert et --tls-key vont ensemble.")
 
     os.environ["ZLCOMPTA_SERVER_MODE"] = "1"
+    if args.invitation or args.command in ("inviter", "rattacher", "detacher"):
+        os.environ["ZLCOMPTA_ACCESS"] = "invitation"
     os.environ.setdefault("ZLCOMPTA_ENV", "production")
     os.environ.setdefault("ZLCOMPTA_SEED_DEMO", "0")
     _default_paths()
+    address = f"{'http' if args.behind_proxy else 'https'}://{(args.name or [socket.gethostname()])[0]}:{args.port}"
+
+    if args.command == "inviter":
+        print_link(create_accountant_link(args.full_name, args.email), address)
+        return 0
 
     if args.command == "reset-password":
         return _reset_password(args.username)
+
+    if args.command in ("rattacher", "detacher"):
+        from .migrations import open_database
+        from .services.portal_report import ReportError, attach as attach_portal, detach
+
+        open_database()
+        try:
+            attach_portal(args.portal, args.key) if args.command == "rattacher" else detach()
+        except ReportError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        print("Cabinet rattaché au portail." if args.command == "rattacher" else "Cabinet détaché du portail.")
+        return 0
 
     import uvicorn
 
@@ -176,6 +243,11 @@ def main(argv: list[str]) -> int:
         print("Interface web introuvable : lancez « npm run build » dans frontend/.", file=sys.stderr)
         return 1
 
+    if args.uds:
+        # Seul le portail ouvre cette socket : l'adresse du navigateur et le HTTPS viennent de ses en-têtes
+        uvicorn.run(app, uds=args.uds, forwarded_allow_ips="*", log_level="warning", access_log=False, workers=1, timeout_graceful_shutdown=5)
+        return 0
+
     tls: dict = {}
     if not args.behind_proxy:
         if args.tls_cert:
@@ -186,5 +258,15 @@ def main(argv: list[str]) -> int:
 
     scheme = "http" if args.behind_proxy else "https"
     print(f"ZLCompta, mode serveur : {scheme}://{socket.gethostname()}:{args.port} (données : {DATA_DIR})", flush=True)
+    if args.invitation:
+        from .auth.devices import has_active_accountant
+        from .database import SessionLocal
+        from .migrations import open_database
+
+        open_database()
+        with SessionLocal() as db:
+            first_start = not has_active_accountant(db)
+        if first_start:
+            print('\n  PREMIER DÉMARRAGE : créez votre lien avec  python server_entry.py server inviter "Prénom Nom"\n', flush=True)
     uvicorn.run(app, host=args.host, port=args.port, log_level="info", access_log=False, workers=1, timeout_graceful_shutdown=5, **tls)
     return 0

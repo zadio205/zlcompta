@@ -17,10 +17,13 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from ..database import DATA_DIR, SessionLocal
-from ..models import Company, DossierAccess, LocalUser, UserCredential, WebSession
-from .context import ROLE_CLIENT, ROLE_COLLAB, ROLE_EC, CurrentUser
+from ..models import Company, DossierAccess, LocalUser, UserCredential, WebDevice, WebInvitation, WebRecoveryCode, WebSession
+from .context import ROLE_CLIENT, ROLE_COLLAB, ROLE_EC, CurrentUser, is_invitation_mode
 
-COOKIE_NAME = "zlc_session"
+# Sur le portail web, un même navigateur peut avoir accès à plusieurs cabinets : chacun a ses propres cookies
+_SPACE = os.environ.get("ZLCOMPTA_SPACE", "").strip()
+COOKIE_NAME = f"zlc_session_{_SPACE}" if _SPACE else "zlc_session"
+DEVICE_COOKIE = f"zlc_appareil_{_SPACE}" if _SPACE else "zlc_appareil"
 SESSION_IDLE = timedelta(hours=12)
 SESSION_MAX = timedelta(days=7)
 LAST_SEEN_REFRESH = timedelta(minutes=5)
@@ -109,7 +112,7 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def open_session(db: Session, user: LocalUser, ip: str, user_agent: str) -> str:
+def open_session(db: Session, user: LocalUser, ip: str, user_agent: str, commit: bool = True) -> str:
     now = utcnow()
     db.query(WebSession).filter(
         (WebSession.expires_at < now) | (WebSession.last_seen_at < now - SESSION_IDLE)
@@ -129,7 +132,8 @@ def open_session(db: Session, user: LocalUser, ip: str, user_agent: str) -> str:
     cred = db.get(UserCredential, user.id)
     if cred:
         cred.last_login_at = now
-    db.commit()
+    if commit:
+        db.commit()
     return token
 
 
@@ -253,10 +257,13 @@ def set_dossiers(db: Session, user_id: int, *, all_dossiers: Optional[bool], com
 
 
 def active_admin_ids(db: Session) -> list[int]:
+    # Par invitation, seul compte un expert-comptable qui a déjà ouvert son lien
+    access = WebDevice if is_invitation_mode() else UserCredential
     rows = (
         db.query(LocalUser.id)
-        .join(UserCredential, UserCredential.user_id == LocalUser.id)
+        .join(access, access.user_id == LocalUser.id)
         .filter(LocalUser.role == ROLE_EC, LocalUser.is_active.is_(True))
+        .distinct()
         .all()
     )
     return [r[0] for r in rows]
@@ -269,6 +276,8 @@ def setup_required(db: Session) -> bool:
 
 def prepare_first_start() -> Optional[str]:
     """Crée (ou relit) le code à usage unique qui protège la création du premier compte."""
+    if is_invitation_mode():
+        return None
     with SessionLocal() as db:
         if not setup_required(db):
             SETUP_CODE_FILE.unlink(missing_ok=True)
@@ -302,6 +311,21 @@ def create_first_admin(db: Session, *, code: str, username: str, full_name: str,
 _USER_FIELDS = ("username", "full_name", "role", "email", "avatar_url", "is_active")
 
 
+_DEVICE_FIELDS = ("token_hash", "pin_hash", "pin_tries", "label", "created_at", "last_seen_at", "credential_id", "public_key", "sign_count")
+_INVITATION_FIELDS = ("token_hash", "invited_by", "created_at", "expires_at", "used_at", "code_hash", "code_expires_at", "code_tries", "codes_sent")
+
+
+def _access_rows(db: Session, user_id: int) -> dict:
+    def rows(model, fields):
+        return [{f: getattr(r, f) for f in fields} for r in db.query(model).filter(model.user_id == user_id)]
+
+    return {
+        "devices": rows(WebDevice, _DEVICE_FIELDS),
+        "invitations": rows(WebInvitation, _INVITATION_FIELDS),
+        "recovery": rows(WebRecoveryCode, ("code_hash", "created_at")),
+    }
+
+
 def snapshot_accounts() -> list[dict]:
     """Comptes de connexion à conserver quand le fichier de base est remplacé."""
     with SessionLocal() as db:
@@ -313,6 +337,7 @@ def snapshot_accounts() -> list[dict]:
                 "must_change_password": c.must_change_password,
                 "all_dossiers": c.all_dossiers,
                 "can_validate": c.can_validate,
+                **(_access_rows(db, u.id) if is_invitation_mode() else {}),
             }
             for u, c in rows
         ]
@@ -325,7 +350,12 @@ def reinstate_accounts(accounts: list[dict]) -> None:
     cas, chacun doit se reconnecter."""
     with SessionLocal() as db:
         db.query(WebSession).delete(synchronize_session=False)
-        if setup_required(db):
+        by_invitation = is_invitation_mode()
+        if by_invitation:
+            # Une sauvegarde ne rend jamais un accès retiré depuis, et n'en apporte pas d'un autre cabinet
+            for model in (WebDevice, WebInvitation, WebRecoveryCode, DossierAccess, UserCredential):
+                db.query(model).delete(synchronize_session=False)
+        if by_invitation or setup_required(db):
             for acc in accounts:
                 user = db.query(LocalUser).filter(LocalUser.username == acc["username"]).first()
                 if user is None:
@@ -340,5 +370,7 @@ def reinstate_accounts(accounts: list[dict]) -> None:
                 cred.all_dossiers = acc["all_dossiers"]
                 cred.can_validate = acc["can_validate"]
                 db.add(cred)
+                for key, model in (("devices", WebDevice), ("invitations", WebInvitation), ("recovery", WebRecoveryCode)):
+                    db.add_all(model(user_id=user.id, **row) for row in acc.get(key, ()))
         db.commit()
     prepare_first_start()

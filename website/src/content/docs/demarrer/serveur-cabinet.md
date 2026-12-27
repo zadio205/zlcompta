@@ -18,6 +18,8 @@ ZLCompta peut tourner sur **un seul ordinateur du cabinet** et s'ouvrir depuis l
 | Utilisateurs | Un seul poste | Plusieurs en même temps, chacun avec son compte |
 | Données | Sur votre poste | Sur le serveur du cabinet |
 
+Pour un accès sans mot de passe, par lien d'invitation, voir la [version web sur invitation](../version-web/).
+
 ## Installer avec Docker
 
 Sur le serveur (Linux, ou Windows et macOS avec Docker Desktop) :

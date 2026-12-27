@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api/client'
 import { ExternalBackupCard } from './ExternalBackupCard'
+import { isHosted } from '../utils/rights'
 
 interface DossierStorageItem {
   id: number
@@ -530,7 +531,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
             </div>
           )}
 
-          {info && <ExternalBackupCard status={info.external_backup} onChanged={refreshInfo} />}
+          {info && !isHosted() && <ExternalBackupCard status={info.external_backup} onChanged={refreshInfo} />}
 
           {/* Restauration (auto-détection dossier(s) vs cabinet complet) */}
           <div className="rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4 space-y-3">
