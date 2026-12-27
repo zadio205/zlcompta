@@ -128,21 +128,166 @@ def _find_header(rows: List[List[Any]]) -> Tuple[int, Dict[str, int]]:
     return -1, {}
 
 
+class FixedWidth(list):
+    """Lignes d'un fichier à largeur fixe, remises en colonnes titrées : une par ligne du fichier, pour citer la bonne."""
+
+    layout = ""
+    first_line = 1  # numéro, dans le fichier, de la ligne qui porte ici les titres ; 0 si elle est ajoutée
+
+
+_FIXED_TITLES = [
+    "Numéro de compte", "Intitulé du compte", "Compte auxiliaire", "Code journal", "Date", "Libellé", "Numéro de pièce", "Sens", "Montant",
+    "Section analytique",
+]
+_UNREADABLE = ["?"] + [None] * 7 + ["illisible", None]
+
+# Quadra, ligne « M » : compte (2-9), journal (10-11), folio, date JJMMAA (15-20), libellé (22-41), sens (42), montant signé
+# en centimes (43-55), pièce (100-107), journal sur 3 (111-113), libellé long (117-146).
+_QUADRA = re.compile(r"M(.{8})(.{2}).{3}(\d{6}).(.{20})([DC])([+\- 0]\d{12})")
+# Sage PNM : journal, date JJMMAA, type de pièce, compte, type de compte, auxiliaire, référence, libellé, mode de paiement,
+# échéance, sens, montant. La première ligne est le nom de la société.
+_PNM = re.compile(r"(.{3})(\d{6}).{2}(.{13})(.)(.{13})(.{13})(.{25}).(?:\d{6}| {6})([DC])([ \d.,-]{20})")
+
+
+def _quadra_rows(lines: List[str]) -> Optional[FixedWidth]:
+    entries = [l for l in lines if l.startswith("M")]
+    if not entries or sum(bool(_QUADRA.match(l)) for l in entries) * 2 <= len(entries):
+        return None
+    labels = {l[1:9].strip(): l[9:39].strip() for l in lines if l.startswith("C")}
+    rows = FixedWidth([_FIXED_TITLES])
+    rows.layout, rows.first_line = "Quadra (ASCII)", 0
+    for line in lines:
+        match = _QUADRA.match(line)
+        if match:
+            account, journal, day, label, sense, cents = (g.strip() for g in match.groups())
+            amount = Decimal(cents) / 100
+            rows.append([
+                account, labels.get(account), None, line[110:113].strip() or journal, day, line[116:146].strip() or label,
+                line[99:107].strip(), sense, f"{amount:.2f}", None,
+            ])
+        elif line.startswith("M"):
+            rows.append(list(_UNREADABLE))
+        else:
+            rows.append([])
+            if line.startswith("I") and rows[-2]:  # répartition analytique de la ligne qui précède
+                rows[-2][-1] = line[19:29].strip()
+    return rows
+
+
+def _pnm_rows(lines: List[str]) -> Optional[FixedWidth]:
+    entries = [l for l in lines[1:] if l.strip()]
+    if not entries or sum(bool(_PNM.match(l)) for l in entries) * 2 <= len(entries):
+        return None
+    rows = FixedWidth([_FIXED_TITLES])
+    rows.layout = "Sage (PNM)"
+    if _PNM.match(lines[0]):  # fichier sans le nom de la société
+        rows.first_line, lines = 0, ["", *lines]
+    for line in lines[1:]:
+        match = _PNM.match(line)
+        if match:
+            journal, day, account, kind, aux, reference, label, sense, amount = (g.strip() for g in match.groups())
+            if kind == "A":  # ligne analytique : elle répète un montant déjà passé en comptabilité générale
+                rows.append([])
+                if len(rows) > 2 and rows[-2]:
+                    rows[-2][-1] = aux or "analytique"
+                continue
+            rows.append([account, None, aux, journal, day, label, reference or line[105:112].strip(), sense, amount, None])
+        else:
+            rows.append(list(_UNREADABLE) if line.strip() else [])
+    return rows
+
+
+def _amounts_of(rows: List[List[Any]], index: int) -> Optional[List[Decimal]]:
+    try:
+        amounts = [parse_amount(r[index] if index < len(r) else None) for r in rows]
+    except ValueError:
+        return None
+    return amounts if any(amounts) else None
+
+
+def _guess_in(rows: List[List[Any]]) -> Dict[str, int]:
+    """
+    Colonnes d'un tableau sans titres, d'après son contenu. Les montants ne sont retenus que si une seule lecture équilibre
+    l'ensemble ; dans le doute, rien n'est proposé.
+    """
+    width = max(len(r) for r in rows)
+    cells = [[_text(r[i]) if i < len(r) else "" for r in rows] for i in range(width)]
+
+    def is_day(value: str) -> bool:
+        try:
+            day = parse_date(value)
+        except ValueError:
+            return False
+        return day is not None and 2000 <= day.year < 2100
+
+    account = next((i for i, c in enumerate(cells) if len(set(c)) > 1 and all(re.fullmatch(r"[4-7]\d{2}[0-9A-Za-z]{0,17}", v) for v in c)), None)
+    if account is None:
+        return {}
+    columns = {"account": account}
+    day = next((i for i, c in enumerate(cells) if i != account and all(is_day(v) for v in c)), None)
+    if day is not None:
+        columns["date"] = day
+    sense = next((i for i, c in enumerate(cells) if {v.upper() for v in c} == {"D", "C"}), None)
+    amounts = {i: a for i in range(width) if i not in (account, day, sense) and (a := _amounts_of(rows, i))}
+    with_cents = {i: a for i, a in amounts.items() if any(re.search(r"[.,]\d{1,2}\D*$", v) for v in cells[i])}
+    amounts = with_cents or amounts  # un numéro de ligne ou d'écriture n'a pas de centimes
+
+    if sense is not None:
+        signs = [1 if v.upper() == "D" else -1 for v in cells[sense]]
+        found = [{"sense": sense, "amount": i} for i, a in amounts.items() if not sum(n * v for n, v in zip(signs, a))]
+    else:
+        found = [{"amount": i} for i, a in amounts.items() if not sum(a)]
+        for i, left in amounts.items():
+            for j, right in amounts.items():
+                if i < j and sum(left) == sum(right) and not any(x and y for x, y in zip(left, right)):
+                    # Les charges sont au débit : c'est ce qui dit laquelle des deux colonnes est le débit
+                    costs = sum(x - y for x, y, a in zip(left, right, cells[account]) if a[0] == "6")
+                    if costs:
+                        found.append({"debit": i, "credit": j} if costs > 0 else {"debit": j, "credit": i})
+    if len(found) != 1:
+        return {}
+    columns.update(found[0])
+    texts = [i for i, c in enumerate(cells) if i not in columns.values() and any(re.search(r"[^\W\d_]{2}", v) for v in c)]
+    if texts:
+        columns["label"] = max(texts, key=lambda i: sum(len(v) for v in cells[i]))
+    return columns
+
+
+def _guess_columns(rows: List[List[Any]]) -> Tuple[int, Dict[str, int]]:
+    """Rang de la dernière ligne avant les écritures (-1 si aucune) et colonnes déduites du contenu."""
+    for start in range(min(10, len(rows))):
+        body = [r for r in rows[start:] if any(_text(c) for c in r) and not any("total" in _title(c).split() for c in r)]
+        if len(body) < 2:
+            break
+        columns = _guess_in(body)
+        if columns:
+            return start - 1, columns
+    return -1, {}
+
+
 def _text_rows(raw: bytes) -> List[List[Any]]:
     text = raw.decode("utf-16", errors="replace") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else decode_fec_bytes(raw)
     if "\x00" in text:
         raise HTTPException(status_code=400, detail="Ce fichier n'est ni un tableur ni un fichier texte lisible.")
-    best: List[List[Any]] = []
+    if text.startswith("***"):
+        raise HTTPException(
+            status_code=400, detail="Le format TRA de Cegid n'est pas lu. Choisissez un export CSV, FEC, Quadra (ASCII) ou Sage (PNM) dans le logiciel de paie."
+        )
+    lines = re.split(r"\r\n|\r|\n", text)
+    fixed = _quadra_rows(lines) or _pnm_rows(lines)
+    if fixed:
+        return fixed
+    readings = []
     for separator in ("\t", ";", "|", ","):
         try:
-            rows = [list(r) for r in csv.reader(io.StringIO(text), delimiter=separator)]
+            readings.append([list(r) for r in csv.reader(io.StringIO(text, newline=""), delimiter=separator)])
         except csv.Error:
             continue
-        if _find_header(rows)[1]:
-            return rows
-        if max((len(r) for r in rows), default=0) > max((len(r) for r in best), default=0):
-            best = rows
-    return best
+    for understand in (_find_header, _guess_columns):
+        for rows in readings:
+            if understand(rows)[1]:
+                return rows
+    return max(readings, key=lambda rows: max((len(r) for r in rows), default=0), default=[])
 
 
 def _xls_cell(cell, datemode: int) -> Any:
@@ -257,7 +402,7 @@ def _line_amounts(cell, columns: Dict[str, int]) -> Tuple[Decimal, Decimal]:
 def _read_lines(rows: List[List[Any]], first: int, columns: Dict[str, int], fallback: Optional[date]) -> dict:
     lines, problems = [], []
     totals = undated = 0
-    for number, row in enumerate(rows[first:], start=first + 1):
+    for number, row in enumerate(rows[first:], start=first + (rows.first_line if isinstance(rows, FixedWidth) else 1)):
         if not any(_text(c) for c in row):
             continue
 
@@ -450,6 +595,10 @@ def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, opti
         raise HTTPException(status_code=400, detail="Feuille introuvable dans le classeur.")
     rows = sheets[sheet][1]
     header, columns = found[sheet]
+    guessed = False
+    if not columns and options.columns is None:
+        header, columns = _guess_columns(rows)
+        guessed = bool(columns)
     if options.columns is not None:
         width = max(len(r) for r in rows)
         columns = {role: i for role, i in options.columns.items() if role in TITLES and 0 <= i < width}
@@ -464,6 +613,8 @@ def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, opti
         "header_row": header,
         "columns": columns,
         "recognised": _is_complete(columns),
+        "guessed": guessed,
+        "layout": rows.layout if isinstance(rows, FixedWidth) else "",
         "sample": [[_text(c)[:60] for c in r] for r in rows[start:start + 8]],
         "journals": [{"code": j.code, "label": j.label} for j in journals],
         "journal_code": _choose_journal(journals, options.journal_code, set()),
@@ -474,7 +625,12 @@ def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, opti
     if fy.is_closed:
         problems.append("L'exercice est clôturé : aucune écriture ne peut y être passée.")
     if not preview["recognised"]:
-        problems.append("Colonnes non reconnues : indiquez au moins le compte, puis le débit et le crédit, ou le montant.")
+        if max(len(r) for r in rows) == 1:
+            problems.append(
+                "Aucune colonne trouvée dans ce fichier texte. Choisissez dans le logiciel de paie un export CSV, FEC, Quadra (ASCII) ou Sage (PNM)."
+            )
+        else:
+            problems.append("Colonnes non reconnues : indiquez au moins le compte, puis le débit et le crédit, ou le montant.")
         preview["problems"], preview["problems_count"] = problems, len(problems)
         return preview, []
 
@@ -489,6 +645,8 @@ def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, opti
         problems.append(f"{read['undated']} ligne(s) sans date : indiquez la date de l'écriture.")
     if sum(1 for _h, c in found if c) > 1:
         warnings.append(f"Plusieurs feuilles contiennent des écritures. Seule « {sheets[sheet][0]} » est lue.")
+    if guessed:
+        warnings.append("Ce fichier n'a pas de titres reconnus : les colonnes sont déduites de son contenu. Vérifiez-les.")
     if read["totals"]:
         warnings.append(f"{read['totals']} ligne(s) de total ignorée(s).")
     if any(l["analytic"] for l in lines):

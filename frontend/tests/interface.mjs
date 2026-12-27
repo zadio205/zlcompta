@@ -134,7 +134,7 @@ try {
     const file = (body) => ({ name: 'paie.csv', mimeType: 'text/csv', buffer: Buffer.from(body) })
     const input = panel.locator('input[type=file]')
     // Titres inconnus : l'utilisateur désigne les colonnes, retenues la fois suivante
-    await input.setInputFiles(file('Quand;Cpt;Quoi;D;C\n30/11/2025;641190;Bruts;1000,00;\n30/11/2025;421000;Nets;;1000,00\n'))
+    await input.setInputFiles(file('Quand;Cpt;Quoi;D;C\n30/11/2025;641190;Bruts;1000,00;\n30/11/2025;421000;Nets;;1000,00\nFin;;;;\n'))
     const run = panel.getByRole('button', { name: /^Importer l'écriture en brouillard/ })
     await panel.getByText(/Colonnes non reconnues/).waitFor()
     assert(await run.isDisabled())
@@ -146,10 +146,16 @@ try {
     await panel.getByText('à créer', { exact: true }).waitFor()
     await panel.getByRole('button', { name: /et créer 1 compte$/ }).click()
     await panel.getByRole('status').getByText(/Écriture de paie importée en brouillard/).waitFor()
-    await input.setInputFiles(file('Quand;Cpt;Quoi;D;C\n30/11/2025;641190;Bruts;1000,00;\n30/11/2025;421000;Nets;;1000,00\n'))
+    await input.setInputFiles(file('Quand;Cpt;Quoi;D;C\n30/11/2025;641190;Bruts;1000,00;\n30/11/2025;421000;Nets;;1000,00\nFin;;;;\n'))
     await panel.getByText(/déjà enregistrée/).waitFor()
     await panel.getByText(/Colonnes reprises de votre dernier import/).waitFor()
     assert(await run.isDisabled())
+    // Texte à largeur fixe, sans aucun réglage
+    const quadra = (account, sense) => `M${account.padEnd(8)}OD000301125 ${'Paie'.padEnd(20)}${sense}+000000120000`
+    await input.setInputFiles({ ...file([quadra('641000', 'D'), quadra('421000', 'C')].join('\r\n')), name: 'paie.txt' })
+    await panel.getByText('format Quadra (ASCII)').waitFor()
+    await run.click()
+    await panel.getByRole('status').getByText(/Écriture de paie importée en brouillard/).waitFor()
     await page.reload({ waitUntil: 'networkidle' })
     await openYear()
   })

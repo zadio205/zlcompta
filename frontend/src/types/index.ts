@@ -706,6 +706,8 @@ export interface PayrollFilePreview {
   header_row: number
   columns: Partial<Record<PayrollColumn, number>>
   recognised: boolean
+  guessed: boolean
+  layout: string
   sample: string[][]
   journals: { code: string; label: string }[]
   journal_code: string

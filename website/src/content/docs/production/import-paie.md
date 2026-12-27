@@ -9,7 +9,7 @@ ZLCompta ne calcule pas les bulletins et n'envoie pas la DSN. Il reprend les éc
 
 ## Importer un mois
 
-1. Dans le logiciel de paie, exportez les **écritures comptables** en Excel (`.xlsx` ou `.xls`), en CSV ou au format FEC.
+1. Dans le logiciel de paie, exportez les **écritures comptables** en texte ou CSV (`.txt`, `.csv`), au format FEC ou en Excel (`.xlsx`, `.xls`).
 2. Dans ZLCompta, ouvrez **Révision, TVA & Cut-Off**, onglet **Imports & Lettrage**, puis **Import des écritures de paie**.
 3. Choisissez le fichier. L'aperçu montre les écritures, les comptes et les totaux à comparer au livre de paie. Rien n'est encore enregistré.
 4. Choisissez le journal, puis importez. Les écritures arrivent en brouillard : validez-les depuis **Saisie & Journaux**.
@@ -18,7 +18,13 @@ ZLCompta ne calcule pas les bulletins et n'envoie pas la DSN. Il reprend les éc
 
 Dans Silae, le modèle d'export dépend du réglage de chaque cabinet. ZLCompta retrouve donc les colonnes par leur titre. S'il ne les reconnaît pas, indiquez-les dans **Colonnes du fichier** : il faut le compte, puis le débit et le crédit, ou un montant et son sens. Ce choix est retenu sur votre poste pour le mois suivant.
 
-Les fichiers à largeur fixe, comme le `.tra` de Cegid ou le `.pnm` de Sage, ne sont pas lus.
+Un fichier texte ou CSV sans ligne de titres est aussi lu : ZLCompta déduit les colonnes de leur contenu et vous demande de les vérifier.
+
+## Formats texte
+
+- Colonnes séparées par une tabulation, `;`, `|` ou `,` : avec ou sans titres.
+- **Quadra (ASCII)** et **Sage (PNM)**, à largeur fixe : reconnus sans réglage.
+- Le format TRA de Cegid n'est pas lu. Choisissez un autre format dans le logiciel de paie.
 
 ## Comptes
 

@@ -140,11 +140,11 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
         </h2>
         <label className="px-3 py-1.5 rounded-lg bg-pistache-600 hover:bg-pistache-700 focus-within:ring-2 focus-within:ring-pistache-400 text-white text-[11px] font-semibold cursor-pointer">
           {file ? 'Changer de fichier' : 'Choisir le fichier de paie'}
-          <input type="file" accept=".xlsx,.xls,.xlsm,.csv,.txt,.fec" onChange={choose} disabled={busy === 'IMPORT'} className="sr-only" />
+          <input type="file" accept=".txt,.csv,.xlsx,.xls,.xlsm,.fec,.pnm,.asc" onChange={choose} disabled={busy === 'IMPORT'} className="sr-only" />
         </label>
       </div>
       <p className="text-xs text-[#5c7361] dark:text-slate-400">
-        Exportez les écritures comptables depuis Silae, PayFit ou un autre logiciel de paie (Excel, CSV ou FEC). Elles arrivent en brouillard, après votre contrôle.
+        Exportez les écritures comptables depuis Silae, PayFit ou un autre logiciel de paie (TXT, CSV, FEC ou Excel). Elles arrivent en brouillard, après votre contrôle.
       </p>
 
       {error && (
@@ -174,7 +174,10 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
       {preview && file && (
         <div className="space-y-3" aria-busy={busy !== ''}>
           <div className={`${box} flex flex-wrap items-end gap-3`}>
-            <div className="font-bold basis-full truncate">{file.name}</div>
+            <div className="font-bold basis-full truncate">
+              {file.name}
+              {preview.layout && <span className="font-normal"> · format {preview.layout}</span>}
+            </div>
             {preview.sheets.length > 1 && (
               <label>
                 <span className="block font-semibold mb-1">Feuille</span>
@@ -206,7 +209,7 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
             </label>
           </div>
 
-          <details className={box} open={!preview.recognised || !!options.columns || undefined}>
+          <details className={box} open={!preview.recognised || preview.guessed || !!options.columns || undefined}>
             <summary className="font-bold cursor-pointer">Colonnes du fichier</summary>
             <div className="mt-3 space-y-3">
               {remembered && <p>Colonnes reprises de votre dernier import de ce format : vérifiez-les.</p>}

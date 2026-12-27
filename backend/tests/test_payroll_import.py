@@ -141,7 +141,7 @@ def test_xlsx_with_title_lines_totals_and_no_date(client, dossier):
 
 
 def test_columns_can_be_given_by_hand(client, dossier):
-    text = "03/2025;641000;Bruts;D;100,00\n03/2025;421000;Nets;C;100,00\n"
+    text = "03/2025;641000;Bruts;D;100,00\n03/2025;421000;Nets;C;100,00\nFin;;;;\n"  # la dernière ligne empêche de déduire les colonnes
     seen = _preview(client, dossier, text)
     assert not seen["recognised"] and seen["sample"][0][1] == "641000"
     options = {"header_row": -1, "columns": {"account": 1, "label": 2, "sense": 3, "amount": 4}, "entry_date": "2025-03-31"}
@@ -261,3 +261,78 @@ def test_an_ambiguous_amount_is_refused(cell):
 @pytest.mark.parametrize("cell", ["31/12/2025", "2025-12-31", "20251231", "31122025", "31.12.25", "311225", 46022, datetime(2025, 12, 31, 5), "31/12/2025 00:00:00"])
 def test_dates(cell):
     assert parse_date(cell) == date(2025, 12, 31)
+
+
+def _quadra(account, sense, cents, label="Paie", day="310325", journal="OD", piece=""):
+    line = f"M{account:<8}{journal[:2]:<2}000{day} {label[:20]:<20}{sense}{cents:+013d}{'':8}000000{'':5}{piece:<5}{'':20}{piece:<8}EUR{journal:<3}{'':3}{label:<30}"
+    assert (line[41], line[42], line[110:113].strip(), line[116:146].strip()) == (sense, "+" if cents >= 0 else "-", journal, label)
+    return line
+
+
+def _pnm(account, sense, amount, kind="G", aux="", label="Paie", reference="BP03"):
+    line = f"PAI310325OD{account:<13}{kind}{aux:<13}{reference:<13}{label:<25}S{'':6}{sense}{amount:>20}N"
+    assert len(line) == 105  # plus courte des longueurs admises par Sage
+    return line
+
+
+def test_quadra_text_file(client, dossier):
+    lines = [
+        f"C{'64110000':<8}{'Salaires bruts':<30}", _quadra("64110000", "D", 500000, "Salaires de mars 2025 du siège"), "I00100+000000500000SIEGE     ",
+        _quadra("42100000", "C", 380000), _quadra("43100000", "D", -120000),
+    ]
+    raw = "\r\n".join(lines).encode("cp1252")
+    seen = _preview(client, dossier, raw)
+    assert (seen["problems"], seen["layout"]) == ([], "Quadra (ASCII)")
+    assert any("analytique" in w for w in seen["warnings"])
+    assert seen["accounts"][-1]["file_label"] == "Salaires bruts"
+    assert _send(client, dossier, "import", raw, name="paie.txt", create_accounts=True).status_code == 200
+    entry, = _entries(client, dossier)
+    assert entry["ecriture_date"] == "2025-03-31"
+    assert [(l["account_num"], l["debit"], l["credit"]) for l in entry["lines"]] == [("64110000", 5000.0, 0.0), ("421000", 0.0, 3800.0), ("431000", 0.0, 1200.0)]
+    assert entry["lines"][0]["line_label"] == "Salaires de mars 2025 du siège"
+
+
+@pytest.mark.parametrize("company_line", [["Société Exemple"], []])
+def test_sage_pnm_text_file(client, dossier, company_line):
+    lines = company_line + [_pnm("641000", "D", "1000.00"), _pnm("421000", "C", "1000.00", "X", "DUPONT"), "", ""]
+    raw = "\r\n".join(lines).encode("cp1252")
+    assert _preview(client, dossier, raw)["layout"] == "Sage (PNM)"
+    assert _send(client, dossier, "import", raw, name="paie.txt").status_code == 200
+    entry, = _entries(client, dossier)
+    assert entry["piece_ref"] == "BP03" and [l["comp_aux_num"] for l in entry["lines"]] == ["", "DUPONT"]
+
+
+def test_a_damaged_fixed_width_line_is_named_not_skipped(client, dossier):
+    quadra = [_quadra("641000", "D", 100), _quadra("421000", "C", 100), "M421000  OD000310325 coupée"]
+    assert "Ligne 3 : montant ou sens illisible." in _preview(client, dossier, "\n".join(quadra))["problems"]
+    pnm = ["Société", _pnm("641000", "D", "1.00"), _pnm("421000", "C", "1.00"), "PAI310325 coupée"]
+    assert "Ligne 4 : montant ou sens illisible." in _preview(client, dossier, "\n".join(pnm))["problems"]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("31/03/2025;PAI;641000;Salaires;1000,00;0,00\n31/03/2025;PAI;421000;Nets;0,00;1000,00\n", {"account": 2, "date": 0, "label": 3, "debit": 4, "credit": 5}),
+    ("31/03/2025;PAI;641000;Salaires;;1000,00\n31/03/2025;PAI;421000;Nets;1000,00;\n", {"account": 2, "date": 0, "label": 3, "debit": 5, "credit": 4}),
+    ("1,20250331,641000,Salaires,D,1000.00\n1,20250331,421000,Nets,C,1000.00\n", {"account": 2, "date": 1, "label": 3, "sense": 4, "amount": 5}),
+    ("641000\tSalaires\t1000,00\n421000\tNets\t-1000,00\nTotal\t\t0,00\n", {"account": 0, "label": 1, "amount": 2}),
+    ("Paie de mars\nQuand;Cpt;D;C\n31/03/2025;641000;1000,00;\n31/03/2025;421000;;1000,00\n", {"account": 1, "date": 0, "debit": 2, "credit": 3}),
+])
+def test_columns_without_titles_are_deduced_and_announced(client, dossier, text, expected):
+    seen = _preview(client, dossier, text, entry_date="2025-03-31")
+    assert seen["columns"] == expected and seen["guessed"] and seen["problems"] == []
+    assert any("déduites" in w for w in seen["warnings"])
+    assert {t["label"][:4]: t["amount"] for t in seen["totals"]} == {"Rému": 1000.0, "Net ": 1000.0}
+
+
+@pytest.mark.parametrize("text", [
+    "31/03/2025;641000;1000,00;\n31/03/2025;421000;;900,00\n",  # déséquilibré
+    "641000;1000,00;;1000,00;\n421000;;1000,00;;1000,00\n",  # deux lectures possibles
+])
+def test_doubtful_columns_are_left_to_the_user(client, dossier, text):
+    seen = _preview(client, dossier, text)
+    assert not seen["recognised"] and not seen["guessed"]
+
+
+def test_other_text_formats_are_explained(client, dossier):
+    tra = _send(client, dossier, "preview", "***S5CLIJRLETE\r\nOD 31032025")
+    assert tra.status_code == 400 and "TRA" in tra.json()["detail"]
+    assert "Aucune colonne" in _preview(client, dossier, "641000  Salaires  1000\n421000  Nets  1000\n")["problems"][0]
