@@ -2,7 +2,7 @@
 title: "Centre d'anomalies bloquantes"
 description: "Les contrôles automatiques du dossier et comment les corriger."
 sidebar:
-  order: 5
+  order: 6
 ---
 
 Le bouton d'alertes de la barre du haut (par exemple **1 alerte**) ouvre le **Centre d'anomalies & contrôles** du dossier et de l'exercice choisis.

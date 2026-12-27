@@ -21,6 +21,7 @@ import {
   Building2,
   Briefcase,
   Clock,
+  Gavel,
   Receipt,
   PanelLeftClose,
   PanelLeftOpen,
@@ -86,6 +87,7 @@ const SECTIONS: { title: string; items: { id: PageId; label: string; icon: React
     items: [
       { id: 'revision', label: 'Révision, TVA & Cut-Off', icon: <ClipboardCheck className="w-4 h-4 shrink-0" /> },
       { id: 'etats', label: 'Bilan, CR, Clôture & FEC', icon: <FileSpreadsheet className="w-4 h-4 shrink-0" /> },
+      { id: 'juridique', label: 'Juridique annuel', icon: <Gavel className="w-4 h-4 shrink-0" /> },
       { id: 'fiscal_hub', label: 'Liasse, Plaquette & EDI', icon: <FileCheck2 className="w-4 h-4 shrink-0" /> },
       { id: 'facturx', label: 'Factur-X PDF/A-3', icon: <FileCode2 className="w-4 h-4 shrink-0" /> },
     ],
