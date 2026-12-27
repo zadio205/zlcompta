@@ -2,7 +2,7 @@
 title: "Tiers, Factures & Âgée"
 description: "Clients et fournisseurs, facturation et balance âgée."
 sidebar:
-  order: 5
+  order: 6
 ---
 
 Cet écran gère le référentiel des tiers (comptes 411 et 401), la facturation et le suivi des échéances.

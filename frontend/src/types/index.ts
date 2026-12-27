@@ -577,6 +577,7 @@ export type PageId =
   | 'revision'
   | 'emprunts_ana'
   | 'crm'
+  | 'temps'
   | 'etats'
   | 'fiscal_hub'
   | 'plaquette'
@@ -587,6 +588,61 @@ export type PageId =
   | 'carbon'
   | 'veille'
   | 'facturx'
+
+export interface TimeEntry {
+  id: number
+  company_id: number | null
+  company_name: string
+  user_id: number | null
+  user_name: string
+  work_date: string
+  minutes: number
+  mission: string
+  mission_label: string
+  comment: string
+  billable: boolean
+  /** Réservé à l'expert-comptable. */
+  value: number | null
+}
+
+export interface TimeEntryInput {
+  company_id: number | null
+  user_id: number | null
+  work_date: string
+  minutes: number
+  mission: string
+  comment: string
+  billable: boolean
+}
+
+export interface TimeOptions {
+  can_manage: boolean
+  users: { id: number; full_name: string }[]
+  client_missions: { code: string; label: string }[]
+  internal_missions: { code: string; label: string }[]
+}
+
+export interface TimeTotals {
+  minutes: number
+  client_minutes: number
+  billable_minutes: number
+  value: number
+}
+
+export interface TimeReport {
+  cabinet_dossier_id: number | null
+  total: TimeTotals & { fees: number }
+  internal: TimeTotals
+  by_dossier: (TimeTotals & { company_id: number; company_name: string; fees: number; margin_pct: number | null })[]
+  by_user: (TimeTotals & { key: number | string; label: string })[]
+  by_mission: (TimeTotals & { key: string; label: string })[]
+}
+
+export interface TimeSettings {
+  default_rate: number
+  cabinet_dossier_id: number | null
+  users: { id: number; full_name: string; hourly_rate: number | null }[]
+}
 
 export interface AnomalyItem {
   id: string

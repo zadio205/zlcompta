@@ -2,7 +2,7 @@
 title: "Espace client et collecte des pièces"
 description: "Demander des pièces au client, recevoir ses envois dans la GED et partager des documents."
 sidebar:
-  order: 6
+  order: 7
 ---
 
 L'écran **Espace Client & Pièces** réunit les pièces demandées au client, ses envois et les documents que vous lui partagez.

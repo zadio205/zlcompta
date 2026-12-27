@@ -91,7 +91,7 @@ try {
   await openYear()
 
   const screens = [
-    'Portefeuille Cabinet', 'Cockpit Financier', 'Fiche Client (Dossier)', 'Espace Client & Pièces', 'CRM Cabinet & Pipeline', 'Tiers, Factures & Âgée',
+    'Portefeuille Cabinet', 'Cockpit Financier', 'Fiche Client (Dossier)', 'Espace Client & Pièces', 'CRM Cabinet & Pipeline', 'Temps passés', 'Tiers, Factures & Âgée',
     'Saisie & Journaux', 'OCR Factures & GED', 'Banque & Règles', 'Balance N/N-1 & Grand Livre', 'Immobilisations & 5 PDF',
     'Emprunts, Analytique & Budget', 'Révision, TVA & Cut-Off', 'Bilan, CR, Clôture & FEC', 'Liasse, Plaquette & EDI',
     'Factur-X PDF/A-3', 'NDF/IK, Devises, Conso & LAB', 'Benford & Chaîne PAF', 'Clôture Continue & Cash', 'Carbone & Bilan CARE',
@@ -103,6 +103,29 @@ try {
       assert((await main.innerText()).trim().length > 80, 'écran vide')
     })
   }
+
+  await step('Temps passés : saisie, modification et suivi', async () => {
+    await open('Temps passés')
+    await main.getByLabel(/^Durée/).fill('1h30')
+    await main.getByLabel('Commentaire', { exact: true }).fill('Essai de saisie')
+    await main.getByRole('button', { name: 'Ajouter', exact: true }).click()
+    const row = main.locator('tbody tr', { hasText: 'Essai de saisie' })
+    await row.getByText('1 h 30').waitFor()
+    await row.getByRole('button', { name: 'Modifier' }).click()
+    await main.getByLabel(/^Durée/).fill('0,75')
+    await main.getByRole('button', { name: 'Enregistrer', exact: true }).click()
+    await row.getByText('45 min').waitFor()
+    await main.getByRole('tab', { name: 'Suivi et rentabilité' }).click()
+    await main.getByText('Rentabilité par dossier').waitFor()
+    await main.getByText('45 min').first().waitFor()
+    await main.getByRole('tab', { name: 'Réglages' }).click()
+    await main.getByLabel('Taux horaire par défaut (€ HT)').fill('87,50')
+    await main.getByRole('button', { name: 'Enregistrer', exact: true }).click()
+    await main.getByText('Réglages enregistrés.').waitFor()
+    await main.getByRole('tab', { name: 'Saisie' }).click()
+    await row.getByRole('button', { name: 'Supprimer' }).click()
+    await main.getByText('Aucun temps saisi cette semaine.').waitFor()
+  })
 
   await step('Journal : recherche, filtre et ouverture d’une écriture', async () => {
     await open('Saisie & Journaux')
