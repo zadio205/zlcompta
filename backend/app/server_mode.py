@@ -150,14 +150,15 @@ def create_accountant_link(full_name: str, email: str = "") -> dict:
         if user is None:
             user = devices.add_person(db, full_name=full_name, email=email, role=ROLE_EC)
         user.is_active = True
-        link = devices.invite(db, user, "l'administrateur du serveur")
+        link = devices.invite(db, user, "l'administrateur du serveur", by_hand=True)
         db.commit()
     return link
 
 
 def print_link(link: dict, address: str) -> None:
     print(
-        f"\n  LIEN D'INVITATION de {link['full_name']}, valable 7 jours et une seule fois :\n  {address}/#invitation={link['token']}\n",
+        f"\n  LIEN D'INVITATION de {link['full_name']}, valable 7 jours et une seule fois :\n  {address}/#invitation={link['token']}\n"
+        f"\n  CODE D'ACTIVATION, demandé après l'ouverture du lien : {link['activation_code']}\n",
         flush=True,
     )
 

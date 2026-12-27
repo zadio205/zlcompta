@@ -22,7 +22,6 @@ export const AuthGate: React.FC<{ children: (session: ServerSession | null) => R
   const [form, setForm] = useState({ code: '', username: '', full_name: '', email: '', password: '', next: '', confirm: '' })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [locked, setLocked] = useState(false)
   // Un lien d'invitation passe avant une session déjà ouverte : il peut venir d'un autre cabinet
   const [invited, setInvited] = useState(hasInvitation)
 
@@ -76,10 +75,9 @@ export const AuthGate: React.FC<{ children: (session: ServerSession | null) => R
   if (status.by_invitation && (!status.user || invited)) {
     const enter = async () => {
       await refresh()
-      setLocked(false)
       setInvited(false)
     }
-    return <InvitationGate status={status} locked={locked} onEntered={enter} />
+    return <InvitationGate status={status} onEntered={enter} />
   }
 
   const passwordHint = `${status.min_password_length} caractères minimum. Une phrase de plusieurs mots convient bien.`
@@ -174,7 +172,6 @@ export const AuthGate: React.FC<{ children: (session: ServerSession | null) => R
   }
 
   const logout = () => {
-    setLocked(true) // sinon un appareil reconnu rouvrirait aussitôt
     api.logout().finally(refresh)
   }
   // La clé remonte l'application à neuf quand un autre utilisateur se connecte sur le même poste.

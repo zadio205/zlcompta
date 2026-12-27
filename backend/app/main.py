@@ -29,6 +29,7 @@ from .seed import seed_database
 from .services.auto_backup import start_auto_backup
 from .services.dossier_lifecycle import archived_refusal
 from .services.ged_ocr import relink_moved_documents
+from .services.mailer import smtp_server
 from .services.portal_report import start_reports
 from .services.storage import migrate_ged_to_dossier_layout
 from .services.veille.scheduler import start_scheduler, stop_scheduler
@@ -61,7 +62,7 @@ def _resolve_static_dir() -> Path | None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if is_hosted():
-        refuse_private_addresses()
+        refuse_private_addresses(*smtp_server())
     open_database()
     db = SessionLocal()
     try:

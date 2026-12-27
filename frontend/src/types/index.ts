@@ -483,6 +483,8 @@ export interface AuthStatus {
   /** Espace servi par le portail web. */
   hosted?: boolean
   suspended?: boolean
+  /** Le serveur envoie lui-même les liens et les codes d'activation. */
+  sends_mail?: boolean
   device_protected?: boolean
   manages_cabinets?: boolean
   user: LocalUser | null
@@ -493,6 +495,16 @@ export interface Invitation {
   full_name: string
   email: string
   expires_at: string
+  /** Lien envoyé par e-mail. */
+  sent: boolean
+  /** À remettre à la personne quand le serveur n'envoie pas d'e-mails. */
+  activation_code: string | null
+}
+
+export interface ActivationStep {
+  by_mail: boolean
+  email?: string
+  invited_by: string
 }
 
 export interface InvitationPreview {

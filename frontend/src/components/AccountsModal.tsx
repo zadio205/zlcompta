@@ -3,6 +3,7 @@ import { Copy, KeyRound, Link2, UserPlus, X } from 'lucide-react'
 import { api } from '../api/client'
 import { Company, Invitation, ServerAccount } from '../types'
 import { InvitationLink } from './InvitationLink'
+import { sendsMail } from '../utils/rights'
 
 const ROLES = [
   { id: 'COLLABORATEUR', label: 'Collaborateur' },
@@ -127,7 +128,7 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
             <h2 className="text-base font-bold text-[#14291a] dark:text-white">Comptes du cabinet</h2>
             <p className="text-[#5c7361] dark:text-slate-400">
               {byInvitation
-                ? "Collaborateurs et clients : chacun entre par son lien personnel, sans mot de passe. Son nom signe la piste d'audit."
+                ? "Collaborateurs et clients : chacun entre par son lien personnel, puis avec son code à 6 chiffres. Son nom signe la piste d'audit."
                 : "Collaborateurs et clients : chacun se connecte avec son propre compte, son nom signe la piste d'audit."}
             </p>
           </div>
@@ -259,7 +260,10 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => run(() => api.inviteAgain(a.id))}
+                      onClick={() => {
+                        const email = sendsMail() && !a.email ? window.prompt(`Adresse e-mail de ${a.full_name}, pour recevoir le code d'activation :`) : ''
+                        if (email !== null) run(() => api.inviteAgain(a.id, email))
+                      }}
                       className="inline-flex items-center gap-1 font-semibold text-pistache-700 dark:text-pistache-400 hover:underline cursor-pointer"
                     >
                       <Link2 className="w-3 h-3" /> {a.devices?.length ? 'Autre appareil' : 'Nouveau lien'}
@@ -324,7 +328,7 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <input required aria-label="Nom et prénom" placeholder="Nom et prénom" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} className={inputClass} />
             {!byInvitation && <input required aria-label="Identifiant" placeholder="Identifiant (prenom.nom)" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} className={inputClass} />}
-            <input type="email" aria-label="Email" placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={inputClass} />
+            <input type="email" required={sendsMail()} aria-label="Email" placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={inputClass} />
             <select aria-label="Rôle" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value, all_dossiers: false, can_validate: false })} className={inputClass}>
               {[...ROLES, CLIENT].map((r) => (
                 <option key={r.id} value={r.id}>

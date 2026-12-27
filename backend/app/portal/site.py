@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+from ..services import mailer
 from .registry import AT_CABINET, DEMO, ON_PORTAL, Registry
 from .spaces import Space, Spaces, SpaceUnavailable
 
@@ -208,6 +209,8 @@ def create_site(data_dir: Path, static_dir: Path, page_policy: str) -> FastAPI:
         name, contact = payload.name.strip(), payload.contact_name.strip()
         if not name or not contact:
             raise HTTPException(status_code=400, detail="Indiquez le nom du cabinet et celui de l'expert-comptable.")
+        if payload.hosting == ON_PORTAL and mailer.is_configured() and not mailer.is_address(payload.email.strip()):
+            raise HTTPException(status_code=400, detail="Indiquez l'adresse e-mail de l'expert-comptable : il y recevra son code d'activation.")
         cabinet = registry.add(name, contact, payload.email.strip(), payload.hosting)
         if payload.hosting == AT_CABINET:
             return {"slug": cabinet["slug"], "attach_key": registry.new_key(cabinet["slug"])}

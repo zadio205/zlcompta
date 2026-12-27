@@ -21,7 +21,7 @@ from .service import COOKIE_NAME, resolve_session
 PUBLIC_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/logout"}
 # Accès par invitation : le lien, le code de secours ou l'appareil reconnu tiennent lieu de connexion
 INVITATION_PATHS = {
-    "/api/auth/invitation/apercu", "/api/auth/invitation/activer", "/api/auth/secours",
+    "/api/auth/invitation/apercu", "/api/auth/invitation/code", "/api/auth/invitation/activer", "/api/auth/secours",
     "/api/auth/appareil/ouvrir", "/api/auth/appareil/deverrouiller", "/api/auth/appareil/oublier",
 }
 OWN_DEVICE_PATHS = {"/api/auth/appareil/cle", "/api/auth/appareil/cle/options"}  # ouverts aussi à un client du cabinet

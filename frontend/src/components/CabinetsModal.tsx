@@ -3,6 +3,7 @@ import { Building2, Copy, KeyRound, Link2, X } from 'lucide-react'
 import { api } from '../api/client'
 import { Invitation, PortalCabinet } from '../types'
 import { InvitationLink } from './InvitationLink'
+import { sendsMail } from '../utils/rights'
 
 const inputClass =
   'w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs focus:outline-none focus:ring-2 focus:ring-pistache-500'
@@ -69,7 +70,7 @@ export const CabinetsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
             {error}
           </div>
         )}
-        {invitation && <InvitationLink invitation={invitation} />}
+        {invitation && <InvitationLink key={invitation.token} invitation={invitation} />}
         {attachKey && (
           <div className="p-3 rounded-xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-300 dark:border-pistache-600 space-y-2">
             <div>Commande à lancer sur le serveur du cabinet, une fois ZLCompta installé :</div>
@@ -160,7 +161,7 @@ export const CabinetsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <input required aria-label="Nom du cabinet" placeholder="Nom du cabinet" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={inputClass} />
             <input required aria-label="Nom de l'expert-comptable" placeholder="Nom de l'expert-comptable" value={form.contact_name} onChange={(e) => setForm({ ...form, contact_name: e.target.value })} className={inputClass} />
-            <input type="email" aria-label="Email" placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={inputClass} />
+            <input type="email" required={sendsMail() && form.hosting === 'PORTAIL'} aria-label="Email" placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={inputClass} />
             <select aria-label="Hébergement" value={form.hosting} onChange={(e) => setForm({ ...form, hosting: e.target.value as PortalCabinet['hosting'] })} className={inputClass}>
               <option value="PORTAIL">Hébergé sur ce site</option>
               <option value="CABINET">Hébergé au cabinet, sur son serveur</option>

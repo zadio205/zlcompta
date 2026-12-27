@@ -83,6 +83,11 @@ class WebInvitation(Base):
     created_at = Column(DateTime, nullable=False)
     expires_at = Column(DateTime, nullable=False)
     used_at = Column(DateTime, nullable=True)
+    # Code d'activation : envoyé par e-mail à l'ouverture du lien, ou remis par la personne qui invite (sans échéance propre)
+    code_hash = Column(String(64), default="", nullable=False)
+    code_expires_at = Column(DateTime, nullable=True)
+    code_tries = Column(Integer, default=0, nullable=False)
+    codes_sent = Column(Integer, default=0, nullable=False)
 
 
 class WebDevice(Base):
@@ -97,6 +102,8 @@ class WebDevice(Base):
     label = Column(String(80), default="", nullable=False)
     created_at = Column(DateTime, nullable=False)
     last_seen_at = Column(DateTime, nullable=False)
+    pin_hash = Column(String(200), nullable=False)  # code personnel, propre à cet appareil
+    pin_tries = Column(Integer, default=0, nullable=False)
     # Clé d'accès (empreinte, visage ou code de l'appareil), facultative
     credential_id = Column(String(1400), default="", nullable=False)
     public_key = Column(Text, default="", nullable=False)

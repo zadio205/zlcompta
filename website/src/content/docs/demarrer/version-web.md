@@ -9,7 +9,7 @@ sidebar:
 La version web est un **prototype**. Essayez-la avec des dossiers fictifs, et faites contrôler l'installation avant d'y mettre de vrais clients.
 :::
 
-La version web est le même ZLCompta, ouvert dans un navigateur. Il n'y a **ni identifiant ni mot de passe** : chacun entre par un lien personnel, puis son appareil est reconnu.
+La version web est le même ZLCompta, ouvert dans un navigateur. Il n'y a **ni identifiant ni mot de passe** : chacun entre par un lien personnel, choisit un code à 6 chiffres et active son accès avec un code reçu par e-mail. Son appareil est ensuite reconnu.
 
 ## Qui invite qui
 
@@ -28,21 +28,29 @@ L'écran du propriétaire n'ouvre aucun dossier. En revanche, la personne qui ad
 
 ## Entrer pour la première fois
 
-1. Ouvrez le lien sur l'appareil que vous utiliserez, puis cliquez sur **Activer cet appareil**. Le lien ne sert qu'une fois et expire après 7 jours.
-2. L'expert-comptable note son **code de secours**, affiché une seule fois.
-3. Si l'appareil le permet, cliquez sur **Protéger cet appareil**. ZLCompta demandera votre empreinte, votre visage ou le code de l'appareil après 12 heures sans activité, ou 7 jours au plus.
+1. Ouvrez le lien sur l'appareil que vous utiliserez. Il ne sert qu'une fois et expire après 7 jours.
+2. Choisissez votre **code personnel** à 6 chiffres, puis cliquez sur **Continuer**.
+3. Saisissez le **code d'activation** reçu par e-mail, valable 15 minutes. Un lien transféré ne suffit donc pas pour entrer.
+4. L'expert-comptable note son **code de secours**, affiché une seule fois.
+5. Si l'appareil le permet, votre empreinte ou votre visage peut remplacer la saisie du code personnel.
 
-Sans cette protection, toute personne qui utilise votre session d'ordinateur peut ouvrir ZLCompta. Un appareil qui ne sert pas pendant 90 jours n'est plus reconnu.
+## Revenir
+
+ZLCompta demande seulement le code personnel après 12 heures sans activité, après 7 jours au plus, ou quand vous cliquez sur **Verrouiller**. Après 5 erreurs de suite, l'appareil n'est plus reconnu.
+
+Code oublié, 5 erreurs, nouvel appareil ou 90 jours sans venir : demandez un nouveau lien à votre cabinet. Chaque appareil a son propre code personnel.
 
 ## Gérer les accès
 
 Dans **Comptes du cabinet**, l'expert-comptable peut :
 
-- **Inviter** une personne : le lien s'affiche, à copier ou à envoyer avec votre messagerie. ZLCompta n'envoie pas l'e-mail lui-même.
+- **Inviter** une personne : le lien part par e-mail et reste affiché, à copier si besoin.
 - créer un lien pour un **Autre appareil** ;
 - **Retirer** un appareil perdu, ou **Désactiver** une personne. L'effet est immédiat.
 
-Le premier qui ouvre un lien obtient l'accès. Si le destinataire lit que son lien a déjà servi, retirez aussitôt l'appareil inconnu et créez un nouveau lien.
+Vérifiez bien l'adresse e-mail : c'est elle qui reçoit le code d'activation. Si le destinataire lit que son lien a déjà servi, retirez aussitôt l'appareil inconnu et créez un nouveau lien.
+
+Si le serveur n'a pas de messagerie, le lien et le code d'activation s'affichent à l'écran. Donnez le code de vive voix ou par SMS, jamais avec le lien.
 
 L'expert-comptable qui a perdu tous ses appareils ouvre le site, puis **J'ai un code de secours**.
 
@@ -64,12 +72,15 @@ Il faut un serveur Linux avec Docker et un nom de domaine qui pointe vers lui. C
 ```bash
 git clone https://github.com/zadio205/zlcompta.git
 cd zlcompta
-export ZLCOMPTA_DOMAIN=app.exemple.fr
+cp deploy/web/env.exemple deploy/web/.env
+nano deploy/web/.env
 docker compose -f deploy/web/compose.yml up -d --build
 docker compose -f deploy/web/compose.yml exec portail python server_entry.py portail lien-proprietaire "Prénom Nom"
 ```
 
-La dernière commande affiche votre lien. Relancez-la avec le même nom si vous perdez vos appareils. Ouvrez ensuite **Cabinets invités** dans le menu du profil.
+Dans `.env`, indiquez l'adresse du site et la boîte aux lettres qui enverra les liens et les codes. Les adresses avec et sans `www` doivent déjà pointer vers le serveur.
+
+La dernière commande affiche votre lien et son code d'activation. Relancez-la avec le même nom si vous perdez vos appareils. Ouvrez ensuite **Cabinets invités** dans le menu du profil.
 
 Chaque cabinet a son propre programme, sa base, ses pièces, sa clé de chiffrement et ses sauvegardes quotidiennes. Tout est dans le volume `portail-data` : **copiez-le aussi ailleurs**.
 
@@ -83,6 +94,8 @@ python server_entry.py server --invitation --name compta.cabinet.local
 ```
 
 Avec Docker, ajoutez `ZLCOMPTA_ACCESS: invitation` aux variables du service.
+
+Pour que votre serveur envoie les liens et les codes par e-mail, ajoutez ces variables : `ZLCOMPTA_SITE` (son adresse complète, avec `https://`), `ZLCOMPTA_SMTP_HOST`, `ZLCOMPTA_SMTP_PORT`, `ZLCOMPTA_SMTP_USER` et `ZLCOMPTA_SMTP_PASSWORD`.
 
 Pour figurer dans la liste du propriétaire, lancez la commande qu'il vous remet :
 

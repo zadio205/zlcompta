@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,12 +16,40 @@ const python = process.env.PYTHON || (existsSync(venv) ? venv : 'python')
 const port = process.env.PORT || '18474'
 const base = `http://localhost:${port}`
 const data = mkdtempSync(join(tmpdir(), 'zlcompta_portail_'))
-const env = { ...process.env, ZLCOMPTA_DATA_DIR: data, ZLCOMPTA_SITE: base, ZLCOMPTA_STATIC_DIR: join(root, 'frontend/dist') }
+
+/** Boîte aux lettres d'essai : serveur SMTP minimal qui garde le texte des messages. */
+const mails = []
+const smtp = createServer((socket) => {
+  let buffer = ''
+  let inData = false
+  const say = (line) => socket.write(`${line}\r\n`)
+  say('220 essai')
+  socket.on('error', () => {})
+  socket.on('data', (chunk) => {
+    buffer += chunk
+    for (let end; (end = buffer.indexOf(inData ? '\r\n.\r\n' : '\r\n')) >= 0; ) {
+      const part = buffer.slice(0, end)
+      buffer = buffer.slice(end + (inData ? 5 : 2))
+      if (inData) mails.push(part)
+      inData = !inData && /^data/i.test(part)
+      say(inData ? '354 ok' : /^quit/i.test(part) ? '221 fin' : '250 ok')
+    }
+  })
+})
+await new Promise((ready) => smtp.listen(0, '127.0.0.1', ready))
+
+const env = {
+  ...process.env,
+  ZLCOMPTA_SMTP_HOST: '127.0.0.1',
+  ZLCOMPTA_SMTP_PORT: String(smtp.address().port),
+  ZLCOMPTA_MAIL_FROM: 'acces@exemple.fr',
+  ZLCOMPTA_DATA_DIR: data, ZLCOMPTA_SITE: base, ZLCOMPTA_STATIC_DIR: join(root, 'frontend/dist'),
+}
 const cwd = join(root, 'backend')
 
-const ownerUrl = execFileSync(python, ['server_entry.py', 'portail', 'lien-proprietaire', 'Zoé Propriétaire'], { cwd, env })
-  .toString()
-  .match(/http\S+#invitation=\S+/)[0]
+const printed = execFileSync(python, ['server_entry.py', 'portail', 'lien-proprietaire', 'Zoé Propriétaire'], { cwd, env }).toString()
+const ownerUrl = printed.match(/http\S+#invitation=\S+/)[0]
+const ownerCode = printed.match(/ouverture du lien : (\d{6})/)[1]
 const portal = spawn(python, ['server_entry.py', 'portail', '--host', '127.0.0.1', '--port', port, '--behind-proxy'], { cwd, env, stdio: ['ignore', 'ignore', 'inherit'] })
 let browser
 const problems = []
@@ -54,8 +83,21 @@ try {
     await page.locator('button[title*="rofil"], button[aria-label*="rofil"]').first().click()
     await button(page, name).click()
   }
+  const FINGERPRINT = 'Utiliser mon empreinte ou mon visage'
   const step = (name) => console.log(`  ✓ ${name}`)
   const link = (page) => page.getByTestId('lien-invitation').innerText()
+
+  const PIN = '402917'
+  const choosePin = async (page) => {
+    await page.getByLabel('Choisissez votre code personnel').fill(PIN)
+    await page.getByLabel('Répétez ce code').fill(PIN)
+    await button(page, 'Continuer').click()
+    await page.getByLabel("Code d'activation").waitFor()
+  }
+  const activate = async (page, code) => {
+    await page.getByLabel("Code d'activation").fill(code || mails.at(-1).match(/activation : (\d{6})/)[1])
+    await button(page, 'Activer cet appareil').click()
+  }
 
   const stranger = await device(false)
   await stranger.goto(base)
@@ -66,27 +108,32 @@ try {
 
   const owner = await device(true)
   await owner.goto(ownerUrl)
-  await button(owner, 'Activer cet appareil').waitFor()
+  await button(owner, 'Continuer').waitFor()
   assert(!owner.url().includes('invitation'), 'le lien reste dans la barre d’adresse')
-  await button(owner, 'Activer cet appareil').click()
+  await choosePin(owner)
+  await activate(owner, ownerCode)
   await owner.getByText('Votre code de secours').waitFor()
   await owner.getByRole('checkbox').check()
   await button(owner, 'Continuer').click()
-  await button(owner, 'Protéger cet appareil').click()
+  await button(owner, FINGERPRINT).click()
   await menu(owner, 'Cabinets invités')
   await owner.getByLabel('Nom du cabinet').fill('Cabinet Martin')
   await owner.getByLabel("Nom de l'expert-comptable").fill('Marie Martin')
+  await owner.getByLabel('Email').fill('marie@exemple.fr')
   await button(owner, 'Inviter le cabinet').click()
   const accountantUrl = await link(owner)
+  assert(mails.at(-1).replaceAll('=\r\n', '').replaceAll('=3D', '=').includes(accountantUrl), 'le lien n’est pas dans l’e-mail')
   step('propriétaire : lien, empreinte, invitation d’un cabinet')
 
   const accountant = await device(false)
   await accountant.goto(accountantUrl)
-  await button(accountant, 'Activer cet appareil').waitFor()
-  await shot(accountant, '2-lien-ouvert')
-  await button(accountant, 'Activer cet appareil').click()
+  await button(accountant, 'Continuer').waitFor()
+  await shot(accountant, '2-code-personnel')
+  await choosePin(accountant)
+  await shot(accountant, '3-activation-par-mail')
+  await activate(accountant)
   await accountant.getByRole('checkbox').check()
-  await shot(accountant, '3-code-de-secours')
+  await shot(accountant, '4-code-de-secours')
   await button(accountant, 'Continuer').click()
   await accountant.waitForFunction(() => !document.body.innerText.includes('code de secours'))
   const created = await accountant.evaluate(() =>
@@ -100,36 +147,42 @@ try {
   await accountant.reload()
   await menu(accountant, 'Comptes du cabinet')
   await accountant.getByLabel('Nom et prénom').fill('Paul Durand')
+  await accountant.getByLabel('Email').fill('paul@exemple.fr')
   await accountant.getByLabel('Rôle', { exact: true }).selectOption('DIRIGEANT')
   await accountant.locator('form').getByText('Boulangerie Durand').click()
   await button(accountant, 'Inviter').click()
   const clientUrl = await link(accountant)
-  await shot(accountant, '4-comptes-du-cabinet')
+  await shot(accountant, '5-comptes-du-cabinet')
   step('expert-comptable : entrée, dossier, invitation d’un client')
 
   const client = await device(true, { width: 390, height: 780 })
   await client.goto(clientUrl)
-  await button(client, 'Activer cet appareil').click()
-  await button(client, 'Protéger cet appareil').waitFor()
-  await shot(client, '5-protection')
-  await button(client, 'Protéger cet appareil').click()
+  await choosePin(client)
+  await activate(client)
+  await button(client, FINGERPRINT).waitFor()
+  await button(client, FINGERPRINT).click()
   await client.getByText('Boulangerie Durand').first().waitFor()
   await client.context().clearCookies({ name: /zlc_session/ })
   await client.reload()
   await client.getByText('ZLCompta est verrouillé').waitFor()
   await shot(client, '6-verrouille')
-  await button(client, 'Ouvrir').click()
+  await button(client, FINGERPRINT).click()
   await client.getByText('Boulangerie Durand').first().waitFor()
   step('client : espace client, puis réouverture par empreinte')
 
   await accountant.context().clearCookies({ name: /zlc_session/ })
   await accountant.reload()
+  await accountant.getByLabel('Code personnel').fill('000111')
+  await button(accountant, 'Ouvrir').click()
+  await accountant.getByText('Il reste 4 essais').waitFor()
+  await accountant.getByLabel('Code personnel').fill(PIN)
+  await button(accountant, 'Ouvrir').click()
   await accountant.locator('button[title*="rofil"], button[aria-label*="rofil"]').first().waitFor()
-  step('appareil reconnu : réouverture sans rien saisir')
+  step('appareil reconnu : seul le code personnel est demandé')
 
   await stranger.goto(clientUrl)
   await stranger.getByRole('alert').waitFor()
-  assert.equal(await button(stranger, 'Activer cet appareil').count(), 0)
+  assert.equal(await button(stranger, 'Continuer').count(), 0)
   step('lien déjà utilisé : refusé')
 
   await owner.reload()
@@ -152,5 +205,6 @@ try {
     portal.once('exit', done)
     portal.kill()
   })
+  smtp.close()
   rmSync(data, { recursive: true, force: true })
 }

@@ -1,6 +1,8 @@
 """Accès par lien d'invitation : ouverture du lien, appareils reconnus, et échanges avec le portail web."""
 from __future__ import annotations
 
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -25,12 +27,29 @@ class TokenReq(BaseModel):
     token: str = Field(max_length=200)
 
 
-class CodeReq(BaseModel):
+class ActivationReq(TokenReq):
+    code: str = Field(max_length=20)
+    pin: str = Field(max_length=20)
+
+
+class RecoveryReq(BaseModel):
     code: str = Field(max_length=200)
+    pin: str = Field(max_length=20)
+
+
+class InviteAgainReq(BaseModel):
+    email: str = Field(default="", max_length=150)  # corrige l'adresse de la personne
 
 
 class CredentialReq(BaseModel):
     credential: dict
+
+
+class UnlockReq(BaseModel):
+    """Code personnel, ou clé d'accès de l'appareil."""
+
+    pin: str = Field(default="", max_length=20)
+    credential: Optional[dict] = None
 
 
 def _limited(request: Request, action):
@@ -45,14 +64,14 @@ def _limited(request: Request, action):
         raise
 
 
-def _enter(db: Session, user: LocalUser, request: Request, response: Response) -> dict:
+def _enter(db: Session, user: LocalUser, pin: str, request: Request, response: Response) -> dict:
     """Reconnaît ce navigateur. Un expert-comptable reçoit son code de secours, affiché une seule fois."""
     known = devices.find(db, request.cookies.get(DEVICE_COOKIE))
     if known:  # nouveau lien ouvert sur un appareil déjà connu : il le remplace
         devices.remove(db, known[0])
     needs_code = user.role == ROLE_EC and db.get(WebRecoveryCode, user.id) is None
     code = devices.new_recovery_code(db, user.id) if needs_code else None
-    token, session = devices.register(db, user, _client_ip(request), request.headers.get("user-agent", ""))
+    token, session = devices.register(db, user, pin, _client_ip(request), request.headers.get("user-agent", ""))
     _set_cookie(response, request, DEVICE_COOKIE, token, devices.DEVICE_COOKIE_AGE)
     _set_cookie(response, request, COOKIE_NAME, session)
     return {"status": "ok", "full_name": user.full_name, "recovery_code": code}
@@ -63,14 +82,21 @@ def preview_invitation(payload: TokenReq, request: Request, db: Session = Depend
     return _limited(request, lambda: devices.preview(db, payload.token))
 
 
+@router.post("/invitation/code")
+def send_activation_code(payload: TokenReq, request: Request, db: Session = Depends(get_db)):
+    return _limited(request, lambda: devices.send_code(db, payload.token))
+
+
 @router.post("/invitation/activer")
-def accept_invitation(payload: TokenReq, request: Request, response: Response, db: Session = Depends(get_db)):
-    return _enter(db, _limited(request, lambda: devices.accept(db, payload.token)), request, response)
+def accept_invitation(payload: ActivationReq, request: Request, response: Response, db: Session = Depends(get_db)):
+    pin = devices.check_pin_choice(payload.pin)
+    return _enter(db, _limited(request, lambda: devices.accept(db, payload.token, payload.code)), pin, request, response)
 
 
 @router.post("/secours")
-def recover_access(payload: CodeReq, request: Request, response: Response, db: Session = Depends(get_db)):
-    return _enter(db, _limited(request, lambda: devices.use_recovery_code(db, payload.code)), request, response)
+def recover_access(payload: RecoveryReq, request: Request, response: Response, db: Session = Depends(get_db)):
+    pin = devices.check_pin_choice(payload.pin)
+    return _enter(db, _limited(request, lambda: devices.use_recovery_code(db, payload.code)), pin, request, response)
 
 
 # --- Appareil de la personne ---
@@ -89,20 +115,21 @@ def _open(db: Session, device: WebDevice, user: LocalUser, request: Request, res
 
 
 @router.post("/appareil/ouvrir")
-def open_from_device(request: Request, response: Response, db: Session = Depends(get_db)):
-    """Ouvre la session d'un appareil reconnu, ou demande sa clé d'accès s'il est protégé."""
+def recognise_device(request: Request, db: Session = Depends(get_db)):
+    """Appareil reconnu : reste à saisir le code personnel, ou à utiliser l'empreinte si elle est activée."""
     device, user = _this_device(request, db)
-    if device.credential_id:
-        return {"opened": False, "passkey": devices.passkey_request(device, request)}
-    return _open(db, device, user, request, response)
+    return {"full_name": user.full_name, "passkey": devices.passkey_request(device, request) if device.credential_id else None}
 
 
 @router.post("/appareil/deverrouiller")
-def unlock_device(payload: CredentialReq, request: Request, response: Response, db: Session = Depends(get_db)):
+def unlock_device(payload: UnlockReq, request: Request, response: Response, db: Session = Depends(get_db)):
     device, user = _this_device(request, db)
-    if not device.credential_id:
+    if payload.credential is None:
+        devices.check_pin(db, device, payload.pin)
+    elif device.credential_id:
+        devices.check_passkey(device, payload.credential, request)
+    else:
         raise HTTPException(status_code=400, detail="Cet appareil n'a pas de clé d'accès.")
-    devices.check_passkey(device, payload.credential, request)
     return _open(db, device, user, request, response)
 
 
@@ -151,14 +178,17 @@ def renew_recovery_code(db: Session = Depends(get_db)):
 
 # --- Comptes du cabinet (expert-comptable uniquement, contrôlé par ServerAuthMiddleware) ---
 @router.post("/users/{user_id}/invitation")
-def invite_again(user_id: int, db: Session = Depends(get_db)):
-    """Nouveau lien : autre appareil, appareil perdu ou lien expiré."""
+def invite_again(user_id: int, payload: Optional[InviteAgainReq] = None, db: Session = Depends(get_db)):
+    """Nouveau lien : autre appareil, appareil perdu, code personnel oublié ou lien expiré."""
     user = _get_user(db, user_id)
+    if payload and payload.email.strip():
+        user.email = payload.email.strip()
     if not user.is_active:
         raise HTTPException(status_code=400, detail="Réactivez d'abord cette personne.")
-    link = devices.invite(db, user, current_user().full_name)
+    me = current_user().full_name
+    link = devices.invite(db, user, me)
     db.commit()
-    return {"invitation": link}
+    return {"invitation": devices.send_link(link, me)}
 
 
 @router.delete("/users/{user_id}/appareils/{device_id}")
@@ -211,5 +241,5 @@ def first_accountant(db: Session, full_name: str, email: str, invited_by: str) -
         user = devices.add_person(db, full_name=full_name, email=email, role=ROLE_EC)
     link = devices.invite(db, user, invited_by)
     db.commit()
-    return link
+    return devices.send_link(link, invited_by)
 

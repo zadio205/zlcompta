@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowRight, Copy, Fingerprint, LifeBuoy, LogIn } from 'lucide-react'
+import { ArrowRight, Copy, Fingerprint, KeyRound, LifeBuoy, LogIn } from 'lucide-react'
 import { api } from '../api/client'
-import { AuthStatus, InvitationPreview, MySpace } from '../types'
+import { ActivationStep, AuthStatus, InvitationPreview, MySpace } from '../types'
 import { canProtectDevice, createPasskey, usePasskey } from '../utils/passkey'
 import { Card, Field } from './GateCard'
 
@@ -25,15 +25,31 @@ const goToSpace = async (token: string) => {
   if (dot > 0) await api.enterSpace(token.slice(0, dot).trim().toLowerCase())
 }
 
-type Step = 'chargement' | 'invitation' | 'secours' | 'code' | 'protection' | 'verrouille' | 'inconnu'
+/** Mêmes règles que le serveur, pour prévenir avant l'envoi du code d'activation. */
+const pinProblem = (pin: string, again: string) => {
+  if (!/^\d{6}$/.test(pin)) return 'Le code personnel contient 6 chiffres.'
+  const steps = new Set([...pin].slice(1).map((d, i) => (+d - +pin[i] + 10) % 10))
+  if (new Set(pin).size < 3 || (steps.size === 1 && (steps.has(1) || steps.has(9))))
+    return 'Ce code est trop facile à deviner : évitez les suites et les chiffres répétés.'
+  return pin === again ? '' : 'Les deux codes sont différents.'
+}
+
+const Digits: React.FC<React.ComponentProps<typeof Field>> = (props) => <Field inputMode="numeric" maxLength={6} pattern="[0-9]{6}" title="6 chiffres" autoComplete="off" {...props} />
+
+type Step = 'chargement' | 'invitation' | 'activation' | 'secours' | 'code' | 'protection' | 'verrouille' | 'inconnu'
 
 /** Entrée sans page de connexion : lien d'invitation la première fois, appareil reconnu ensuite. */
-export const InvitationGate: React.FC<{ status: AuthStatus; locked: boolean; onEntered: () => Promise<unknown> }> = ({ status, locked, onEntered }) => {
+export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Promise<unknown> }> = ({ status, onEntered }) => {
   const [step, setStep] = useState<Step>('chargement')
   const [token, setToken] = useState('')
   const [preview, setPreview] = useState<InvitationPreview | null>(null)
   const [passkey, setPasskey] = useState<any>(null)
+  const [name, setName] = useState('')
   const [code, setCode] = useState('')
+  const [pin, setPin] = useState('')
+  const [pinAgain, setPinAgain] = useState('')
+  const [activation, setActivation] = useState<ActivationStep | null>(null)
+  const [activationCode, setActivationCode] = useState('')
   const [newCode, setNewCode] = useState('')
   const [noted, setNoted] = useState(false)
   const [spaces, setSpaces] = useState<MySpace[]>([])
@@ -56,14 +72,14 @@ export const InvitationGate: React.FC<{ status: AuthStatus; locked: boolean; onE
   const resume = useCallback(async () => {
     try {
       const res = await api.openDevice()
-      if (res.opened) return await onEntered()
+      setName(res.full_name)
       setPasskey(res.passkey)
       setStep('verrouille')
     } catch (err: any) {
       if (err.status !== 401 && err.status !== 403) setError(err.message)
       setStep('inconnu')
     }
-  }, [onEntered])
+  }, [])
 
   const loadSpaces = useCallback(async () => {
     if (status.hosted) setSpaces(await api.listMySpaces().catch(() => []))
@@ -74,6 +90,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; locked: boolean; onE
       setToken(link)
       setStep('invitation')
       setPreview(null)
+      setActivationCode('')
       await run(async () => {
         await goToSpace(link)
         setPreview(await api.previewInvitation(link))
@@ -92,9 +109,8 @@ export const InvitationGate: React.FC<{ status: AuthStatus; locked: boolean; onE
       return
     }
     loadSpaces()
-    if (locked) setStep('verrouille')
-    else resume()
-  }, [locked, loadSpaces, readInvitation, resume])
+    resume()
+  }, [loadSpaces, readInvitation, resume])
 
   // Un autre lien ouvert dans le même onglet ne recharge pas la page
   useEffect(() => {
@@ -116,14 +132,37 @@ export const InvitationGate: React.FC<{ status: AuthStatus; locked: boolean; onE
     setStep('code')
   }
 
-  const unlock = () =>
+  const unlock = (proof: () => Promise<{ pin: string } | { credential: any }>) =>
     run(async () => {
-      // Le défi ne sert qu'une fois : il est redemandé à chaque essai
-      const res = passkey ? { opened: false, passkey } : await api.openDevice()
-      setPasskey(null)
-      if (!res.opened) await api.unlockDevice(await usePasskey(res.passkey))
+      try {
+        await api.unlockDevice(await proof())
+      } catch (err: any) {
+        setPin('')
+        if (err.status === 401) setStep('inconnu') // appareil retiré, ou trop d'erreurs
+        throw err
+      }
       await onEntered()
     })
+  // Le défi ne sert qu'une fois : il est redemandé à chaque essai
+  const fingerprint = async () => ({ credential: await usePasskey((await api.openDevice()).passkey) })
+
+  const askActivation = () =>
+    run(async () => {
+      setActivation(await api.sendActivationCode(token))
+      setActivationCode('')
+      setStep('activation')
+    })
+  /** Vérifie le code personnel choisi avant de continuer. */
+  const withPin = (action: () => Promise<unknown>) => {
+    const problem = pinProblem(pin, pinAgain)
+    return problem ? setError(problem) : action()
+  }
+  const pinChoice = (
+    <>
+      <Digits label="Choisissez votre code personnel" hint="6 chiffres. Il sera demandé à chaque retour sur cet appareil." type="password" value={pin} onChange={(e) => setPin(e.target.value)} />
+      <Digits label="Répétez ce code" type="password" value={pinAgain} onChange={(e) => setPinAgain(e.target.value)} />
+    </>
+  )
 
   const others = spaces.filter((s) => !s.current)
   const footer = (
@@ -134,7 +173,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; locked: boolean; onE
         </button>
       ))}
       {step !== 'secours' ? (
-        <button type="button" className={linkClass} onClick={() => { setError(''); setStep('secours') }}>
+        <button type="button" className={linkClass} onClick={() => { setError(''); setPin(''); setStep('secours') }}>
           J&apos;ai un code de secours
         </button>
       ) : (
@@ -157,16 +196,42 @@ export const InvitationGate: React.FC<{ status: AuthStatus; locked: boolean; onE
         {...common}
         title={preview ? `Bienvenue ${preview.full_name}` : 'Votre invitation'}
         intro={preview ? `${preview.invited_by ? `Invitation de ${preview.invited_by}. ` : ''}${ROLE_INTRO[preview.role] || ''}` : 'Vérification du lien...'}
-        submitLabel={preview ? 'Activer cet appareil' : undefined}
+        submitLabel={preview ? 'Continuer' : undefined}
         icon={<ArrowRight className="w-4 h-4" />}
-        onSubmit={() => run(async () => entered(await api.acceptInvitation(token)))}
+        onSubmit={() => withPin(askActivation)}
         footer={preview ? undefined : footer}
       >
         {preview && (
-          <p className="text-xs text-[#5c7361] dark:text-slate-300">
-            Ce lien ne sert qu&apos;une fois. Ouvrez-le sur l&apos;appareil que vous utiliserez : ZLCompta s&apos;y ouvrira ensuite sans mot de passe.
-          </p>
+          <>
+            {pinChoice}
+            <p className="text-xs text-[#5c7361] dark:text-slate-300">Ce lien ne sert qu&apos;une fois. Ouvrez-le sur l&apos;appareil que vous utiliserez.</p>
+          </>
         )}
+      </Card>
+    )
+
+  if (step === 'activation' && activation)
+    return (
+      <Card
+        {...common}
+        title="Activer votre accès"
+        intro={
+          activation.by_mail
+            ? `Un code à 6 chiffres vient d'être envoyé à ${activation.email}. Il est valable 15 minutes.`
+            : `Saisissez le code d'activation donné par ${activation.invited_by || 'la personne qui vous a invité'}.`
+        }
+        submitLabel="Activer cet appareil"
+        icon={<KeyRound className="w-4 h-4" />}
+        onSubmit={() => run(async () => entered(await api.acceptInvitation(token, pin, activationCode)))}
+        footer={
+          activation.by_mail && (
+            <button type="button" disabled={busy} className={linkClass} onClick={askActivation}>
+              Recevoir un nouveau code
+            </button>
+          )
+        }
+      >
+        <Digits label="Code d'activation" value={activationCode} onChange={(e) => setActivationCode(e.target.value)} autoComplete="one-time-code" autoFocus />
       </Card>
     )
 
@@ -195,9 +260,9 @@ export const InvitationGate: React.FC<{ status: AuthStatus; locked: boolean; onE
     return (
       <Card
         {...common}
-        title="Protéger cet appareil"
-        intro="ZLCompta demandera votre empreinte, votre visage ou le code de l'appareil après une longue absence. Une autre personne devant votre écran ne pourra pas l'ouvrir."
-        submitLabel="Protéger cet appareil"
+        title="Ouvrir plus vite"
+        intro="Sur cet appareil, votre empreinte ou votre visage peut remplacer la saisie de votre code personnel."
+        submitLabel="Utiliser mon empreinte ou mon visage"
         icon={<Fingerprint className="w-4 h-4" />}
         onSubmit={() =>
           run(async () => {
@@ -207,7 +272,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; locked: boolean; onE
         }
         footer={
           <button type="button" className={linkClass} onClick={() => run(onEntered)}>
-            Continuer sans protection
+            Garder seulement mon code
           </button>
         }
       />
@@ -218,12 +283,19 @@ export const InvitationGate: React.FC<{ status: AuthStatus; locked: boolean; onE
       <Card
         {...common}
         title="ZLCompta est verrouillé"
-        intro="Cet appareil est reconnu : aucun identifiant n'est demandé."
+        intro={`${name ? `Bonjour ${name}. ` : ''}Saisissez votre code personnel. Si vous l'avez oublié, demandez un nouveau lien.`}
         submitLabel="Ouvrir"
         icon={<LogIn className="w-4 h-4" />}
-        onSubmit={unlock}
+        onSubmit={() => unlock(async () => ({ pin }))}
         footer={footer}
-      />
+      >
+        <Digits label="Code personnel" type="password" value={pin} onChange={(e) => setPin(e.target.value)} autoFocus />
+        {passkey && (
+          <button type="button" disabled={busy} className={`${linkClass} inline-flex items-center justify-center gap-1`} onClick={() => unlock(fingerprint)}>
+            <Fingerprint className="w-3.5 h-3.5" /> Utiliser mon empreinte ou mon visage
+          </button>
+        )}
+      </Card>
     )
 
   if (step === 'secours')
@@ -235,14 +307,17 @@ export const InvitationGate: React.FC<{ status: AuthStatus; locked: boolean; onE
         submitLabel="Retrouver mon accès"
         icon={<LifeBuoy className="w-4 h-4" />}
         onSubmit={() =>
-          run(async () => {
-            await goToSpace(code)
-            await entered(await api.useRecoveryCode(code))
-          })
+          withPin(() =>
+            run(async () => {
+              await goToSpace(code)
+              await entered(await api.useRecoveryCode(code, pin))
+            })
+          )
         }
         footer={footer}
       >
         <Field label="Code de secours" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" autoFocus />
+        {pinChoice}
       </Card>
     )
 

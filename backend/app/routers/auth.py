@@ -31,6 +31,7 @@ from ..auth.service import (
     verify_password,
 )
 from ..database import get_db
+from ..services import mailer
 from ..models import LocalUser, UserCredential, WebDevice, WebInvitation, WebSession
 
 
@@ -119,6 +120,7 @@ def auth_status(db: Session = Depends(get_db)):
         "server_mode": True,
         "by_invitation": by_invitation,
         "hosted": is_hosted(),
+        "sends_mail": by_invitation and mailer.is_configured(),
         "manages_cabinets": bool(is_demo_space() and me and me.is_admin),
         "device_protected": bool(device and device.credential_id),
         "setup_required": not by_invitation and setup_required(db),
@@ -275,6 +277,8 @@ def add_account(payload: AccountCreateReq, db: Session = Depends(get_db)):
     set_dossiers(db, user.id, all_dossiers=payload.all_dossiers, company_ids=payload.company_ids)
     set_validation_right(db, user.id, payload.can_validate)
     db.commit()
+    if "invitation" in issued:
+        issued["invitation"] = devices.send_link(issued["invitation"], current_user().full_name)
     return {**_account_out(db, user, db.get(UserCredential, user.id)), **issued}
 
 

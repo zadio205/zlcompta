@@ -311,8 +311,8 @@ def create_first_admin(db: Session, *, code: str, username: str, full_name: str,
 _USER_FIELDS = ("username", "full_name", "role", "email", "avatar_url", "is_active")
 
 
-_DEVICE_FIELDS = ("token_hash", "label", "created_at", "last_seen_at", "credential_id", "public_key", "sign_count")
-_INVITATION_FIELDS = ("token_hash", "invited_by", "created_at", "expires_at", "used_at")
+_DEVICE_FIELDS = ("token_hash", "pin_hash", "pin_tries", "label", "created_at", "last_seen_at", "credential_id", "public_key", "sign_count")
+_INVITATION_FIELDS = ("token_hash", "invited_by", "created_at", "expires_at", "used_at", "code_hash", "code_expires_at", "code_tries", "codes_sent")
 
 
 def _access_rows(db: Session, user_id: int) -> dict:
