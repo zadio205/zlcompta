@@ -1,6 +1,6 @@
 ---
 title: "Import de la paie"
-description: "Importer les écritures de paie exportées de Silae, PayFit ou d'un autre logiciel."
+description: "Importer les écritures de paie de Silae, PayFit, Fulll, ACD ou de tout autre logiciel de paie."
 sidebar:
   order: 7
 ---
@@ -16,15 +16,16 @@ ZLCompta ne calcule pas les bulletins et n'envoie pas la DSN. Il reprend les éc
 
 ## Colonnes
 
-Dans Silae, le modèle d'export dépend du réglage de chaque cabinet. ZLCompta retrouve donc les colonnes par leur titre. S'il ne les reconnaît pas, indiquez-les dans **Colonnes du fichier** : il faut le compte, puis le débit et le crédit, ou un montant et son sens. Ce choix est retenu sur votre poste pour le mois suivant.
+Chaque logiciel de paie a ses modèles d'export, souvent réglables par le cabinet. ZLCompta retrouve donc les colonnes par leur titre. S'il ne les reconnaît pas, indiquez-les dans **Colonnes du fichier** : il faut le compte, puis le débit et le crédit, ou un montant et son sens. Ce choix est retenu sur votre poste pour le mois suivant.
 
 Un fichier texte ou CSV sans ligne de titres est aussi lu : ZLCompta déduit les colonnes de leur contenu et vous demande de les vérifier.
 
 ## Formats texte
 
 - Colonnes séparées par une tabulation, `;`, `|` ou `,` : avec ou sans titres.
-- **Quadra (ASCII)** et **Sage (PNM)**, à largeur fixe : reconnus sans réglage.
-- Le format TRA de Cegid n'est pas lu. Choisissez un autre format dans le logiciel de paie.
+- Largeur fixe **Quadra (ASCII)**, **Sage (PNM)** et **Ciel (XIMPORT)** : reconnus sans réglage.
+- Autre texte à largeur fixe : ouvrez **Colonnes du fichier** et tapez la position où commence chaque colonne. Une règle graduée s'affiche au-dessus des premières lignes.
+- Montants écrits en centimes, sans virgule : cochez la case prévue.
 
 ## Comptes
 

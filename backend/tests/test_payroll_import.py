@@ -141,9 +141,9 @@ def test_xlsx_with_title_lines_totals_and_no_date(client, dossier):
 
 
 def test_columns_can_be_given_by_hand(client, dossier):
-    text = "03/2025;641000;Bruts;D;100,00\n03/2025;421000;Nets;C;100,00\nFin;;;;\n"  # la dernière ligne empêche de déduire les colonnes
+    text = "03/2025;641000;Bruts;D;100,00\n03/2025;421000;Nets;C;100,00\n"
     seen = _preview(client, dossier, text)
-    assert not seen["recognised"] and seen["sample"][0][1] == "641000"
+    assert seen["guessed"] and seen["needs_date"] and seen["sample"][0][1] == "641000"
     options = {"header_row": -1, "columns": {"account": 1, "label": 2, "sense": 3, "amount": 4}, "entry_date": "2025-03-31"}
     assert _preview(client, dossier, text, **options)["problems"] == []
     assert _send(client, dossier, "import", text, **options).status_code == 200
@@ -314,7 +314,7 @@ def test_a_damaged_fixed_width_line_is_named_not_skipped(client, dossier):
     ("31/03/2025;PAI;641000;Salaires;;1000,00\n31/03/2025;PAI;421000;Nets;1000,00;\n", {"account": 2, "date": 0, "label": 3, "debit": 5, "credit": 4}),
     ("1,20250331,641000,Salaires,D,1000.00\n1,20250331,421000,Nets,C,1000.00\n", {"account": 2, "date": 1, "label": 3, "sense": 4, "amount": 5}),
     ("641000\tSalaires\t1000,00\n421000\tNets\t-1000,00\nTotal\t\t0,00\n", {"account": 0, "label": 1, "amount": 2}),
-    ("Paie de mars\nQuand;Cpt;D;C\n31/03/2025;641000;1000,00;\n31/03/2025;421000;;1000,00\n", {"account": 1, "date": 0, "debit": 2, "credit": 3}),
+    ("Paie de mars\nQ;K;X;Y\n31/03/2025;641000;1000,00;\n31/03/2025;421000;;1000,00\n", {"account": 1, "date": 0, "debit": 2, "credit": 3}),
 ])
 def test_columns_without_titles_are_deduced_and_announced(client, dossier, text, expected):
     seen = _preview(client, dossier, text, entry_date="2025-03-31")
@@ -325,14 +325,67 @@ def test_columns_without_titles_are_deduced_and_announced(client, dossier, text,
 
 @pytest.mark.parametrize("text", [
     "31/03/2025;641000;1000,00;\n31/03/2025;421000;;900,00\n",  # déséquilibré
-    "641000;1000,00;;1000,00;\n421000;;1000,00;;1000,00\n",  # deux lectures possibles
+    "641000;1000,00;500,00\n421000;-1000,00;-500,00\n",  # deux lectures possibles
 ])
 def test_doubtful_columns_are_left_to_the_user(client, dossier, text):
     seen = _preview(client, dossier, text)
     assert not seen["recognised"] and not seen["guessed"]
 
 
-def test_other_text_formats_are_explained(client, dossier):
-    tra = _send(client, dossier, "preview", "***S5CLIJRLETE\r\nOD 31032025")
-    assert tra.status_code == 400 and "TRA" in tra.json()["detail"]
-    assert "Aucune colonne" in _preview(client, dossier, "641000  Salaires  1000\n421000  Nets  1000\n")["problems"][0]
+def _rows(separator, *rows):
+    return "\n".join(separator.join(r) for r in rows) + "\n"
+
+
+# Modèles d'import de logiciels comptables, que visent les exports de paie. Colonnes reprises des exports de Dolibarr
+# (accountancyexport.class.php).
+SOFTWARE = {
+    "ACD (iSuite Expert)": _rows(";", *(
+        ["7", "31/03/2025", "2025", "03", "31", "BP03", "Paie de mars", a, "Paie", d, c, "1 000,00", "OD"]
+        for a, d, c in (("641000", "1 000,00", "0,00"), ("421000", "0,00", "1 000,00")))),
+    "Cegid": _rows(";", *(["31032025", "OD", a, "", s, "1000,00", "Paie de mars", "BP03"] for a, s in (("641000", "D"), ("421000", "C")))),
+    "Cogilog": _rows("\t", *(
+        ["OD", "31032025", "BP03", a, "", "Paie de mars", "31032025", d, c, "BP03", "Paie de mars"] for a, d, c in (("641000", "1000,00", ""), ("421000", "", "1000,00")))),
+    "Coala": _rows(";", *(["31/03/2025", "OD", a, "7", "BP03", d, c, "E", ""] for a, d, c in (("641000", "1000,00", "0,00"), ("421000", "0,00", "1000,00")))),
+    "EBP": _rows(",", *([n, "31032025", "OD", a, '"Paie, mars"', '"BP03"', "1000.00", s, "31032025"] for n, a, s in (("1", "641000", "D"), ("2", "421000", "C")))),
+    "Agiris Isacompta": _rows(";", *(
+        ["7", "Paie", "31032025", "Paie", a, "Compte", "BP03", d, c, "1000,00", s, "", "OD"] for a, d, c, s in (("641000", "1000,00", "0,00", "D"), ("421000", "0,00", "1000,00", "C")))),
+    "eWinfic": _rows("|", *(
+        ["OD", "31032025", "     1", f"{n:>6}", "310325", a, f"{d:>13}", f"{c:>13}", f"{'Paie de mars':<30}", "  ", "    7", "    ", "31032025", "1", " ", " ", "0,000000000", "  ", ""]
+        for n, a, d, c in ((1, "641000", "1000,00", "0,00"), (2, "421000", "0,00", "1000,00")))),
+    "Charlemagne": _rows("\t", ["Date", "Journal", "Compte", "Libellé compte", "Pièce", "Libellé opération", "Montant", "S", "Analytique 1"], *(
+        ["20250331", "OD", a, "Compte", "BP03", "Paie de mars", "1000,00", s, ""] for a, s in (("641000", "D"), ("421000", "C")))),
+    "Ciel (XIMPORT)": _rows("", *(
+        [f"{'7':<5}", "OD", "20250331", " " * 8, f"{'BP03':<12}", f"{a:<11}", f"{'Paie de mars':<25}", f"{'1000,00':>13}", s, " " * 18, f"{'Compte':<34}", "O2003"]
+        for a, s in (("641000", "D"), ("421000", "C")))),
+    "texte aligné, avec présentation": (
+        "Journal de paie de la société Exemple - mars 2025\n\n"
+        "Compte     Désignation            Débit      Crédit\n641000     Salaires bruts      1 000,00\n421000     Nets à payer                    1 000,00\n"
+    ),
+    "titres abrégés": "Dt écriture;Jal;N° cpte;Lib. cpte;Lib.;Mt débit;Mt crédit\n31/03/2025;OD;641000;Bruts;Paie;1000,00;\n31/03/2025;OD;421000;Nets;Paie;;1000,00\n",
+}
+
+
+@pytest.mark.parametrize("software", SOFTWARE)
+def test_exports_for_any_accounting_software_are_read_without_settings(client, dossier, software):
+    raw = SOFTWARE[software].encode("cp1252")
+    seen = _preview(client, dossier, raw, entry_date="2025-03-31")
+    assert seen["problems"] == [], seen["columns"]
+    assert seen["needs_date"] == software.startswith("texte aligné")
+    assert _send(client, dossier, "import", raw, name="paie.txt", entry_date="2025-03-31").status_code == 200
+    entry, = _entries(client, dossier)
+    assert entry["ecriture_date"] == "2025-03-31"
+    assert [(l["account_num"], l["debit"], l["credit"]) for l in entry["lines"]] == [("641000", 1000.0, 0.0), ("421000", 0.0, 1000.0)]
+
+
+def test_any_fixed_width_text_can_be_cut_by_hand(client, dossier):
+    text = "***ENTETE\nPAI31032025OD641000D000000100050Bruts\nPAI31032025OD421000C000000100050Nets\n"
+    seen = _preview(client, dossier, text)
+    assert not seen["recognised"] and "où commence chaque colonne" in seen["problems"][0]
+    assert seen["raw_lines"][1].startswith("PAI31032025")
+    options = {"cuts": [1, 4, 12, 14, 20, 21, 33], "cents": True}
+    seen = _preview(client, dossier, text, **options)
+    assert seen["problems"] == [] and seen["guessed"]
+    assert _send(client, dossier, "import", text, **options).status_code == 200
+    assert balances(client, *dossier)["641000"] == 1000.5
+    # Un montant à virgule n'est pas en centimes
+    assert any("illisible" in p for p in _preview(client, dossier, SIMPLE.replace("660,00", "660,50"), cents=True)["problems"])

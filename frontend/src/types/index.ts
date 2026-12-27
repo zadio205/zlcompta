@@ -693,6 +693,8 @@ export interface PayrollFileOptions {
   sheet?: number
   header_row?: number
   columns?: Partial<Record<PayrollColumn, number>>
+  cuts?: number[]
+  cents?: boolean
   journal_code?: string
   entry_date?: string
   accounts?: Record<string, string>
@@ -708,6 +710,8 @@ export interface PayrollFilePreview {
   recognised: boolean
   guessed: boolean
   layout: string
+  cuts: number[]
+  raw_lines: string[]
   sample: string[][]
   journals: { code: string; label: string }[]
   journal_code: string

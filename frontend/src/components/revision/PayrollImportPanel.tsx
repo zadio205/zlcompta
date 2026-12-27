@@ -21,13 +21,15 @@ const COLUMNS: [PayrollColumn, string][] = [
 
 const field = 'px-2.5 py-1.5 rounded-lg border border-[#dce6d2] dark:border-forest-700 bg-white dark:bg-forest-950 text-xs'
 const box = 'p-3.5 rounded-xl bg-[#f6f9f2] dark:bg-forest-800/70 border border-[#dce6d2] dark:border-forest-700 text-xs'
+/** Règle graduée : 1, 11, 21… au-dessus du caractère de ce rang. */
+const ruler = (length: number) => Array.from({ length: Math.ceil(length / 10) }, (_, i) => String(i * 10 + 1).padEnd(10, '·')).join('')
 const frDate = (iso: string) => iso.split('-').reverse().join('/')
 
 // Un export garde ses colonnes d'un mois à l'autre : celles indiquées à la main sont retenues sur ce poste
 const MEMORY = 'zl-paie-colonnes'
 // Première lecture d'un fichier aux colonnes inconnues : sa forme, plutôt que son contenu qui change chaque mois
-const signature = (p: PayrollFilePreview) => p.sample.map((r) => r.length).join('-')
-type Layout = Pick<PayrollFileOptions, 'header_row' | 'columns'>
+const signature = (p: PayrollFilePreview) => [...p.sample.map((r) => r.length), 'x', ...p.raw_lines.map((l) => l.length)].join('-')
+type Layout = Pick<PayrollFileOptions, 'header_row' | 'columns' | 'cuts' | 'cents'>
 const readMemory = (): Record<string, Layout> => {
   try {
     return JSON.parse(localStorage.getItem(MEMORY) || '{}') || {}
@@ -61,8 +63,8 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
     try {
       const res = await api.payrollFile<PayrollFilePreview>('preview', company.id, fy.id, target, next)
       if (mine !== latest.current) return
-      if (!next.columns) {
-        shape.current = res.recognised ? '' : signature(res)
+      if (!next.columns && !next.cuts && !next.cents) {
+        shape.current = res.recognised && !res.guessed ? '' : signature(res)
         const known = shape.current ? readMemory()[shape.current] : undefined
         setRemembered(!!known)
         if (known) return await check(target, { ...next, ...known })
@@ -109,8 +111,8 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
         journal_code: preview.journal_code,
         create_accounts: true, // les comptes à créer sont affichés au-dessus du bouton
       })
-      if (shape.current && options.columns) {
-        const layout: Layout = { header_row: preview.header_row, columns: preview.columns }
+      if (shape.current && (options.columns || options.cuts || options.cents)) {
+        const layout: Layout = { header_row: preview.header_row, columns: preview.columns, cuts: options.cuts, cents: options.cents }
         try {
           localStorage.setItem(MEMORY, JSON.stringify({ ...readMemory(), [shape.current]: layout }))
         } catch {
@@ -144,7 +146,7 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
         </label>
       </div>
       <p className="text-xs text-[#5c7361] dark:text-slate-400">
-        Exportez les écritures comptables depuis Silae, PayFit ou un autre logiciel de paie (TXT, CSV, FEC ou Excel). Elles arrivent en brouillard, après votre contrôle.
+        Exportez les écritures comptables depuis votre logiciel de paie : Silae, PayFit, Fulll, ACD ou tout autre, en TXT, CSV, FEC ou Excel. Elles arrivent en brouillard, après votre contrôle.
       </p>
 
       {error && (
@@ -213,6 +215,30 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
             <summary className="font-bold cursor-pointer">Colonnes du fichier</summary>
             <div className="mt-3 space-y-3">
               {remembered && <p>Colonnes reprises de votre dernier import de ce format : vérifiez-les.</p>}
+              {preview.cuts.length > 0 && (
+                <div className="space-y-2">
+                  <label className="block">
+                    <span className="block font-semibold mb-1">Début de chaque colonne (positions séparées par un espace)</span>
+                    <input
+                      key={preview.cuts.join(' ')}
+                      className={`${field} num w-full`}
+                      defaultValue={preview.cuts.join(' ')}
+                      onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                      onBlur={(e) => {
+                        const cuts = (e.target.value.match(/\d+/g) || []).map(Number).filter((n) => n > 0)
+                        if (cuts.length && cuts.join() !== preview.cuts.join()) change({ cuts, columns: undefined, header_row: undefined })
+                      }}
+                    />
+                  </label>
+                  <pre className="overflow-x-auto rounded-lg border border-[#e3ecd9] dark:border-forest-700 bg-white dark:bg-forest-900 p-2 text-[11px] num">
+                    {[ruler(Math.max(...preview.raw_lines.map((l) => l.length))), ...preview.raw_lines].join('\n')}
+                  </pre>
+                </div>
+              )}
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" className="accent-pistache-600" checked={!!options.cents} onChange={(e) => change({ cents: e.target.checked })} />
+                Montants écrits en centimes, sans virgule
+              </label>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {COLUMNS.map(([role, name]) => (
                   <label key={role}>

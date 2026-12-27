@@ -36,7 +36,7 @@ Le guide de chaque écran de ZLCompta est disponible en ligne sur **[zadio205.gi
 
 - **Portefeuille Cabinet & Création rapide** : supervision multi-dossiers, création avec **remplissage automatique par SIREN** (API officielle INSEE / RNE).
 - **Import & Reprise complète par FEC** : création automatique du dossier, de l'exercice, du PCG, des journaux et tiers auxiliaires depuis un FEC 18 colonnes, avec **rattachement automatique des pièces justificatives GED** (PDF, images, `.zip`) par correspondance `PieceRef == nom du fichier`.
-- **Import des écritures de paie** : lecture des exports TXT, CSV, FEC ou Excel de Silae, PayFit et autres logiciels de paie, avec contrôle avant passage en brouillard.
+- **Import des écritures de paie** : lecture des exports TXT, CSV, FEC ou Excel de tout logiciel de paie (Silae, PayFit, Fulll, ACD…), avec contrôle avant passage en brouillard.
 - **Production, Banque & Révision par Cycles (A → J)** : saisie, OCR factures & GED, rapprochement bancaire, Balance N/N-1, Grand Livre, cadrage TVA, cut-off et Centre d'Anomalies Bloquantes.
 - **Connecteur IA (serveur MCP)** : Claude, ChatGPT, Mistral Le Chat, Gemini, GLM et tout assistant compatible MCP accèdent au dossier (lecture, révision, notes, saisie en brouillard, lettrage, pointage, banque) avec clés à périmètres, OAuth 2.1 et piste d'audit. Voir [docs/MCP.md](docs/MCP.md).
 
