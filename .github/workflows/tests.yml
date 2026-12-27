@@ -61,6 +61,9 @@ jobs:
         working-directory: frontend
       - run: npm run test:interface
         working-directory: frontend
+      # Portail web : du lien du propriétaire jusqu'au client
+      - run: npm run test:portail
+        working-directory: frontend
 
   dependances:
     name: Failles connues des dépendances

@@ -1,0 +1,39 @@
+import React, { useState } from 'react'
+import { Copy, Mail } from 'lucide-react'
+import { Invitation } from '../types'
+
+/** Lien à transmettre, affiché une seule fois. L'application n'envoie pas elle-même l'e-mail. */
+export const InvitationLink: React.FC<{ invitation: Invitation }> = ({ invitation }) => {
+  const [copied, setCopied] = useState(false)
+  const url = `${window.location.origin}/#invitation=${invitation.token}`
+  const until = new Date(invitation.expires_at).toLocaleDateString('fr-FR')
+  const body = `Bonjour,\n\nVoici votre lien personnel pour ouvrir ZLCompta :\n${url}\n\nIl ne sert qu'une fois et reste valable jusqu'au ${until}. Ouvrez-le sur l'appareil que vous utiliserez, et ne le transférez pas.`
+  return (
+    <div className="p-3 rounded-xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-300 dark:border-pistache-600 space-y-2">
+      <div>
+        Lien d&apos;invitation de <strong>{invitation.full_name}</strong> :
+      </div>
+      <code data-testid="lien-invitation" className="block font-mono text-[11px] break-all select-all">
+        {url}
+      </code>
+      <div className="flex flex-wrap gap-4">
+        <button
+          type="button"
+          onClick={() => navigator.clipboard?.writeText(url).then(() => setCopied(true))}
+          className="inline-flex items-center gap-1 font-semibold underline cursor-pointer"
+        >
+          <Copy className="w-3 h-3" /> {copied ? 'Copié' : 'Copier le lien'}
+        </button>
+        <a
+          href={`mailto:${encodeURIComponent(invitation.email)}?subject=${encodeURIComponent('Votre accès à ZLCompta')}&body=${encodeURIComponent(body)}`}
+          className="inline-flex items-center gap-1 font-semibold underline"
+        >
+          <Mail className="w-3 h-3" /> Préparer l&apos;e-mail
+        </a>
+      </div>
+      <p className="text-[11px] text-[#5c7361] dark:text-slate-400">
+        Valable une seule fois, jusqu&apos;au {until}. Toute personne qui l&apos;ouvre en premier obtient l&apos;accès : envoyez-le seulement à son destinataire.
+      </p>
+    </div>
+  )
+}

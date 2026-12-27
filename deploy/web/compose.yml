@@ -1,0 +1,49 @@
+# Portail web de ZLCompta : un site, un espace séparé par cabinet, accès par lien d'invitation.
+#   export ZLCOMPTA_DOMAIN=app.exemple.fr        (le nom de domaine doit déjà pointer vers ce serveur)
+#   docker compose -f deploy/web/compose.yml up -d --build
+#   docker compose -f deploy/web/compose.yml exec portail python server_entry.py portail lien-proprietaire "Prénom Nom"
+services:
+  portail:
+    build: ../..
+    image: zlcompta-serveur
+    command: ["python", "server_entry.py", "portail"]
+    restart: unless-stopped
+    init: true
+    environment:
+      ZLCOMPTA_SITE: https://${ZLCOMPTA_DOMAIN:?Indiquez le nom de domaine dans ZLCOMPTA_DOMAIN}
+      ZLCOMPTA_BEHIND_PROXY: "1"
+      # Ce port n'est joignable que par Caddy, sur le réseau privé de ce fichier
+      FORWARDED_ALLOW_IPS: "*"
+      ZLCOMPTA_MAX_UPLOAD_MB: ${ZLCOMPTA_MAX_UPLOAD_MB:-500}
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8443/api/health', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    logging: &logs
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    volumes:
+      # Toutes les données de tous les cabinets hébergés : c'est ce volume qu'il faut sauvegarder ailleurs.
+      - portail-data:/data
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [portail]
+    # Certificat HTTPS reconnu, obtenu et renouvelé automatiquement
+    command: caddy reverse-proxy --from ${ZLCOMPTA_DOMAIN} --to portail:8443
+    ports:
+      - "80:80"
+      - "443:443"
+    logging: *logs
+    volumes:
+      - caddy-data:/data
+
+volumes:
+  portail-data:
+  caddy-data:

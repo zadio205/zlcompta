@@ -478,7 +478,46 @@ export interface AuthStatus {
   setup_required: boolean
   min_password_length?: number
   must_change_password?: boolean
+  /** Accès par lien d'invitation et appareil reconnu, sans mot de passe. */
+  by_invitation?: boolean
+  /** Espace servi par le portail web. */
+  hosted?: boolean
+  suspended?: boolean
+  device_protected?: boolean
+  manages_cabinets?: boolean
   user: LocalUser | null
+}
+
+export interface Invitation {
+  token: string
+  full_name: string
+  email: string
+  expires_at: string
+}
+
+export interface InvitationPreview {
+  full_name: string
+  role: string
+  invited_by: string
+}
+
+export interface MySpace {
+  space: string
+  name: string
+  current: boolean
+}
+
+/** Cabinet vu par le propriétaire du logiciel. */
+export interface PortalCabinet {
+  slug: string
+  name: string
+  contact_name: string
+  email: string
+  hosting: 'PORTAIL' | 'CABINET'
+  suspended_at: string | null
+  reported_at: string | null
+  available: boolean
+  users: { full_name: string; role: string; is_active: boolean; last_seen_at: string | null }[]
 }
 
 export interface ServerAccount extends LocalUser {
@@ -489,6 +528,9 @@ export interface ServerAccount extends LocalUser {
   /** Vrai aussi pour un expert-comptable, qui voit toujours tous les dossiers. */
   all_dossiers: boolean
   company_ids: number[]
+  /** Accès par invitation seulement. */
+  invitation_expires_at?: string | null
+  devices?: { id: number; label: string; protected: boolean; created_at: string; last_seen_at: string }[]
 }
 
 export type CollectState = 'A_FOURNIR' | 'A_VERIFIER' | 'A_RENVOYER' | 'ACCEPTEE' | 'ANNULEE'

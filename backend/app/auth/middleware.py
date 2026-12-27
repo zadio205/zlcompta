@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
+import os
 import re
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import urlsplit
@@ -12,11 +14,18 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
 from ..access import SIGNED_WEBHOOK
-from .context import current_user_var
+from .context import current_user_var, is_hosted, is_invitation_mode
 from .dossiers import refuse_foreign_dossier
 from .service import COOKIE_NAME, resolve_session
 
 PUBLIC_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/logout"}
+# Accès par invitation : le lien, le code de secours ou l'appareil reconnu tiennent lieu de connexion
+INVITATION_PATHS = {
+    "/api/auth/invitation/apercu", "/api/auth/invitation/activer", "/api/auth/secours",
+    "/api/auth/appareil/ouvrir", "/api/auth/appareil/deverrouiller", "/api/auth/appareil/oublier",
+}
+OWN_DEVICE_PATHS = {"/api/auth/appareil/cle", "/api/auth/appareil/cle/options"}  # ouverts aussi à un client du cabinet
+INTERNAL_PREFIX = "/api/interne/"  # portail web seulement
 PASSWORD_CHANGE_PATHS = {"/api/auth/password"}
 CLIENT_PREFIX = "/api/espace-client/"  # seules adresses ouvertes à un client du cabinet, avec son mot de passe
 DOC_PATHS = ("/docs", "/redoc", "/openapi.json")
@@ -40,6 +49,8 @@ EC_ONLY = [
 ]
 # Modifie les fichiers de configuration du poste qui héberge le serveur : sans objet à distance.
 SERVER_FORBIDDEN = re.compile(r"^/api/mcp/desktop-clients(/|$)")
+# Sur le portail web, la machine sert plusieurs cabinets : rien ne s'écrit sur son disque à un endroit choisi à distance
+HOSTED_FORBIDDEN = re.compile(r"^/api/(system/backup/external|mcp)(/|$)")
 
 
 def _json(status: int, detail: str, code: str = "") -> JSONResponse:
@@ -99,8 +110,16 @@ class ServerAuthMiddleware:
             await self.app({**scope, "headers": raw}, receive, send)
             return
 
+        if path.startswith(INTERNAL_PREFIX):
+            secret = os.environ.get("ZLCOMPTA_PORTAL_SECRET", "")
+            if not secret or not hmac.compare_digest(headers.get("x-zl-portail", "").encode(), secret.encode()):
+                await _json(404, "Endpoint introuvable")(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+            return
+
         user = await run_in_threadpool(resolve_session, _session_cookie(headers))
-        if path not in PUBLIC_PATHS:
+        if path not in PUBLIC_PATHS and not (is_invitation_mode() and path in INVITATION_PATHS):
             refusal = self._refusal(user, method, path)
             if refusal is not None:
                 await refusal(scope, receive, send)
@@ -144,10 +163,13 @@ class ServerAuthMiddleware:
             return _json(401, "Connexion requise.", "auth_required")
         if user.must_change_password and path not in PASSWORD_CHANGE_PATHS:
             return _json(403, "Choisissez d'abord un nouveau mot de passe.", "password_change_required")
-        if user.is_client and path not in PASSWORD_CHANGE_PATHS and not path.startswith(CLIENT_PREFIX):
+        own = PASSWORD_CHANGE_PATHS | (OWN_DEVICE_PATHS if is_invitation_mode() else set())
+        if user.is_client and path not in own and not path.startswith(CLIENT_PREFIX):
             return _json(403, "Cette partie est réservée au cabinet.", "forbidden")
         if SERVER_FORBIDDEN.match(path):
             return _json(403, "Indisponible en mode serveur : configurez l'assistant IA sur le poste concerné.")
+        if is_hosted() and HOSTED_FORBIDDEN.match(path) and method not in SAFE_METHODS:
+            return _json(403, "Indisponible dans la version web. Téléchargez la sauvegarde depuis cet écran pour en garder une copie.")
         if not user.is_admin and any((m is None or method in m) and rx.match(path) for m, rx in EC_ONLY):
             return _json(403, "Action réservée à l'expert-comptable.", "forbidden")
         return None

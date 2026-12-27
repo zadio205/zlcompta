@@ -17,6 +17,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from .. import database as _db_mod
+from ..auth.context import is_hosted
 from ..models import GedDocument
 
 DOSSIERS_DIR = _db_mod.DOSSIERS_DIR
@@ -73,6 +74,11 @@ def get_cabinet_backups_dir() -> Path:
     return d
 
 
+def _may_read(path: Path) -> bool:
+    """Sur le portail web, une sauvegarde restaurée peut citer n'importe quel chemin : jamais celui d'un autre cabinet."""
+    return not is_hosted() or path.resolve().is_relative_to(_data_dir().resolve() / "dossiers") or path.resolve().is_relative_to(_data_dir().resolve() / "ged")
+
+
 def resolve_ged_path(file_path: Optional[str], company_id: Optional[int] = None) -> Optional[Path]:
     """Résout le chemin disque d'une pièce GED (absolu, relatif à DATA_DIR, ou déplacé/restauré)."""
     raw = str(file_path or "").strip()
@@ -81,12 +87,12 @@ def resolve_ged_path(file_path: Optional[str], company_id: Optional[int] = None)
 
     data_dir = _data_dir()
     p = Path(raw)
-    if p.is_file():
+    if p.is_file() and _may_read(p):
         return p
 
     if not p.is_absolute():
         rel_candidate = data_dir / p
-        if rel_candidate.is_file():
+        if rel_candidate.is_file() and _may_read(rel_candidate):
             return rel_candidate
 
     name = p.name

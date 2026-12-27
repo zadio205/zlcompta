@@ -7,6 +7,7 @@ on:
       - 'backend/**'
       - 'frontend/**'
       - 'deploy/serveur/**'
+      - 'deploy/web/**'
       - 'Dockerfile'
       - '.dockerignore'
       - '.github/workflows/serveur.yml'
@@ -29,7 +30,7 @@ jobs:
           cache: pip
           cache-dependency-path: backend/constraints.txt
       - run: pip install -r backend/requirements.txt
-      - run: python -m pytest -q tests/test_server_mode.py
+      - run: python -m pytest -q tests/test_server_mode.py tests/test_web_portal.py
         working-directory: backend
 
   image:
@@ -71,3 +72,17 @@ jobs:
           docker compose down && docker compose up -d
           wait_up
           curl -ksf -b jar $url/api/companies
+      - name: Portail web, premier lien
+        run: |
+          set -euo pipefail
+          docker compose down
+          export ZLCOMPTA_DOMAIN=localhost COMPOSE_FILE=deploy/web/compose.yml
+          docker compose up -d
+          for _ in $(seq 60); do curl -ksf https://localhost/api/health && break; sleep 1; done
+          docker compose exec -T portail python server_entry.py portail lien-proprietaire "Test" | tee lien.txt
+          token=$(sed -n 's/.*#invitation=//p' lien.txt)
+          json='Content-Type: application/json'
+          curl -ksf -c jar2 -H "$json" https://localhost/portail/api/entrer -d '{"space":"demo"}'
+          curl -ksf -b jar2 -c jar2 -H "$json" https://localhost/api/auth/invitation/activer -d "{\"token\":\"$token\"}" >/dev/null
+          curl -ksf -b jar2 https://localhost/portail/api/cabinets
+          test "$(curl -ks -o /dev/null -w '%{http_code}' https://localhost/portail/api/cabinets)" = 403

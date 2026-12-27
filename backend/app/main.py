@@ -15,17 +15,20 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
 from .access import LocalAccessMiddleware, dev_origin_regex
 from .actor import set_current_actor
-from .auth.context import is_server_mode
+from .auth.context import is_hosted, is_server_mode
 from .auth.middleware import ServerAuthMiddleware
 from .auth.service import prepare_first_start
 from .database import NotANumber, SessionLocal, upkeep
 from .limits import BodyLimitMiddleware
 from .migrations import SCHEMA_VERSION, open_database
-from .routers import accounting, ai_agent, assets_tax_pdf, auth, banking, client_space, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, payments, statements, system, time_tracking, v3_suite, veille
+from .outbound import refuse_private_addresses
+from .page_policy import PAGE_POLICY
+from .routers import accounting, ai_agent, assets_tax_pdf, auth, banking, client_space, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, invitations, mcp_admin, payments, statements, system, time_tracking, v3_suite, veille
 from .seed import seed_database
 from .services.auto_backup import start_auto_backup
 from .services.dossier_lifecycle import archived_refusal
 from .services.ged_ocr import relink_moved_documents
+from .services.portal_report import start_reports
 from .services.storage import migrate_ged_to_dossier_layout
 from .services.veille.scheduler import start_scheduler, stop_scheduler
 
@@ -56,6 +59,8 @@ def _resolve_static_dir() -> Path | None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if is_hosted():
+        refuse_private_addresses()
     open_database()
     db = SessionLocal()
     try:
@@ -71,6 +76,8 @@ async def lifespan(app: FastAPI):
             print(f"\n  PREMIER DÉMARRAGE : code à saisir dans le navigateur : {code}\n", flush=True)
     start_auto_backup()
     start_scheduler()
+    if is_server_mode():
+        start_reports()
     yield
     stop_scheduler()
 
@@ -151,6 +158,8 @@ else:
 
 
 app.include_router(auth.router)
+app.include_router(invitations.router)
+app.include_router(invitations.portal)
 app.include_router(client_space.router)
 app.include_router(client_space.portal)
 app.include_router(companies.router)
@@ -195,22 +204,6 @@ def health():
     }
 
 
-# La page ne charge que ses propres scripts : un nom de tiers ou une pièce piégée ne peut rien exécuter.
-# Autres adresses : polices, et annuaires publics des entreprises utilisés pour préremplir un dossier.
-_PAGE_POLICY = "; ".join((
-    "default-src 'self'",
-    "script-src 'self'",
-    "style-src 'self' 'unsafe-inline'",
-    "font-src 'self'",
-    "img-src 'self' data: blob:",
-    "connect-src 'self' blob: https://recherche-entreprises.api.gouv.fr https://data.economie.gouv.fr",
-    "frame-src 'self' blob:",
-    "object-src 'none'",
-    "base-uri 'self'",
-    "form-action 'self'",
-    "frame-ancestors 'self'",
-))
-
 _STATIC_DIR = _resolve_static_dir()
 if _STATIC_DIR is not None:
     _assets_dir = _STATIC_DIR / "assets"
@@ -226,5 +219,5 @@ if _STATIC_DIR is not None:
             return FileResponse(candidate)
         return FileResponse(
             _STATIC_DIR / "index.html",
-            headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Content-Security-Policy": _PAGE_POLICY},
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Content-Security-Policy": PAGE_POLICY},
         )

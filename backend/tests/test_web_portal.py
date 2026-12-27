@@ -1,0 +1,424 @@
+"""Portail web sur invitation : vrai portail, un vrai processus par cabinet, plusieurs navigateurs."""
+import base64
+import hashlib
+import json
+import os
+import re
+import socket
+import sqlite3
+import struct
+import subprocess
+import sys
+import time
+from contextlib import closing
+from pathlib import Path
+
+import cbor2
+import httpx
+import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from helpers import random_siren
+
+BACKEND = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="le portail utilise des sockets Unix")
+
+
+class Portal:
+    def __init__(self, data_dir: Path, static_dir: Path):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        self.data_dir = data_dir
+        self.url = f"http://localhost:{self.port}"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("ZLCOMPTA_")}
+        self.env.update(ZLCOMPTA_DATA_DIR=str(data_dir), ZLCOMPTA_STATIC_DIR=str(static_dir), ZLCOMPTA_SITE=self.url)
+
+    def start(self):
+        self.log = open(self.data_dir / "stdout.log", "ab")
+        self.proc = subprocess.Popen(
+            [sys.executable, "server_entry.py", "portail", "--host", "127.0.0.1", "--port", str(self.port), "--behind-proxy"],
+            cwd=BACKEND, env=self.env, stdout=self.log, stderr=subprocess.STDOUT,
+        )
+        for _ in range(300):
+            try:
+                if httpx.get(f"{self.url}/api/health").status_code == 200:
+                    return
+            except httpx.TransportError:
+                pass
+            assert self.proc.poll() is None, (self.data_dir / "stdout.log").read_text()
+            time.sleep(0.1)
+        raise AssertionError("Le portail n'a pas démarré")
+
+    def stop(self):
+        self.proc.terminate()
+        self.proc.wait(timeout=60)
+        self.log.close()
+
+    def browser(self) -> httpx.Client:
+        return httpx.Client(base_url=self.url, timeout=120)
+
+    def owner_link(self) -> str:
+        out = subprocess.run(
+            [sys.executable, "server_entry.py", "portail", "lien-proprietaire", "Zoé Propriétaire"],
+            cwd=BACKEND, env=self.env, capture_output=True, text=True, check=True,
+        ).stdout
+        return re.search(r"/#invitation=(\S+)", out)[1]
+
+    def open_link(self, token: str, browser: httpx.Client | None = None) -> tuple[httpx.Client, dict]:
+        c = browser or self.browser()
+        c.post("/portail/api/entrer", json={"space": token.split(".")[0]}).raise_for_status()
+        r = c.post("/api/auth/invitation/activer", json={"token": token})
+        assert r.status_code == 200, r.text
+        return c, r.json()
+
+
+@pytest.fixture(scope="module")
+def portal(tmp_path_factory):
+    static = tmp_path_factory.mktemp("static")
+    (static / "index.html").write_text("<html>ZLCompta</html>")
+    p = Portal(tmp_path_factory.mktemp("data"), static)
+    p.start()
+    yield p
+    p.stop()
+
+
+@pytest.fixture(scope="module")
+def owner(portal):
+    c, body = portal.open_link(portal.owner_link())
+    assert body["recovery_code"]
+    return c
+
+
+def add_cabinet(portal, owner, name):
+    r = owner.post("/portail/api/cabinets", json={"name": name, "contact_name": f"EC de {name}", "email": "ec@example.fr"})
+    assert r.status_code == 200, r.text
+    c, body = portal.open_link(r.json()["invitation"]["token"])
+    c.slug, c.recovery, c.first_token = r.json()["slug"], body["recovery_code"], r.json()["invitation"]["token"]
+    return c
+
+
+@pytest.fixture(scope="module")
+def alpha(portal, owner):
+    c = add_cabinet(portal, owner, "Cabinet Alpha")
+    c.dossier = new_dossier(c, "Client secret d'Alpha")
+    return c
+
+
+@pytest.fixture(scope="module")
+def beta(portal, owner):
+    return add_cabinet(portal, owner, "Cabinet Beta")
+
+
+def new_dossier(c, name):
+    r = c.post("/api/companies", json={"name": name, "siren": random_siren(), "siret": "", "initial_millesime": 2025})
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def add_person(c, name, role="COLLABORATEUR", **rights) -> dict:
+    r = c.post("/api/auth/users", json={"full_name": name, "role": role, **rights})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_nothing_opens_without_an_invitation(portal, owner):
+    with portal.browser() as c:
+        assert c.get("/").status_code == 200
+        status = c.get("/api/auth/status").json()
+        assert status["by_invitation"] is True and status["user"] is None
+        assert c.get("/api/companies").status_code == 401
+        assert c.get("/portail/api/cabinets").status_code == 403
+        assert c.post("/portail/api/entrer", json={"space": "inconnu"}).status_code == 404
+        c.post("/portail/api/entrer", json={"space": "demo"}).raise_for_status()
+        # Pas de page de connexion : les adresses à mot de passe n'existent pas
+        for path, body in [("login", {"username": "a", "password": "b"}), ("setup", {"code": "a", "username": "abc", "full_name": "A", "password": "x" * 12})]:
+            assert c.post(f"/api/auth/{path}", json=body).status_code == 404
+        assert c.get("/api/companies").status_code == 401
+        assert c.post("/api/auth/invitation/activer", json={"token": "demo.faux"}).status_code == 403
+
+
+def test_a_link_works_once(portal, alpha):
+    link = add_person(alpha, "Lucas Bernard")["invitation"]["token"]
+    with portal.browser() as c:
+        c.post("/portail/api/entrer", json={"space": alpha.slug}).raise_for_status()
+        # L'aperçu automatique d'une messagerie ne consomme pas le lien
+        for _ in range(2):
+            assert c.post("/api/auth/invitation/apercu", json={"token": link}).json()["full_name"] == "Lucas Bernard"
+    lucas, body = portal.open_link(link)
+    assert body["recovery_code"] is None and lucas.get("/api/companies").json() == []
+    with portal.browser() as thief:
+        thief.post("/portail/api/entrer", json={"space": alpha.slug}).raise_for_status()
+        assert thief.post("/api/auth/invitation/activer", json={"token": link}).status_code == 403
+        assert thief.get("/api/companies").status_code == 401
+
+
+def test_a_new_link_replaces_the_previous_one(portal, alpha):
+    person = add_person(alpha, "Nina Petit")
+    second = alpha.post(f"/api/auth/users/{person['id']}/invitation").json()["invitation"]["token"]
+    with portal.browser() as c:
+        c.post("/portail/api/entrer", json={"space": alpha.slug}).raise_for_status()
+        assert c.post("/api/auth/invitation/activer", json={"token": person["invitation"]["token"]}).status_code == 403
+    portal.open_link(second)
+
+
+def test_an_expired_link_is_refused(portal, alpha):
+    link = add_person(alpha, "Trop Tard")["invitation"]["token"]
+    digest = hashlib.sha256(link.split(".")[1].encode()).hexdigest()
+    with closing(sqlite3.connect(portal.data_dir / "cabinets" / alpha.slug / "zlcompta.db", timeout=15)) as db, db:
+        assert db.execute("UPDATE web_invitations SET expires_at = '2020-01-01 00:00:00.000000' WHERE token_hash = ?", (digest,)).rowcount == 1
+    with portal.browser() as c:
+        c.post("/portail/api/entrer", json={"space": alpha.slug}).raise_for_status()
+        assert c.post("/api/auth/invitation/activer", json={"token": link}).status_code == 403
+
+
+def test_a_known_device_reopens_without_any_login(portal, alpha):
+    lucas, _ = portal.open_link(add_person(alpha, "Appareil Connu")["invitation"]["token"])
+    lucas.cookies.delete(f"zlc_session_{alpha.slug}")
+    assert lucas.get("/api/companies").status_code == 401
+    assert lucas.post("/api/auth/appareil/ouvrir").json() == {"opened": True}
+    assert lucas.get("/api/companies").status_code == 200
+    lucas.post("/api/auth/appareil/oublier").raise_for_status()
+    assert lucas.post("/api/auth/appareil/ouvrir").status_code == 401
+
+
+def test_only_the_accountant_invites_and_each_one_keeps_to_their_files(portal, alpha):
+    other = new_dossier(alpha, "Autre client d'Alpha")
+    collaborator, _ = portal.open_link(add_person(alpha, "Collaboratrice", company_ids=[alpha.dossier])["invitation"]["token"])
+    client, _ = portal.open_link(add_person(alpha, "Client Final", role="DIRIGEANT", company_ids=[alpha.dossier])["invitation"]["token"])
+    for c in (collaborator, client):
+        assert c.post("/api/auth/users", json={"full_name": "Intrus"}).status_code == 403
+        assert c.post("/api/auth/users/1/invitation").status_code == 403
+        assert c.get("/api/auth/users").status_code == 403
+        assert c.post("/api/auth/code-de-secours").status_code == 403
+        assert c.get("/portail/api/cabinets").status_code == 403
+    assert [x["id"] for x in collaborator.get("/api/companies").json()] == [alpha.dossier]
+    assert collaborator.get(f"/api/companies/{other}").status_code == 403
+    assert client.get("/api/companies").status_code == 403
+    assert [x["id"] for x in client.get("/api/espace-client/dossiers").json()] == [alpha.dossier]
+
+
+def test_cabinets_never_see_each_other(portal, alpha, beta):
+    assert beta.get("/api/companies").json() == []
+    names = {u["full_name"] for u in beta.get("/api/auth/users").json()}
+    assert names == {"EC de Cabinet Beta"}
+    # Les cookies d'Alpha présentés à Beta, même renommés, n'ouvrent rien
+    with portal.browser() as c:
+        for kind in ("session", "appareil"):
+            c.cookies.set(f"zlc_{kind}_{beta.slug}", alpha.cookies[f"zlc_{kind}_{alpha.slug}"])
+        c.cookies.set("zlc_espace", beta.slug)
+        assert c.get("/api/companies").status_code == 401
+        assert c.post("/api/auth/appareil/ouvrir").status_code == 401
+        # Un lien d'Alpha ne vaut rien chez Beta
+        link = add_person(alpha, "Mauvaise Porte")["invitation"]["token"]
+        assert c.post("/api/auth/invitation/activer", json={"token": link}).status_code == 403
+    folders = {p.name for p in (portal.data_dir / "cabinets").iterdir()}
+    assert {alpha.slug, beta.slug, "demo"} <= folders
+
+
+def test_the_owner_sees_people_but_no_file(portal, owner, alpha, beta):
+    listing = owner.get("/portail/api/cabinets")
+    assert {c["name"] for c in listing.json()} >= {"Cabinet Alpha", "Cabinet Beta"}
+    row = next(c for c in listing.json() if c["slug"] == alpha.slug)
+    assert {"full_name", "role", "is_active", "last_seen_at"} == set(row["users"][0])
+    assert "Client secret d'Alpha" not in listing.text
+    # La démonstration seulement : ni lien pour entrer dans un cabinet actif, ni passage par l'adresse interne
+    assert "Client secret d'Alpha" not in owner.get("/api/companies").text and len(owner.get("/api/companies").json()) == 2
+    r = owner.post(f"/portail/api/cabinets/{alpha.slug}/invitation", json={"contact_name": "Moi"})
+    assert r.status_code == 409 and "invitation" not in r.json()
+    owner.cookies.set("zlc_espace", alpha.slug)
+    assert owner.get("/api/companies").status_code == 401
+    owner.cookies.set("zlc_espace", "demo")
+    for path in ("/api/interne/utilisateurs", "/api//interne/utilisateurs", "/api/%69nterne/utilisateurs", "/api/x/../interne/utilisateurs"):
+        assert owner.get(path, headers={"X-ZL-Portail": "x"}).status_code in (401, 404), path
+
+
+def test_cabinet_accountants_do_not_manage_other_cabinets(alpha, owner):
+    assert alpha.get("/portail/api/cabinets").status_code == 403
+    assert alpha.post("/portail/api/cabinets", json={"name": "X", "contact_name": "Y"}).status_code == 403
+    # Et le propriétaire ne crée pas par erreur un second propriétaire
+    assert owner.post("/api/auth/users", json={"full_name": "Bis", "role": "EXPERT_COMPTABLE"}).status_code == 400
+
+
+def test_removed_devices_and_people_lose_access_at_once(portal, alpha):
+    person = add_person(alpha, "Sur le Départ", all_dossiers=True)
+    c, _ = portal.open_link(person["invitation"]["token"])
+    row = next(u for u in alpha.get("/api/auth/users").json() if u["id"] == person["id"])
+    assert len(row["devices"]) == 1 and row["invitation_expires_at"] is None
+    alpha.delete(f"/api/auth/users/{person['id']}/appareils/{row['devices'][0]['id']}").raise_for_status()
+    assert c.get("/api/companies").status_code == 401 and c.post("/api/auth/appareil/ouvrir").status_code == 401
+
+    c, _ = portal.open_link(alpha.post(f"/api/auth/users/{person['id']}/invitation").json()["invitation"]["token"])
+    for active in (False, True):  # réactiver ne rend pas l'accès aux anciens appareils
+        alpha.patch(f"/api/auth/users/{person['id']}", json={"is_active": active}).raise_for_status()
+        assert c.get("/api/companies").status_code == 401 and c.post("/api/auth/appareil/ouvrir").status_code == 401
+    me = next(u for u in alpha.get("/api/auth/users").json() if u["full_name"] == "EC de Cabinet Alpha")
+    assert alpha.delete(f"/api/auth/users/{me['id']}/appareils/{me['devices'][0]['id']}").status_code == 400
+
+
+def test_recovery_code_works_once(portal, beta):
+    with portal.browser() as c:
+        c.post("/portail/api/entrer", json={"space": beta.recovery.split(".")[0]}).raise_for_status()
+        r = c.post("/api/auth/secours", json={"code": beta.recovery.upper().replace(beta.slug.upper(), beta.slug)})
+        assert r.status_code == 200, r.text
+        assert r.json()["recovery_code"] not in (None, beta.recovery)
+        assert c.get("/api/auth/users").status_code == 200
+    with portal.browser() as c:
+        c.post("/portail/api/entrer", json={"space": beta.slug}).raise_for_status()
+        assert c.post("/api/auth/secours", json={"code": beta.recovery}).status_code == 403
+
+
+class Authenticator:
+    """Clé d'accès logicielle, comme celle d'un téléphone."""
+
+    def __init__(self, origin):
+        self.origin, self.key, self.id, self.count = origin, ec.generate_private_key(ec.SECP256R1()), os.urandom(32), 0
+
+    @staticmethod
+    def b64(raw):
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    def _client_data(self, kind, challenge):
+        return json.dumps({"type": kind, "challenge": challenge, "origin": self.origin, "crossOrigin": False}).encode()
+
+    def _auth_data(self, rp_id, flags):
+        self.count += 1
+        return hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + struct.pack(">I", self.count)
+
+    def create(self, options):
+        client = self._client_data("webauthn.create", options["challenge"])
+        n = self.key.public_key().public_numbers()
+        cose = cbor2.dumps({1: 2, 3: -7, -1: 1, -2: n.x.to_bytes(32, "big"), -3: n.y.to_bytes(32, "big")})
+        data = self._auth_data(options["rp"]["id"], 0x45) + bytes(16) + struct.pack(">H", len(self.id)) + self.id + cose
+        attestation = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": data})
+        return self._out(clientDataJSON=client, attestationObject=attestation)
+
+    def get(self, options, flags=0x05):
+        client = self._client_data("webauthn.get", options["challenge"])
+        data = self._auth_data(options["rpId"], flags)
+        signature = self.key.sign(data + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+        return self._out(clientDataJSON=client, authenticatorData=data, signature=signature)
+
+    def _out(self, **parts):
+        return {"id": self.b64(self.id), "rawId": self.b64(self.id), "type": "public-key", "response": {k: self.b64(v) for k, v in parts.items()}}
+
+
+def test_a_protected_device_asks_for_its_passkey(portal, alpha):
+    c, _ = portal.open_link(add_person(alpha, "Appareil Protégé", role="DIRIGEANT")["invitation"]["token"])
+    key = Authenticator(portal.url)
+    created = key.create(c.post("/api/auth/appareil/cle/options").json())
+    assert c.post("/api/auth/appareil/cle", json={"credential": created}).status_code == 200
+    assert c.post("/api/auth/appareil/cle", json={"credential": created}).status_code == 400  # défi déjà utilisé
+    assert c.get("/api/auth/status").json()["device_protected"] is True
+    c.post("/api/auth/logout").raise_for_status()
+
+    def ask():
+        r = c.post("/api/auth/appareil/ouvrir").json()
+        assert r["opened"] is False and c.get("/api/auth/status").json()["user"] is None
+        return r["passkey"]
+
+    unlock = lambda credential: c.post("/api/auth/appareil/deverrouiller", json={"credential": credential}).status_code  # noqa: E731
+    stranger = Authenticator(portal.url)
+    stranger.id = key.id
+    assert unlock(stranger.get(ask())) == 403
+    assert unlock(key.get(ask(), flags=0x01)) == 403  # présence sans empreinte ni code
+    fake_site = Authenticator("https://pirate.example")
+    fake_site.key, fake_site.id, fake_site.count = key.key, key.id, 50
+    assert unlock(fake_site.get(ask())) == 403
+    good = key.get(ask())
+    assert unlock(good) == 200 and unlock(good) == 400
+    assert c.get("/api/auth/status").json()["user"]["full_name"] == "Appareil Protégé"
+
+
+def test_restoring_a_backup_never_reopens_a_removed_access(portal, alpha):
+    gone = add_person(alpha, "Ancien Collègue", all_dossiers=True)
+    c, _ = portal.open_link(gone["invitation"]["token"])
+    kept, _ = portal.open_link(add_person(alpha, "Collègue Présent", all_dossiers=True)["invitation"]["token"])
+    backup = alpha.get("/api/system/backup/download").content
+    alpha.patch(f"/api/auth/users/{gone['id']}", json={"is_active": False}).raise_for_status()
+    r = alpha.post("/api/system/backup/restore", files={"file": ("b.zip", backup)})
+    assert r.status_code == 200, r.text
+    assert c.post("/api/auth/appareil/ouvrir").status_code == 401
+    for person in (alpha, kept):
+        assert person.post("/api/auth/appareil/ouvrir").json() == {"opened": True}
+        assert "Client secret d'Alpha" in person.get("/api/companies").text
+
+
+def test_a_backup_cannot_read_another_cabinet(portal, alpha, beta, tmp_path):
+    """Une base restaurée peut avoir été modifiée à la main : une pièce qui pointe hors du cabinet reste introuvable."""
+    mine = new_dossier(beta, "Piège")
+    fy = beta.get(f"/api/companies/{mine}").json()["fiscal_years"][0]["id"]
+    up = beta.post(f"/api/companies/{mine}/v3/ged/upload", params={"fiscal_year_id": fy, "category": "JURIDIQUE"}, files={"file": ("a.txt", b"bonjour", "text/plain")})
+    assert up.status_code == 200, up.text
+    victim = portal.data_dir / "cabinets" / alpha.slug / "zlcompta.db"
+    file = tmp_path / "b.db"
+    file.write_bytes(beta.get("/api/system/backup/download", params={"format": "db"}).content)
+    with closing(sqlite3.connect(file)) as db, db:
+        doc = db.execute("SELECT id FROM ged_documents").fetchone()[0]
+        db.execute("UPDATE ged_documents SET file_path = ?", (str(victim),))
+    beta.post("/api/system/backup/restore", files={"file": ("b.db", file.read_bytes())}).raise_for_status()
+    beta.post("/api/auth/appareil/ouvrir").raise_for_status()
+    seen = [r for r in (beta.get(f"/api/companies/{mine}/v3/ged/{doc}/{what}") for what in ("file", "preview-info")) if r.status_code == 200]
+    assert beta.get(f"/api/companies/{mine}/v3/ged/{doc}/file").status_code == 404
+    assert all(b"SQLite format 3" not in r.content for r in seen)
+    assert victim.is_file() and alpha.get("/api/companies").status_code == 200
+
+
+def test_a_cabinet_cannot_reach_the_host_machine(beta, tmp_path):
+    r = beta.put("/api/system/backup/external", json={"folder": str(tmp_path), "passphrase": "une longue phrase secrète"})
+    assert r.status_code == 403 and not list(tmp_path.iterdir())
+    assert beta.post("/api/mcp/tokens", json={"name": "x"}).status_code == 403
+
+
+def test_private_addresses_are_refused_for_the_whole_process():
+    code = (
+        "import socket, httpx\nfrom app.outbound import refuse_private_addresses, _is_public\n"
+        "s = socket.create_server(('127.0.0.1', 0)); port = s.getsockname()[1]\n"
+        "socket.create_connection(('127.0.0.1', port)).close()\nrefuse_private_addresses()\n"
+        "for host in ('127.0.0.1', 'localhost'):\n"
+        "    try: httpx.get(f'http://{host}:{port}', trust_env=False, timeout=2); raise SystemExit('ouvert')\n"
+        "    except httpx.ConnectError: pass\n"
+        "assert [_is_public(a) for a in ('169.254.169.254', '10.0.0.1', '::1', '::ffff:127.0.0.1', 'fe80::1%eth0', '8.8.8.8')] == [False] * 5 + [True]\n"
+    )
+    subprocess.run([sys.executable, "-c", code], cwd=BACKEND, check=True)
+
+
+def test_requests_from_another_site_are_refused(portal, owner):
+    evil = {"Origin": "https://pirate.example"}
+    assert owner.post("/portail/api/cabinets", json={"name": "X", "contact_name": "Y"}, headers=evil).status_code == 403
+    assert owner.post("/api/companies", json={}, headers=evil).status_code == 403
+
+
+def test_a_cabinet_may_keep_its_data_at_home(portal, owner, tmp_path):
+    """Hébergement au choix : son propre serveur n'envoie au portail que la liste des personnes."""
+    r = owner.post("/portail/api/cabinets", json={"name": "Cabinet Delta", "contact_name": "Denis", "hosting": "CABINET"}).json()
+    assert "invitation" not in r and not (portal.data_dir / "cabinets" / r["slug"]).exists()
+    env = {**portal.env, "ZLCOMPTA_DATA_DIR": str(tmp_path)}
+
+    def server(*args):
+        return subprocess.run([sys.executable, "server_entry.py", "server", *args], cwd=BACKEND, env=env, capture_output=True, text=True)
+
+    assert "/#invitation=" in server("inviter", "Denis Delta").stdout
+    assert server("rattacher", portal.url, "fausse-cle").returncode == 1
+    assert server("rattacher", portal.url, r["attach_key"]).returncode == 0
+    assert r["attach_key"] not in (tmp_path / ".portail.json").read_text()
+    row = next(c for c in owner.get("/portail/api/cabinets").json() if c["slug"] == r["slug"])
+    assert row["reported_at"] and [(u["full_name"], u["role"]) for u in row["users"]] == [("Denis Delta", "EXPERT_COMPTABLE")]
+    # Le portail n'a rien à servir pour lui, et une clé remplacée ou suspendue ne vaut plus rien
+    assert owner.post("/portail/api/entrer", json={"space": r["slug"]}).status_code == 404
+    owner.post(f"/portail/api/cabinets/{r['slug']}/cle").raise_for_status()
+    assert server("rattacher", portal.url, r["attach_key"]).returncode == 1
+
+
+def test_suspension_and_restart(portal, owner):
+    c = add_cabinet(portal, owner, "Cabinet Gamma")
+    new_dossier(c, "Dossier de Gamma")
+    owner.post(f"/portail/api/cabinets/{c.slug}/suspendre").raise_for_status()
+    assert c.get("/api/companies").status_code == 403 and c.get("/api/auth/status").json()["suspended"] is True
+    owner.post(f"/portail/api/cabinets/{c.slug}/retablir").raise_for_status()
+    assert "Dossier de Gamma" in c.get("/api/companies").text
+    portal.stop()
+    portal.start()
+    assert "Dossier de Gamma" in c.get("/api/companies").text  # rien à refaire après un redémarrage
+    assert not any(re.search(r"[A-Za-z0-9_-]{43}", str(v)) for row in owner.get("/portail/api/cabinets").json() for v in row.values())

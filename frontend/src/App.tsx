@@ -12,6 +12,8 @@ import { McpConnectorModal } from './components/McpConnectorModal'
 import { ProfileSettingsModal } from './components/ProfileSettingsModal'
 import { AiAgentDrawer } from './components/AiAgentDrawer'
 import { AccountsModal } from './components/AccountsModal'
+import { CabinetsModal } from './components/CabinetsModal'
+import { isHosted } from './utils/rights'
 import type { ServerSession } from './components/AuthGate'
 import { ZlLogo } from './components/ZlLogo'
 import { DataCheckupBanner } from './components/DataCheckupBanner'
@@ -57,6 +59,7 @@ export function App({ session }: { session: ServerSession | null }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [showBackups, setShowBackups] = useState(false)
   const [showMcp, setShowMcp] = useState(false)
+  const [showCabinets, setShowCabinets] = useState(false)
   const [showProfileSettings, setShowProfileSettings] = useState(false)
   const [showAiAgent, setShowAiAgent] = useState(false)
   const [showAnomalies, setShowAnomalies] = useState(false)
@@ -187,6 +190,8 @@ export function App({ session }: { session: ServerSession | null }) {
         onCloseMobile={() => setMenuOpen(false)}
         users={session ? [] : users}
         onLogout={session?.logout}
+        logoutLabel={session?.byInvitation ? 'Verrouiller' : undefined}
+        onOpenCabinets={session?.managesCabinets ? () => setShowCabinets(true) : undefined}
         onOpenAccounts={session && canAdminister ? () => setShowAccounts(true) : undefined}
         selectedUser={selectedUser}
         onSelectUser={handleSelectUser}
@@ -212,7 +217,7 @@ export function App({ session }: { session: ServerSession | null }) {
           }}
           onOpenBackups={canAdminister ? () => setShowBackups(true) : undefined}
           onOpenAiAgent={() => setShowAiAgent(true)}
-          onOpenMcp={canAdminister ? () => setShowMcp(true) : undefined}
+          onOpenMcp={canAdminister && !isHosted() ? () => setShowMcp(true) : undefined}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
         />
@@ -471,8 +476,9 @@ export function App({ session }: { session: ServerSession | null }) {
           onNavigateToAnomaly={handleNavigateToAnomaly}
         />
       )}
+      {showCabinets && <CabinetsModal onClose={() => setShowCabinets(false)} />}
       {showAccounts && session && (
-        <AccountsModal companies={companies} currentUserId={session.user.id} onClose={() => setShowAccounts(false)} />
+        <AccountsModal companies={companies} currentUserId={session.user.id} byInvitation={session.byInvitation} onClose={() => setShowAccounts(false)} />
       )}
       <ProfileSettingsModal
         serverSession={session}

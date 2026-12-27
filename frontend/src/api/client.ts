@@ -1,8 +1,10 @@
-import type { AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, EntriesPage, JournalEntry, MissingInvoice, PaymentsOverview, PayrollFileOptions, ServerAccount, TaxOfficeDirectory, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
+import type { AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, EntriesPage, Invitation, InvitationPreview, JournalEntry, MissingInvoice, MySpace, PaymentsOverview, PayrollFileOptions, PortalCabinet, ServerAccount, TaxOfficeDirectory, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
   ((import.meta as any).env?.PROD ? '/api' : 'http://127.0.0.1:8000/api')
+
+const PORTAL_BASE = '/portail/api'
 
 /** Émis quand le serveur du cabinet demande de se reconnecter. */
 export const AUTH_REQUIRED_EVENT = 'zl-auth-required'
@@ -18,7 +20,7 @@ export function setApiActor(name: string, role: string) {
 let writes = 0
 export const writesCount = () => writes
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function request<T>(path: string, options?: RequestInit, base = API_BASE): Promise<T> {
   const isFormData = options?.body instanceof FormData
   const headers: Record<string, string> = {
     'X-ZL-Actor': currentActor.name,
@@ -26,7 +28,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...((options?.headers as Record<string, string>) || {}),
   }
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers })
+  const res = await fetch(`${base}${path}`, { ...options, headers })
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }))
     if (err.code === 'auth_required' || err.code === 'password_change_required') {
@@ -105,6 +107,30 @@ export const api = {
     request<any>(`/auth/users/${userId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   resetAccountPasswordServer: (userId: number) =>
     request<any>(`/auth/users/${userId}/reset-password`, { method: 'POST' }),
+
+  // Accès par lien d'invitation
+  previewInvitation: (token: string) => request<InvitationPreview>('/auth/invitation/apercu', { method: 'POST', body: JSON.stringify({ token }) }),
+  acceptInvitation: (token: string) => request<{ recovery_code: string | null }>('/auth/invitation/activer', { method: 'POST', body: JSON.stringify({ token }) }),
+  useRecoveryCode: (code: string) => request<{ recovery_code: string | null }>('/auth/secours', { method: 'POST', body: JSON.stringify({ code }) }),
+  openDevice: () => request<{ opened: boolean; passkey?: any }>('/auth/appareil/ouvrir', { method: 'POST' }),
+  unlockDevice: (credential: any) => request<any>('/auth/appareil/deverrouiller', { method: 'POST', body: JSON.stringify({ credential }) }),
+  passkeyOptions: () => request<any>('/auth/appareil/cle/options', { method: 'POST' }),
+  savePasskey: (credential: any) => request<any>('/auth/appareil/cle', { method: 'POST', body: JSON.stringify({ credential }) }),
+  renewRecoveryCode: () => request<{ recovery_code: string }>('/auth/code-de-secours', { method: 'POST' }),
+  inviteAgain: (userId: number) => request<{ invitation: Invitation }>(`/auth/users/${userId}/invitation`, { method: 'POST' }),
+  removeDevice: (userId: number, deviceId: number) => request<any>(`/auth/users/${userId}/appareils/${deviceId}`, { method: 'DELETE' }),
+
+  // Portail web
+  enterSpace: (space: string) => request<any>('/entrer', { method: 'POST', body: JSON.stringify({ space }) }, PORTAL_BASE),
+  listMySpaces: () => request<MySpace[]>('/espaces', undefined, PORTAL_BASE),
+  listCabinets: () => request<PortalCabinet[]>('/cabinets', undefined, PORTAL_BASE),
+  addCabinet: (data: { name: string; contact_name: string; email: string; hosting: string }) =>
+    request<{ invitation?: Invitation; attach_key?: string }>('/cabinets', { method: 'POST', body: JSON.stringify(data) }, PORTAL_BASE),
+  renewCabinetLink: (slug: string, data: { contact_name: string; email: string }) =>
+    request<{ invitation: Invitation }>(`/cabinets/${slug}/invitation`, { method: 'POST', body: JSON.stringify(data) }, PORTAL_BASE),
+  renewCabinetKey: (slug: string) => request<{ attach_key: string }>(`/cabinets/${slug}/cle`, { method: 'POST' }, PORTAL_BASE),
+  suspendCabinet: (slug: string, suspended: boolean) =>
+    request<any>(`/cabinets/${slug}/${suspended ? 'suspendre' : 'retablir'}`, { method: 'POST' }, PORTAL_BASE),
 
   // Collecte des pièces, côté cabinet
   getCollectOverview: () => request<CollectOverviewRow[]>('/companies/cabinet/client-space'),
