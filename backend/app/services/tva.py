@@ -255,7 +255,8 @@ def _paid_at_once(entry: JournalEntry) -> float:
 def _cash_shares(db: Session, company_id: int, start: date, end: date) -> Tuple[List[Tuple[JournalEntry, float]], dict]:
     """
     TVA sur les encaissements : part de chaque facture réglée pendant la période, d'après la date des règlements
-    lettrés avec elle. Une facture de l'exercice précédent réglée maintenant compte donc maintenant.
+    lettrés avec elle. Une facture de l'exercice précédent réglée maintenant compte donc maintenant. De même, un avoir
+    vient en moins à la date du remboursement lettré avec lui.
     """
     lettered = (
         db.query(EntryLine, JournalEntry)
@@ -269,7 +270,7 @@ def _cash_shares(db: Session, company_id: int, start: date, end: date) -> Tuple[
         .order_by(JournalEntry.ecriture_date.asc(), JournalEntry.id.asc())
         .all()
     )
-    groups: Dict[tuple, dict] = defaultdict(lambda: {"invoices": [], "payments": [], "opening": False})
+    groups: Dict[tuple, dict] = defaultdict(lambda: {"invoices": [], "payments": [], "credits": [], "refunds": [], "opening": False})
     info = {"unpaid_ht": 0.0, "unlettered_receipts": 0.0, "receipts_on_opening": 0.0}
     shares: List[Tuple[JournalEntry, float]] = []
     mixed_seen: set = set()
@@ -292,8 +293,9 @@ def _cash_shares(db: Session, company_id: int, start: date, end: date) -> Tuple[
                 net, share = _net_on(entry, "411"), 1.0 - _paid_at_once(entry)
                 if net <= 0 or share <= 0:
                     continue
-            elif net > 0:
-                share = net / sum(max(0.0, (l.debit or 0.0) - (l.credit or 0.0)) for l in entry.lines if l.account_num.startswith("411"))
+            elif net:
+                sign = 1 if net > 0 else -1
+                share = abs(net) / sum(max(0.0, sign * ((l.debit or 0.0) - (l.credit or 0.0))) for l in entry.lines if l.account_num.startswith("411"))
         if not code:
             if is_sale and net > 0:
                 if entry.ecriture_date >= start:
@@ -306,8 +308,12 @@ def _cash_shares(db: Session, company_id: int, start: date, end: date) -> Tuple[
         group = groups[(line.account_num, line.comp_aux_num or "", code, scope)]
         if is_sale and net > 0:
             group["invoices"].append((entry, net, share))
+        elif is_sale and net < 0:
+            group["credits"].append((entry, -net, share))
         elif has_cash and net < 0:
             group["payments"].append([entry.ecriture_date, -net])
+        elif has_cash and net > 0:
+            group["refunds"].append([entry.ecriture_date, net])
         elif is_opening(entry) and net > 0:
             group["opening"] = True
 
@@ -316,15 +322,18 @@ def _cash_shares(db: Session, company_id: int, start: date, end: date) -> Tuple[
         named = [k for k in groups if k[0] == key[0] and k[1] and k[2:] == key[2:]]
         if len(named) == 1:
             blank = groups.pop(key)
-            groups[named[0]]["invoices"] += blank["invoices"]
-            groups[named[0]]["payments"] = sorted(groups[named[0]]["payments"] + blank["payments"])
+            for kind in ("invoices", "credits"):
+                groups[named[0]][kind] += blank[kind]
+            for kind in ("payments", "refunds"):
+                groups[named[0]][kind] = sorted(groups[named[0]][kind] + blank[kind])
             groups[named[0]]["opening"] |= blank["opening"]
 
     for group in groups.values():
         payments = group["payments"]
-        for entry, ttc, share in group["invoices"]:
+        documents = [(*d, payments) for d in group["invoices"]] + [(*d, group["refunds"]) for d in group["credits"]]
+        for entry, ttc, share, settlements in documents:
             due, in_period = ttc, 0.0
-            for pay in payments:
+            for pay in settlements:
                 used = min(due, pay[1])
                 if used <= 0:
                     continue
@@ -334,7 +343,7 @@ def _cash_shares(db: Session, company_id: int, start: date, end: date) -> Tuple[
                     in_period += used
             if in_period > 0:
                 shares.append((entry, share * in_period / ttc))
-            if due > 0.01 and entry.ecriture_date >= start:
+            if settlements is payments and due > 0.01 and entry.ecriture_date >= start:
                 info["unpaid_ht"] += revenue(entry) * share * due / ttc
         if group["opening"]:
             info["receipts_on_opening"] += sum(p[1] for p in payments if start <= p[0] <= end)

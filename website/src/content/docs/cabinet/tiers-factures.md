@@ -27,7 +27,7 @@ Le numéro est donné par ZLCompta, dans une suite sans trou par année et par t
 
 Sur un devis, **Acompte** émet une facture d'acompte, en pourcentage ou en montant HT, répartie sur les taux du devis. Elle est comptabilisée au 4191 avec sa TVA. Vous pouvez en faire plusieurs, jusqu'au total du devis.
 
-**Facturer le solde** émet ensuite la facture finale : toutes les lignes du devis, puis chaque acompte en moins. Le 4191 est soldé et il ne reste que la différence à payer. Un acompte annulé par un avoir n'est pas déduit. Pour annuler un acompte déjà déduit, faites d'abord l'avoir de la facture de solde.
+**Facturer le solde** émet ensuite la facture finale : toutes les lignes du devis, puis chaque acompte en moins. Le 4191 est soldé et il ne reste que la différence à payer. Un acompte annulé par un avoir n'est pas déduit. En TVA sur les encaissements, lettrez l'avoir avec le remboursement : c'est à cette date que la TVA vient en moins. Pour annuler un acompte déjà déduit, faites d'abord l'avoir de la facture de solde.
 
 ### Abonnements
 

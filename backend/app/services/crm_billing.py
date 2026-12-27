@@ -401,15 +401,17 @@ def issue_invoice(
         ensure_doc_number_free(db, company_id, "FACTURE", number)
     else:
         number = next_doc_number(db, company_id, "FACTURE", issue_date)
-        last = (
-            db.query(func.max(CommercialDoc.issue_date))
-            .filter(CommercialDoc.company_id == company_id, CommercialDoc.doc_type == "FACTURE", CommercialDoc.doc_number.like(f"{number.rsplit('-', 1)[0]}-%"))
-            .scalar()
+    # Même suite : le même numéro, au compteur final près
+    series = number.rstrip("0123456789")
+    last = (
+        db.query(func.max(CommercialDoc.issue_date))
+        .filter(CommercialDoc.company_id == company_id, CommercialDoc.doc_type == "FACTURE", CommercialDoc.doc_number.startswith(series, autoescape=True))
+        .scalar()
+    )
+    if last and last > issue_date:
+        raise HTTPException(
+            status_code=400, detail=f"La dernière facture est datée du {last:%d/%m/%Y} : la suivante ne peut pas porter une date antérieure."
         )
-        if last and last > issue_date:
-            raise HTTPException(
-                status_code=400, detail=f"La dernière facture est datée du {last:%d/%m/%Y} : la suivante ne peut pas porter une date antérieure."
-            )
     terms = 30 if party.payment_terms_days is None else party.payment_terms_days
     due_date = due_date or issue_date + timedelta(days=terms)
     request = FacturXCreateRequest(

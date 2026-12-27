@@ -129,6 +129,8 @@ def test_an_invoice_is_never_dated_before_the_last_one(client, dossier):
     assert _doc(client, dossier, MIXED, "FACTURE", issue_date=f"{THIS_YEAR}-01-10").status_code == 200
     earlier = _doc(client, dossier, MIXED, "FACTURE", issue_date=f"{THIS_YEAR}-01-09")
     assert earlier.status_code == 400 and "antérieure" in earlier.json()["detail"]
+    chosen = _doc(client, dossier, MIXED, "FACTURE", issue_date=f"{THIS_YEAR}-01-09", doc_number=f"FAC-{THIS_YEAR}-0002")
+    assert chosen.status_code == 400 and "antérieure" in chosen.json()["detail"]
     assert _doc(client, dossier, MIXED, "FACTURE", issue_date=f"{THIS_YEAR}-01-10").json()["doc_number"].endswith("0002")
 
 
@@ -231,6 +233,31 @@ def test_vat_follows_deposits_on_both_bases(client, dossier):
     _post(client, dossier, quote, "convert")
     assert _vat(dossier, "DEBITS") == (1000.0, 200.0, 0.0)
     assert _vat(dossier, "ENCAISSEMENTS") == (300.0, 60.0, 0.0)
+
+
+def test_a_refunded_deposit_leaves_the_vat_return_on_receipts(client, dossier):
+    cid, fy, _p = dossier
+
+    def customer_line(doc_id):
+        with SessionLocal() as db:
+            entry = db.get(JournalEntry, db.get(CommercialDoc, doc_id).linked_entry_id)
+            line = next(l for l in entry.lines if l.account_num == "411000")
+            return line.id, line.comp_aux_num, entry.ecriture_date.isoformat()
+
+    def settle(doc_id, amount):
+        line_id, aux, day = customer_line(doc_id)
+        cash = post_entry(client, cid, fy["id"], day, [("512000", amount), ("411000", -amount, aux)])
+        other = next(l["id"] for l in cash["lines"] if l["account_num"] == "411000")
+        assert client.post(f"/api/companies/{cid}/lettrage", json={"line_ids": [line_id, other]}).status_code == 200
+
+    quote = _doc(client, dossier, [{"description": "Mission", "unit_price": 1000}]).json()["id"]
+    deposit = _post(client, dossier, quote, "deposit", percent=30).json()["invoice_id"]
+    settle(deposit, 360.0)
+    assert _post(client, dossier, deposit, "credit-note").status_code == 200
+    credit = next(d["id"] for d in _documents(client, dossier).values() if d["doc_type"] == "AVOIR")
+    assert _vat(dossier, "ENCAISSEMENTS") == (300.0, 60.0, 0.0)  # pas encore remboursé
+    settle(credit, -360.0)
+    assert _vat(dossier, "ENCAISSEMENTS") == (0.0, 0.0, 0.0)
 
 
 def test_a_deposit_is_spread_to_the_cent():
