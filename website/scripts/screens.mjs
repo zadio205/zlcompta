@@ -18,6 +18,7 @@ export const SCREENS = [
   ['Cockpit Financier', 'cockpit'],
   ['Fiche Client (Dossier)', 'fiche-client'],
   ['CRM Cabinet & Pipeline', 'crm'],
+  ['Temps passés', 'temps-passes'],
   ['Tiers, Factures & Âgée', 'tiers'],
   ['Saisie & Journaux', 'saisie'],
   ['OCR Factures & GED', 'ged'],

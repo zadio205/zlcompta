@@ -3,6 +3,7 @@ import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAx
 import { AlertCircle, CalendarClock, TrendingUp, Users } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
 import { Company, FiscalYear, LocalUser } from '../../types'
+import { fmtDuration } from '../../utils/duration'
 
 interface Props {
   company: Company
@@ -11,7 +12,13 @@ interface Props {
   onGoToTab: (tab: string) => void
 }
 
-const fmtHours = (min: number) => `${(min / 60).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} h`
+const fmtHours = (min: number | null) => (min == null ? '—' : fmtDuration(min))
+
+const NO_TIME: Record<string, string> = {
+  RESERVE: "Les temps du cabinet et la marge sont réservés à l'expert-comptable.",
+  CABINET_A_CHOISIR: 'Temps et marge non calculés : indiquez le dossier du cabinet dans « Temps passés », onglet Réglages.',
+  AUTRE_DOSSIER: "Temps et marge s'affichent dans le dossier du cabinet, choisi dans « Temps passés », onglet Réglages.",
+}
 
 export const CrmDashboardTab: React.FC<Props> = ({ company, fy, users, onGoToTab }) => {
   const [responsableId, setResponsableId] = useState<string>('')
@@ -75,6 +82,13 @@ export const CrmDashboardTab: React.FC<Props> = ({ company, fy, users, onGoToTab
         </div>
       </div>
 
+      {!data.temps.disponible && <p className="text-xs text-[#5c7361] dark:text-slate-400">{NO_TIME[data.temps.motif]}</p>}
+      {data.temps.sans_client.length > 0 && (
+        <p className="text-xs text-amber-800 dark:text-amber-300">
+          Temps saisi sans fiche client au même SIREN dans ce dossier : {data.temps.sans_client.join(', ')}. Il compte dans le total, pas dans la rentabilité par client.
+        </p>
+      )}
+
       {/* 7 KPIs Direction */}
       <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
         {[
@@ -84,7 +98,7 @@ export const CrmDashboardTab: React.FC<Props> = ({ company, fy, users, onGoToTab
           { label: 'Rendez-vous', val: String(k.rendez_vous), sub: `${k.rendez_vous_a_venir} à venir` },
           { label: 'Actions en retard', val: String(k.actions_en_retard), sub: k.actions_en_retard > 0 ? 'À traiter en priorité' : 'Tout est à jour' },
           { label: 'Honoraires HT', val: fmtEur(k.honoraires), sub: k.taux_marge != null ? `marge ${k.taux_marge} %` : '—' },
-          { label: 'Temps passé', val: fmtHours(k.minutes), sub: `valorisé ${fmtEur(k.valeur_temps)}` },
+          { label: 'Temps passé', val: fmtHours(k.minutes), sub: k.valeur_temps == null ? '—' : `valorisé ${fmtEur(k.valeur_temps)}` },
         ].map((card) => (
           <div
             key={card.label}
@@ -271,7 +285,7 @@ export const CrmDashboardTab: React.FC<Props> = ({ company, fy, users, onGoToTab
                   </td>
                   <td className="py-2 text-right">{u.activites}</td>
                   <td className="py-2 text-right">{fmtHours(u.minutes)}</td>
-                  <td className="py-2 text-right font-mono font-semibold">{fmtEur(u.valeur_temps)}</td>
+                  <td className="py-2 text-right font-mono font-semibold">{u.valeur_temps == null ? '—' : fmtEur(u.valeur_temps)}</td>
                 </tr>
               ))}
             </tbody>

@@ -851,6 +851,7 @@ AGENT_TOOL_SPECS: List[dict] = [
                         "dashboard",
                         "fiche_client",
                         "crm",
+                        "temps",
                         "tiers_facturation",
                         "saisie",
                         "ged_ocr",

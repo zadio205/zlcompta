@@ -4,7 +4,7 @@ Sauvegarde & restauration sélective par dossier(s) au choix (`dossiers/dossier_
 Format d'archive ZIP (`scope = "dossiers"`, `format_version = 2`) :
 - `manifest.json`
 - `dossiers/dossier_<id>/metadata.json`
-- `dossiers/dossier_<id>/data.json`    (43 tables SQL du dossier, dans l'ordre topologique)
+- `dossiers/dossier_<id>/data.json`    (45 tables SQL du dossier, dans l'ordre topologique)
 - `dossiers/dossier_<id>/ged/<fichier>` (pièces justificatives physiques de ce dossier uniquement)
 """
 from __future__ import annotations
@@ -40,7 +40,7 @@ class TableSpec:
     user_cols: tuple[str, ...] = ()
 
 
-# Ordre topologique strict des 44 tables dépendant d'un dossier (`Company`).
+# Ordre topologique strict des 45 tables dépendant d'un dossier (`Company`).
 # Remarque : `mcp_call_logs` est volontairement exclue (journal global d'appels MCP).
 DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
     TableSpec("companies", scope="company"),
@@ -63,6 +63,7 @@ DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
     TableSpec("company_revision_settings"),
     TableSpec("crm_pipeline_stages"),
     TableSpec("crm_automation_rules", user_cols=("membre_id",)),
+    TableSpec("time_entries", user_cols=("user_id",)),
     # Niveau 2
     TableSpec("journal_entries", fk_map={"fiscal_year_id": "fiscal_years", "reversal_of_id": "journal_entries"}),
     # Niveau 2b / 3

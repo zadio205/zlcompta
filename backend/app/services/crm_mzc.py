@@ -40,10 +40,12 @@ from ..models import (
     CrmProspect,
     CrmReclamation,
     CrmTask,
+    FiscalYear,
     LocalUser,
     ThirdParty,
 )
 from .paf import append_audit_block
+from .time_tracking import cabinet_time, margin_pct
 
 DEFAULT_PIPELINE_STAGES = [
     {"nom": "Prospection", "ordre": 10, "probabilite": 10, "nature": "en_cours", "active": True},
@@ -858,21 +860,20 @@ def get_crm_dashboard(
     honoraires_props = sum(float(pr.total_ht or 0) for pr in props if pr.statut == "acceptee" and not pr.linked_doc_id)
     honoraires_total = round(max(0.0, honoraires_docs + honoraires_props), 2)
 
-    # Estimation temps passé basé sur activités & tâches (en minutes, valorisé 130 €/h)
-    def _act_minutes(a: CrmActivity) -> int:
-        if a.type_activite == "rendez_vous":
-            if a.debut and a.fin and a.fin > a.debut:
-                return int((a.fin - a.debut).total_seconds() // 60)
-            return 60
-        if a.type_activite == "compte_rendu":
-            return 45
-        if a.type_activite == "appel":
-            return 20
-        return 15
-
-    minutes_total = sum(_act_minutes(a) for a in acts) + sum(30 for t in tasks if t.fait)
-    valeur_temps = round((minutes_total / 60.0) * 130.0, 2)
-    taux_marge = round(((honoraires_total - valeur_temps) / honoraires_total) * 100.0, 1) if honoraires_total > 0 else None
+    # Temps réellement saisis (écran « Temps passés »), sur la même période que les honoraires
+    fiscal_year = db.get(FiscalYear, fiscal_year_id) if fiscal_year_id else None
+    if fiscal_year and fiscal_year.company_id != company_id:
+        fiscal_year = None
+    temps = cabinet_time(
+        db,
+        company_id,
+        parties,
+        date_from=fiscal_year.start_date if fiscal_year else None,
+        date_to=fiscal_year.end_date if fiscal_year else None,
+        user_id=responsable_id,
+    )
+    minutes_total, valeur_temps = temps.minutes, temps.value
+    taux_marge = margin_pct(honoraires_total, minutes_total, valeur_temps)
 
     # Série mensuelle sur 12 mois
     mois_labels = ["Jan", "Fév", "Mar", "Avr", "Mai", "Jun", "Jul", "Aoû", "Sep", "Oct", "Nov", "Déc"]
@@ -887,12 +888,8 @@ def get_crm_dashboard(
             par_mois[pr.date_proposition.month - 1]["honoraires"] = round(
                 par_mois[pr.date_proposition.month - 1]["honoraires"] + float(pr.total_ht or 0), 2
             )
-    for a in acts:
-        if a.debut:
-            val = round((_act_minutes(a) / 60.0) * 130.0, 2)
-            par_mois[a.debut.month - 1]["valeur_temps"] = round(
-                par_mois[a.debut.month - 1]["valeur_temps"] + val, 2
-            )
+    for month, value in temps.value_by_month.items():
+        par_mois[month - 1]["valeur_temps"] = round(value, 2)
 
     # CA & rentabilité par client
     ca_par_client = []
@@ -905,19 +902,17 @@ def get_crm_dashboard(
         ca += sum(float(pr.total_ht or 0) for pr in props if pr.third_party_id == tp.id and pr.statut == "acceptee" and not pr.linked_doc_id)
         ca = round(max(0.0, ca), 2)
         tp_acts = [a for a in acts if a.third_party_id == tp.id]
-        mins = sum(_act_minutes(a) for a in tp_acts) + sum(30 for t in tasks if t.third_party_id == tp.id and t.fait)
-        val_t = round((mins / 60.0) * 130.0, 2)
+        mins, val_t = temps.by_client.get(tp.id, (0, 0.0))
         if ca > 0:
             ca_par_client.append({"client_id": tp.id, "raison_sociale": tp.name, "honoraires": ca})
         if ca > 0 or mins > 0:
-            marge = round(((ca - val_t) / ca) * 100.0, 1) if ca > 0 else None
             rentabilite.append({
                 "client_id": tp.id,
                 "raison_sociale": tp.name,
                 "honoraires": ca,
-                "minutes": mins,
-                "valeur_temps": val_t,
-                "marge_pct": marge,
+                "minutes": mins if temps.available else None,
+                "valeur_temps": round(val_t, 2) if temps.available else None,
+                "marge_pct": margin_pct(ca, mins, val_t),
             })
         last_dt = max((a.debut for a in tp_acts if a.debut), default=None)
         if last_dt is None or last_dt < cutoff_dt:
@@ -949,7 +944,7 @@ def get_crm_dashboard(
         u_prosp = sum(1 for p in prospects if p.responsable_id == uid and p.statut == "actif")
         u_opps = [o for o in opps_en_cours if o.responsable_id == uid]
         u_acts = [a for a in acts if a.created_by_id == uid]
-        u_mins = sum(_act_minutes(a) for a in u_acts) + sum(30 for t in tasks if t.assigne_id == uid and t.fait)
+        u_mins, u_value = temps.by_user.get(uid, (0, 0.0))
         par_collaborateur.append({
             "user_id": uid,
             "name": u.full_name,
@@ -958,8 +953,8 @@ def get_crm_dashboard(
             "opportunites": len(u_opps),
             "opportunites_montant": round(sum(float(o.montant_ht or 0) for o in u_opps), 2),
             "activites": len(u_acts),
-            "minutes": u_mins,
-            "valeur_temps": round((u_mins / 60.0) * 130.0, 2),
+            "minutes": u_mins if temps.available else None,
+            "valeur_temps": round(u_value, 2) if temps.available else None,
         })
 
     return {
@@ -975,10 +970,11 @@ def get_crm_dashboard(
             "rendez_vous_a_venir": len(rdvs_a_venir),
             "actions_en_retard": len(actions_en_retard),
             "honoraires": honoraires_total,
-            "minutes": minutes_total,
-            "valeur_temps": valeur_temps,
+            "minutes": minutes_total if temps.available else None,
+            "valeur_temps": round(valeur_temps, 2) if temps.available else None,
             "taux_marge": taux_marge,
         },
+        "temps": {"disponible": temps.available, "motif": temps.reason, "sans_client": temps.unmatched},
         "par_mois": par_mois,
         "ca_par_client": ca_par_client,
         "rentabilite": rentabilite,

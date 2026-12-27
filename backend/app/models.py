@@ -936,6 +936,45 @@ class CrmTask(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class TimeEntry(Base):
+    """Temps passé, saisi par un membre du cabinet. Sans dossier : temps interne (formation, administratif…)."""
+
+    __tablename__ = "time_entries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("local_users.id"), nullable=True, index=True)
+    user_name = Column(String(120), nullable=False, default="")  # reste lisible après restauration sur un autre poste
+    work_date = Column(Date, nullable=False, index=True)
+    minutes = Column(Integer, nullable=False)
+    mission = Column(String(30), nullable=False)
+    comment = Column(String(500), nullable=False, default="")
+    billable = Column(Boolean, nullable=False, default=True)
+    hourly_rate = Column(FiniteFloat, nullable=False)  # taux du jour de la saisie : un nouveau taux ne réécrit pas le passé
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class TimeSettings(Base):
+    """Réglages des temps, communs au cabinet (une seule ligne)."""
+
+    __tablename__ = "time_settings"
+
+    id = Column(Integer, primary_key=True)
+    default_rate = Column(FiniteFloat, nullable=False)
+    # Dossier où le cabinet facture ses clients. Pas de clé étrangère : ce dossier peut être supprimé
+    cabinet_dossier_id = Column(Integer, nullable=True)
+
+
+class TimeUserRate(Base):
+    """Taux horaire d'un membre du cabinet, à la place du taux par défaut."""
+
+    __tablename__ = "time_user_rates"
+
+    user_id = Column(Integer, ForeignKey("local_users.id"), primary_key=True)
+    hourly_rate = Column(FiniteFloat, nullable=False)
+
+
 class CrmReclamation(Base):
     __tablename__ = "crm_reclamations"
 

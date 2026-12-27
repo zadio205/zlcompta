@@ -20,3 +20,7 @@ Le CRM sert au développement commercial du cabinet et au suivi de la relation c
 | Activités & Agenda | Rendez-vous, tâches et réclamations |
 | Automatisations | Relances et actions automatiques |
 | Assistant & Risques | Détection des clients à risque |
+
+## Temps et rentabilité
+
+Le tableau de bord compare les honoraires au temps réellement saisi dans [Temps passés](../temps-passes/). Ces chiffres s'affichent dans le dossier du cabinet, choisi dans les réglages de cet écran.

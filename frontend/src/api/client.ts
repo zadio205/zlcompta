@@ -1,4 +1,4 @@
-import type { AuthStatus, DataCheckupReport, EntriesPage, JournalEntry, ServerAccount, TaxOfficeDirectory, UsualAccounts } from '../types'
+import type { AuthStatus, DataCheckupReport, EntriesPage, JournalEntry, ServerAccount, TaxOfficeDirectory, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
@@ -1191,6 +1191,22 @@ export const api = {
   resetDatabase: () => request<any>('/system/reset', { method: 'POST' }),
 
   // === Module CRM Cabinet (MZC-Expert) ===
+  // Temps passés
+  getTimeOptions: () => request<TimeOptions>('/time/options'),
+  listTimeEntries: (from: string, to: string, userId?: number | null) =>
+    request<TimeEntry[]>(`/time/entries?date_from=${from}&date_to=${to}${userId ? `&user_id=${userId}` : ''}`),
+  saveTimeEntry: (data: TimeEntryInput, id?: number | null) =>
+    request<TimeEntry>(`/time/entries${id ? `/${id}` : ''}`, { method: id ? 'PUT' : 'POST', body: JSON.stringify(data) }),
+  deleteTimeEntry: (id: number) => request<any>(`/time/entries/${id}`, { method: 'DELETE' }),
+  getTimeReport: (from: string, to: string) => request<TimeReport>(`/time/report?date_from=${from}&date_to=${to}`),
+  getTimeSettings: () => request<TimeSettings>('/time/settings'),
+  saveTimeSettings: (data: {
+    default_rate: number
+    cabinet_dossier_id: number | null
+    user_rates: Record<number, number | null>
+    apply_from: string | null
+  }) => request<TimeSettings>('/time/settings', { method: 'PUT', body: JSON.stringify(data) }),
+
   getCrmDashboard: (companyId: number, params: { fiscal_year_id?: number; date_from?: string; date_to?: string; responsable_id?: number; inactive_days?: number } = {}) => {
     const qs = new URLSearchParams()
     if (params.fiscal_year_id) qs.set('fiscal_year_id', String(params.fiscal_year_id))
