@@ -7,6 +7,7 @@ const ROLES = [
   { id: 'COLLABORATEUR', label: 'Collaborateur' },
   { id: 'EXPERT_COMPTABLE', label: 'Expert-comptable' },
 ]
+const CLIENT = { id: 'DIRIGEANT', label: 'Client (espace client seulement)' }
 const inputClass =
   'w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs focus:outline-none focus:ring-2 focus:ring-pistache-500'
 const EMPTY = { username: '', full_name: '', email: '', role: 'COLLABORATEUR', all_dossiers: false, company_ids: [] as number[], can_validate: false }
@@ -16,8 +17,8 @@ interface Access {
   company_ids: number[]
 }
 
-/** Choix des dossiers visibles par un collaborateur. */
-const DossierPicker: React.FC<{ companies: Company[]; value: Access; onChange: (v: Access) => void }> = ({ companies, value, onChange }) => {
+/** Choix des dossiers visibles par un collaborateur ou un client. */
+const DossierPicker: React.FC<{ companies: Company[]; value: Access; onChange: (v: Access) => void; noAll?: boolean }> = ({ companies, value, onChange, noAll }) => {
   const [search, setSearch] = useState('')
   const wanted = search.trim().toLowerCase()
   const shown = wanted ? companies.filter((c) => c.name.toLowerCase().includes(wanted) || c.siren.includes(wanted)) : companies
@@ -28,11 +29,13 @@ const DossierPicker: React.FC<{ companies: Company[]; value: Access; onChange: (
     })
   return (
     <div className="space-y-2">
-      <label className="flex items-center gap-2 font-semibold cursor-pointer">
-        <input type="checkbox" checked={value.all_dossiers} onChange={(e) => onChange({ ...value, all_dossiers: e.target.checked })} />
-        Tous les dossiers, y compris ceux créés plus tard
-      </label>
-      {!value.all_dossiers && (
+      {!noAll && (
+        <label className="flex items-center gap-2 font-semibold cursor-pointer">
+          <input type="checkbox" checked={value.all_dossiers} onChange={(e) => onChange({ ...value, all_dossiers: e.target.checked })} />
+          Tous les dossiers, y compris ceux créés plus tard
+        </label>
+      )}
+      {(noAll || !value.all_dossiers) && (
         <>
           {companies.length > 8 && (
             <input aria-label="Chercher un dossier" placeholder="Chercher un dossier" value={search} onChange={(e) => setSearch(e.target.value)} className={inputClass} />
@@ -98,7 +101,7 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
           <div>
             <h2 className="text-base font-bold text-[#14291a] dark:text-white">Comptes du cabinet</h2>
             <p className="text-[#5c7361] dark:text-slate-400">
-              Chaque personne se connecte avec son propre compte : son nom signe la piste d&apos;audit.
+              Collaborateurs et clients : chacun se connecte avec son propre compte, son nom signe la piste d&apos;audit.
             </p>
           </div>
           <button type="button" onClick={onClose} aria-label="Fermer" className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-forest-800 cursor-pointer">
@@ -154,7 +157,7 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
                 </td>
                 <td>
                   {a.role === 'DIRIGEANT' ? (
-                    'Dirigeant (pas d’accès web)'
+                    'Client'
                   ) : (
                     <select
                       aria-label={`Rôle de ${a.full_name}`}
@@ -184,8 +187,8 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
                   )}
                 </td>
                 <td>
-                  {a.role !== 'COLLABORATEUR' ? (
-                    a.role === 'DIRIGEANT' ? '' : 'Tous'
+                  {a.role === 'EXPERT_COMPTABLE' ? (
+                    'Tous'
                   ) : !a.has_password ? (
                     'À définir'
                   ) : (
@@ -210,7 +213,7 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
                       : 'Sans mot de passe'}
                 </td>
                 <td className="text-right whitespace-nowrap space-x-3">
-                  {a.id !== currentUserId && a.role !== 'DIRIGEANT' && (
+                  {a.id !== currentUserId && (
                     <button
                       type="button"
                       disabled={busy}
@@ -236,7 +239,7 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
                 <tr>
                   <td colSpan={5} className="pb-3">
                     <div className="p-3 rounded-xl bg-[#f6f9f2] dark:bg-forest-800/60 border border-[#e3ecd9] dark:border-forest-700 space-y-3">
-                      <DossierPicker companies={companies} value={editing} onChange={(v) => setEditing({ ...v, userId: a.id })} />
+                      <DossierPicker noAll={a.role === 'DIRIGEANT'} companies={companies} value={editing} onChange={(v) => setEditing({ ...v, userId: a.id })} />
                       <button
                         type="button"
                         disabled={busy}
@@ -264,22 +267,28 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
             <input required aria-label="Nom et prénom" placeholder="Nom et prénom" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} className={inputClass} />
             <input required aria-label="Identifiant" placeholder="Identifiant (prenom.nom)" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} className={inputClass} />
             <input type="email" aria-label="Email" placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={inputClass} />
-            <select aria-label="Rôle" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} className={inputClass}>
-              {ROLES.map((r) => (
+            <select aria-label="Rôle" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value, all_dossiers: false, can_validate: false })} className={inputClass}>
+              {[...ROLES, CLIENT].map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.label}
                 </option>
               ))}
             </select>
           </div>
-          {form.role === 'COLLABORATEUR' && (
+          {form.role !== 'EXPERT_COMPTABLE' && (
             <div className="space-y-1.5">
               <div className="font-semibold text-[#445949] dark:text-slate-300">Dossiers visibles</div>
-              <DossierPicker companies={companies} value={form} onChange={({ all_dossiers, company_ids }) => setForm({ ...form, all_dossiers, company_ids })} />
-              <label className="flex items-center gap-2 font-semibold cursor-pointer pt-1">
-                <input type="checkbox" checked={form.can_validate} onChange={(e) => setForm({ ...form, can_validate: e.target.checked })} />
-                Peut valider les écritures et verrouiller la TVA
-              </label>
+              <DossierPicker noAll={form.role === 'DIRIGEANT'} companies={companies} value={form} onChange={({ all_dossiers, company_ids }) => setForm({ ...form, all_dossiers, company_ids })} />
+              {form.role === 'DIRIGEANT' ? (
+                <p className="text-[#5c7361] dark:text-slate-400">
+                  Le client voit les pièces demandées, ses envois et les documents que vous partagez. Il n&apos;accède jamais à la comptabilité.
+                </p>
+              ) : (
+                <label className="flex items-center gap-2 font-semibold cursor-pointer pt-1">
+                  <input type="checkbox" checked={form.can_validate} onChange={(e) => setForm({ ...form, can_validate: e.target.checked })} />
+                  Peut valider les écritures et verrouiller la TVA
+                </label>
+              )}
             </div>
           )}
           <button type="submit" disabled={busy} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl font-semibold bg-pistache-600 hover:bg-pistache-700 text-white cursor-pointer disabled:opacity-50">

@@ -53,14 +53,18 @@ try {
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined })
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'fr-FR' })
   page.setDefaultTimeout(8000)
-  let pending = 0
-  page.on('request', () => pending++)
-  for (const end of ['requestfinished', 'requestfailed']) page.on(end, () => pending--)
+  const pending = new Set()
+  page.on('request', (r) => {
+    // Recharger la page abandonne ses requêtes, parfois sans que le navigateur annonce leur fin
+    if (r.isNavigationRequest() && r.frame() === page.mainFrame()) pending.clear()
+    pending.add(r)
+  })
+  for (const end of ['requestfinished', 'requestfailed']) page.on(end, (r) => pending.delete(r))
   // « networkidle » n'attend plus rien une fois la page chargée : on suit les requêtes
   const settle = async () => {
     for (let quiet = 0, i = 0; quiet < 6; i++) {
       assert(i < 200, 'la page charge sans fin')
-      quiet = pending > 0 ? 0 : quiet + 1
+      quiet = pending.size > 0 ? 0 : quiet + 1
       await page.waitForTimeout(50)
     }
   }
@@ -87,7 +91,7 @@ try {
   await openYear()
 
   const screens = [
-    'Portefeuille Cabinet', 'Cockpit Financier', 'Fiche Client (Dossier)', 'CRM Cabinet & Pipeline', 'Temps passés', 'Tiers, Factures & Âgée',
+    'Portefeuille Cabinet', 'Cockpit Financier', 'Fiche Client (Dossier)', 'Espace Client & Pièces', 'CRM Cabinet & Pipeline', 'Temps passés', 'Tiers, Factures & Âgée',
     'Saisie & Journaux', 'OCR Factures & GED', 'Banque & Règles', 'Balance N/N-1 & Grand Livre', 'Immobilisations & 5 PDF',
     'Emprunts, Analytique & Budget', 'Révision, TVA & Cut-Off', 'Bilan, CR, Clôture & FEC', 'Liasse, Plaquette & EDI',
     'Factur-X PDF/A-3', 'NDF/IK, Devises, Conso & LAB', 'Benford & Chaîne PAF', 'Clôture Continue & Cash', 'Carbone & Bilan CARE',

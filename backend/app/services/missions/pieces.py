@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -40,6 +40,11 @@ class _SansPiece:
 
 
 def analyser(db: Session, company: Company, fy: FiscalYear, demande: dict) -> Etude:
+    return etudier(db, company, fy)[0]
+
+
+def etudier(db: Session, company: Company, fy: FiscalYear) -> Tuple[Etude, List[_SansPiece]]:
+    """L'étude, et les écritures dont la facture est à demander au client (aussi proposées par l'espace client)."""
     e = Etude(f"Pièces manquantes, exercice {fy.millesime}")
     pieces = lire_pieces(db, company.id)
     justifiees = {p.ecriture_id for p in pieces if p.ecriture_id}
@@ -130,6 +135,6 @@ def analyser(db: Session, company: Company, fy: FiscalYear, demande: dict) -> Et
     e.montant("Montant des pièces à demander", sum(m.ttc for m in a_demander))
     if not examinees:
         e.resume = "aucune charge ni aucun investissement sur l'exercice."
-        return e
+        return e, []
     e.resume = f"{len(manquantes)} écriture(s) sans pièce sur {examinees} examinées, dont {len(a_demander)} à demander au client."
-    return e
+    return e, a_demander

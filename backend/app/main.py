@@ -21,7 +21,7 @@ from .auth.service import prepare_first_start
 from .database import NotANumber, SessionLocal, upkeep
 from .limits import BodyLimitMiddleware
 from .migrations import SCHEMA_VERSION, open_database
-from .routers import accounting, ai_agent, assets_tax_pdf, auth, banking, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, subscriptions, system, time_tracking, v3_suite, veille
+from .routers import accounting, ai_agent, assets_tax_pdf, auth, banking, client_space, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, statements, subscriptions, system, time_tracking, v3_suite, veille
 from .seed import seed_database
 from .services.auto_backup import start_auto_backup
 from .services.dossier_lifecycle import archived_refusal
@@ -151,6 +151,8 @@ else:
 
 
 app.include_router(auth.router)
+app.include_router(client_space.router)
+app.include_router(client_space.portal)
 app.include_router(companies.router)
 app.include_router(accounting.router)
 app.include_router(statements.router)

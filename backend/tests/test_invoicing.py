@@ -335,7 +335,7 @@ def test_two_clicks_together_bill_each_period_once(client, dossier):
     assert sum(len(a["invoices"]) for a in answers) == 3 and not any(a["errors"] for a in answers)
 
 
-def test_everything_survives_backup_and_restore(client, dossier):
+def test_everything_survives_backup_and_restore(client, dossier, tmp_path):
     from app.services.dossier_backup import build_dossiers_backup_zip, restore_dossiers_backup_zip
 
     _subscribe(client, dossier)
@@ -349,7 +349,6 @@ def test_everything_survives_backup_and_restore(client, dossier):
 
     before = picture()
     with SessionLocal() as db:
-        archive = build_dossiers_backup_zip(db, [dossier[0]])
-        raw = archive[0] if isinstance(archive, tuple) else archive
-        restore_dossiers_backup_zip(db, raw if isinstance(raw, bytes) else open(raw, "rb").read())
+        build_dossiers_backup_zip(db, [dossier[0]], tmp_path / "dossier.zip")
+        restore_dossiers_backup_zip(db, (tmp_path / "dossier.zip").read_bytes())
     assert picture() == before

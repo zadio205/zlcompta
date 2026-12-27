@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ..auth.context import ROLE_COLLAB, ROLE_EC, current_user, is_server_mode, may_validate
+from ..auth.context import ROLE_CLIENT, ROLE_COLLAB, ROLE_EC, current_user, is_server_mode, may_validate
 from ..auth.service import (
     COOKIE_NAME,
     MIN_PASSWORD_LENGTH,
@@ -22,6 +22,7 @@ from ..auth.service import (
     ip_limiter,
     login_limiter,
     open_session,
+    sees_everything,
     set_dossiers,
     set_password,
     set_validation_right,
@@ -195,11 +196,16 @@ def _account_out(db: Session, u: LocalUser, cred: Optional[UserCredential]) -> d
         "is_active": bool(u.is_active),
         "has_password": cred is not None,
         "must_change_password": bool(cred and cred.must_change_password),
-        "all_dossiers": u.role == ROLE_EC or bool(cred and cred.all_dossiers),
-        "can_validate": u.role == ROLE_EC or bool(cred and cred.can_validate),
+        "all_dossiers": sees_everything(u, cred),
+        "can_validate": u.role == ROLE_EC or (u.role == ROLE_COLLAB and bool(cred and cred.can_validate)),
         "company_ids": assigned_dossiers(db, u.id),
         "last_login_at": f"{cred.last_login_at.isoformat()}Z" if cred and cred.last_login_at else None,
     }
+
+
+def _check_client_rights(role: str, all_dossiers: Optional[bool], can_validate: Optional[bool]) -> None:
+    if role == ROLE_CLIENT and (all_dossiers or can_validate):
+        raise HTTPException(status_code=400, detail="Un client n'accède qu'aux dossiers cochés pour lui, et ne valide pas d'écriture.")
 
 
 def _get_user(db: Session, user_id: int) -> LocalUser:
@@ -222,6 +228,7 @@ def list_accounts(db: Session = Depends(get_db)):
 
 @router.post("/users", dependencies=[Depends(_server_only)])
 def add_account(payload: AccountCreateReq, db: Session = Depends(get_db)):
+    _check_client_rights(payload.role, payload.all_dossiers, payload.can_validate)
     password = generate_temporary_password()
     user = create_account(
         db,
@@ -241,9 +248,14 @@ def add_account(payload: AccountCreateReq, db: Session = Depends(get_db)):
 @router.patch("/users/{user_id}", dependencies=[Depends(_server_only)])
 def update_account(user_id: int, payload: AccountUpdateReq, db: Session = Depends(get_db)):
     user = _get_user(db, user_id)
+    role = payload.role or user.role
+    _check_client_rights(role, payload.all_dossiers, payload.can_validate)
+    if role != user.role and ROLE_CLIENT in (role, user.role):
+        # Un client et un membre du cabinet n'ont pas les mêmes droits : rien ne passe de l'un à l'autre
+        raise HTTPException(status_code=400, detail="Un compte client reste un compte client : créez un autre compte pour cette personne.")
     if payload.role is not None:
         if payload.role not in WEB_ROLES:
-            raise HTTPException(status_code=400, detail="Rôle invalide : expert-comptable ou collaborateur.")
+            raise HTTPException(status_code=400, detail="Rôle invalide : expert-comptable, collaborateur ou client.")
         user.role = payload.role
     if payload.is_active is not None:
         user.is_active = payload.is_active
@@ -264,8 +276,6 @@ def update_account(user_id: int, payload: AccountUpdateReq, db: Session = Depend
 @router.post("/users/{user_id}/reset-password", dependencies=[Depends(_server_only)])
 def reset_account_password(user_id: int, db: Session = Depends(get_db)):
     user = _get_user(db, user_id)
-    if user.role not in WEB_ROLES:
-        raise HTTPException(status_code=400, detail="Les comptes dirigeant n'ont pas encore d'accès web.")
     password = generate_temporary_password()
     set_password(db, user.id, password, must_change=True)
     close_sessions(db, user.id)
