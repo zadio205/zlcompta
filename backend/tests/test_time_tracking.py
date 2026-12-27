@@ -161,6 +161,9 @@ def test_without_cabinet_file_fees_come_from_the_client_file(client, user_id):
     report = client.get("/api/time/report?date_from=2025-03-01&date_to=2025-03-31").json()
     line = next(r for r in report["by_dossier"] if r["company_id"] == company["id"])
     assert report["cabinet_dossier_id"] is None and (line["fees"], line["margin_pct"]) == (310, round((310 - 130) / 310 * 100, 1))
+    for start, end, fee in (("2024-01-01", "2024-12-31", 3650), ("2024-01-01", "2025-12-31", 7300)):  # 2024 est bissextile
+        report = client.get(f"/api/time/report?date_from={start}&date_to={end}").json()
+        assert next(r for r in report["by_dossier"] if r["company_id"] == company["id"])["fees"] == fee
 
 
 def test_collaborator_sees_only_own_time(client, user_id):

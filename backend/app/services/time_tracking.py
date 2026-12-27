@@ -281,18 +281,27 @@ def _fees_by_siren(db: Session, cabinet_id: int, date_from: date, date_to: date)
     return fees
 
 
+def _years_covered(date_from: date, date_to: date) -> float:
+    """Durée en années civiles : une année entière compte pour 1, bissextile ou non."""
+    total = 0.0
+    for year in range(date_from.year, date_to.year + 1):
+        first, last = date(year, 1, 1), date(year, 12, 31)
+        total += ((min(date_to, last) - max(date_from, first)).days + 1) / ((last - first).days + 1)
+    return total
+
+
 def build_report(db: Session, date_from: date, date_to: date) -> dict:
     """Suivi du cabinet sur une période : par dossier (avec les honoraires facturés), par personne et par mission."""
     cabinet_id = get_settings(db)[1]
     entries = list_entries(db, date_from, date_to)
     invoiced = _fees_by_siren(db, cabinet_id, date_from, date_to) if cabinet_id else {}
-    share_of_year = ((date_to - date_from).days + 1) / 365
+    years = _years_covered(date_from, date_to)
 
     def fees_of(company: Company) -> float:
         if cabinet_id:
             return round(invoiced.get(company.siren, 0.0), 2)
         # La mission d'un dossier archivé est terminée
-        return 0.0 if company.archived_at else round(float(company.mission_fee_annual or 0) * share_of_year, 2)
+        return 0.0 if company.archived_at else round(float(company.mission_fee_annual or 0) * years, 2)
 
     def blank() -> dict:
         return {"minutes": 0, "client_minutes": 0, "billable_minutes": 0, "value": 0.0}
