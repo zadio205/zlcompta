@@ -127,6 +127,33 @@ try {
     await main.getByText('Aucun temps saisi cette semaine.').waitFor()
   })
 
+  await step('Import de la paie : colonnes indiquées, compte à créer, puis doublon refusé', async () => {
+    await open('Révision, TVA & Cut-Off')
+    await main.getByRole('button', { name: 'Imports & Lettrage' }).click()
+    const panel = main.getByRole('region', { name: 'Import des écritures de paie' })
+    const file = (body) => ({ name: 'paie.csv', mimeType: 'text/csv', buffer: Buffer.from(body) })
+    const input = panel.locator('input[type=file]')
+    // Titres inconnus : l'utilisateur désigne les colonnes, retenues la fois suivante
+    await input.setInputFiles(file('Quand;Cpt;Quoi;D;C\n30/11/2025;641190;Bruts;1000,00;\n30/11/2025;421000;Nets;;1000,00\n'))
+    const run = panel.getByRole('button', { name: /^Importer l'écriture en brouillard/ })
+    await panel.getByText(/Colonnes non reconnues/).waitFor()
+    assert(await run.isDisabled())
+    for (const [name, index] of [['Ligne des titres (0 si aucune)', null], ['Compte', '1'], ['Débit', '3'], ['Crédit', '4'], ['Date', '0'], ['Libellé', '2']]) {
+      const control = panel.getByLabel(name, { exact: true })
+      index === null ? await control.fill('1') : await control.selectOption(index)
+      await settle()
+    }
+    await panel.getByText('à créer', { exact: true }).waitFor()
+    await panel.getByRole('button', { name: /et créer 1 compte$/ }).click()
+    await panel.getByRole('status').getByText(/Écriture de paie importée en brouillard/).waitFor()
+    await input.setInputFiles(file('Quand;Cpt;Quoi;D;C\n30/11/2025;641190;Bruts;1000,00;\n30/11/2025;421000;Nets;;1000,00\n'))
+    await panel.getByText(/déjà enregistrée/).waitFor()
+    await panel.getByText(/Colonnes reprises de votre dernier import/).waitFor()
+    assert(await run.isDisabled())
+    await page.reload({ waitUntil: 'networkidle' })
+    await openYear()
+  })
+
   await step('Journal : recherche, filtre et ouverture d’une écriture', async () => {
     await open('Saisie & Journaux')
     const rows = main.locator('tbody tr')

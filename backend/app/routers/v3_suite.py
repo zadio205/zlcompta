@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
+from pydantic import ValidationError
 from sqlalchemy.orm import Session, lazyload
 from ..actor import current_actor_name
 from ..auth.context import current_user, require_expert_comptable
@@ -68,6 +69,7 @@ from ..services.imports_mass import (
     import_payroll_od,
     mass_reclassify_account,
 )
+from ..services.payroll_import import PayrollFileOptions, import_payroll_file, preview_payroll_file
 from ..services.contract_import import (
     build_leasing_excel_template,
     build_loan_excel_template,
@@ -487,6 +489,27 @@ def api_import_payroll(company_id: int, payload: PayrollOdReq, db: Session = Dep
         payload.charges_salariales,
         payload.pas_impot_source,
     )
+
+
+def _payroll_options(raw: str) -> PayrollFileOptions:
+    try:
+        return PayrollFileOptions.model_validate_json(raw)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail="Réglages de l'import de paie illisibles.") from exc
+
+
+@router.post("/companies/{company_id}/v3/payroll-file/preview")
+def api_preview_payroll_file(
+    company_id: int, fiscal_year_id: int = Query(...), file: UploadFile = File(...), options: str = Form("{}"), db: Session = Depends(get_db)
+):
+    return preview_payroll_file(db, company_id, fiscal_year_id, file.file.read(), _payroll_options(options))
+
+
+@router.post("/companies/{company_id}/v3/payroll-file/import")
+def api_import_payroll_file(
+    company_id: int, fiscal_year_id: int = Query(...), file: UploadFile = File(...), options: str = Form("{}"), db: Session = Depends(get_db)
+):
+    return import_payroll_file(db, company_id, fiscal_year_id, file.file.read(), _payroll_options(options))
 
 
 @router.post("/companies/{company_id}/v3/auto-lettrage")
