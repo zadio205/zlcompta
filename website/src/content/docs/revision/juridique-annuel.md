@@ -37,6 +37,8 @@ L'onglet **Tous les dossiers** donne la prochaine étape de chaque société, la
 
 L'effectif, le total du bilan et le chiffre d'affaires donnent la taille de l'entreprise. Elle décide du rapport de gestion, de l'annexe et de la confidentialité des comptes.
 
+Un changement de taille ne compte qu'après deux exercices de suite : l'année du changement, ZLCompta garde la taille précédente et le signale. Si l'exercice précédent n'est pas dans ZLCompta, seule l'année en cours est lue : vérifiez alors la taille de l'année d'avant.
+
 ## Ce que ZLCompta ne fait pas
 
 - Il n'envoie rien : ni convocation, ni dépôt.

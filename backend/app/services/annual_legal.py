@@ -71,7 +71,7 @@ _JSON_FIELDS = {"prior_dividends": "prior_dividends_json", "attendance": "attend
 
 _IDENTITY = (
     "name", "siren", "legal_form", "address", "postal_code", "city", "rcs_city", "capital_social", "director_name", "associates_json",
-    "tax_system", "ape_code",
+    "tax_system", "ape_code", "creation_date",
 )
 
 
@@ -93,6 +93,20 @@ def company_size(balance_total: float, turnover: float, headcount: Optional[int]
     return "GRANDE"
 
 
+def lasting_size(sizes: List[Optional[str]]) -> Optional[str]:
+    """Catégorie retenue pour le dernier exercice, d'après celles de chaque exercice, du plus ancien au plus récent.
+
+    Franchir un seuil, dans un sens ou dans l'autre, ne compte qu'après deux exercices de suite (L123-16 et L123-16-1).
+    """
+    if not sizes or None in sizes:
+        return None
+    ranks = [SIZES.index(size) for size in sizes]
+    kept = ranks[0]
+    for before, now in zip(ranks, ranks[1:]):
+        kept = max(min(before, now), min(kept, max(before, now)))
+    return SIZES[kept]
+
+
 def _normalized(name: str) -> tuple:
     return tuple(sorted(name.replace("-", " ").casefold().split()))
 
@@ -108,9 +122,11 @@ class LegalCase:
             raise HTTPException(status_code=404, detail="Dossier ou exercice introuvable.")
         self.file = _find(db, company_id, fiscal_year_id) or _blank(company_id, fiscal_year_id)
         self.identity = {name: getattr(company, name) for name in _IDENTITY}
+        self.identity["creation_date"] = company.creation_date.isoformat() if company.creation_date else None
         if self.file.approved_at:
             self.identity.update(json.loads(self.file.snapshot_json))
-        self.company = SimpleNamespace(id=company.id, creation_date=company.creation_date, **self.identity)
+        self.company = SimpleNamespace(id=company.id, **self.identity)
+        self.company.creation_date = date.fromisoformat(self.identity["creation_date"]) if self.identity["creation_date"] else None
         self.form = (self.company.legal_form or "").strip().upper()
         if self.form not in SUPPORTED_FORMS:
             raise HTTPException(
@@ -145,23 +161,14 @@ class LegalCase:
             "total_bilan": stmts["bilan"]["actif"]["total_actif"],
             "capitaux_propres": passif["total_capitaux_propres"],
         }
-        previous = (
+        earlier = (
             self.db.query(FiscalYear)
             .filter(FiscalYear.company_id == self.company.id, FiscalYear.end_date < self.fy.start_date)
             .order_by(FiscalYear.end_date.desc())
-            .first()
+            .all()
         )
-        self.previous_figures = None
-        if previous:
-            before = compute_financial_statements(self.db, self.company.id, previous.id)
-            if before["bilan"]["actif"]["total_actif"] or before["compte_de_resultat"]["chiffre_affaires"]:
-                self.previous_figures = {
-                    "resultat_net": before["compte_de_resultat"]["resultat_net"],
-                    "resultat_exploitation": before["compte_de_resultat"]["resultat_exploitation"],
-                    "chiffre_affaires": before["compte_de_resultat"]["chiffre_affaires"],
-                    "total_bilan": before["bilan"]["actif"]["total_actif"],
-                    "capitaux_propres": before["bilan"]["passif"]["total_capitaux_propres"],
-                }
+        self.previous_figures = self._figures_of(earlier[0]) if earlier else None
+        self._load_size(earlier)
         balances = balance_by_auxiliary(self.db, self.fy.id)
 
         def credit_of(prefix: str) -> float:
@@ -176,9 +183,41 @@ class LegalCase:
             )
         except HTTPException as exc:
             self.plan_error = exc.detail
-        size = lambda f, opened: company_size(f["total_bilan"], f["chiffre_affaires"], self.file.headcount, opened)  # noqa: E731
-        self.size = size(self.figures, self.fy.start_date)
-        self.previous_size = size(self.previous_figures, previous.start_date) if self.previous_figures else None
+
+    def _figures_of(self, fy: FiscalYear) -> Optional[dict]:
+        """Chiffres d'un exercice antérieur, ou None s'il n'est pas tenu dans ZLCompta."""
+        stmts = compute_financial_statements(self.db, self.company.id, fy.id)
+        income, total = stmts["compte_de_resultat"], stmts["bilan"]["actif"]["total_actif"]
+        if not total and not income["chiffre_affaires"]:
+            return None
+        return {
+            "resultat_net": income["resultat_net"],
+            "resultat_exploitation": income["resultat_exploitation"],
+            "chiffre_affaires": income["chiffre_affaires"],
+            "total_bilan": total,
+            "capitaux_propres": stmts["bilan"]["passif"]["total_capitaux_propres"],
+        }
+
+    def _load_size(self, earlier: List[FiscalYear]) -> None:
+        """Remonte les exercices jusqu'à deux années de suite dans la même catégorie : ce qui précède n'y change plus rien."""
+        def size_of(figures: dict, fy: FiscalYear, headcount: Optional[int]) -> Optional[str]:
+            return company_size(figures["total_bilan"], figures["chiffre_affaires"], headcount, fy.start_date)
+
+        self.year_size = size_of(self.figures, self.fy, self.file.headcount)
+        sizes, figures = [self.year_size], self.previous_figures
+        for position, fy in enumerate(earlier):
+            if position:
+                figures = self._figures_of(fy)
+            if figures is None or sizes[0] is None:
+                break
+            file = _find(self.db, self.company.id, fy.id)
+            headcount = file.headcount if file and file.headcount is not None else self.file.headcount
+            sizes.insert(0, size_of(figures, fy, headcount))
+            if sizes[0] == sizes[1]:
+                break
+        self.size = lasting_size(sizes)
+        created = self.company.creation_date
+        self.size_history_missing = len(sizes) == 1 and not (created and created >= self.fy.start_date)
 
     # --- Règles propres à la société ---
     @property
@@ -385,8 +424,10 @@ def checks(case: LegalCase, today: Optional[date] = None) -> List[dict]:
         add(WARNING, f"Un résultat antérieur de {_plain(abs(case.unallocated))} € attend encore son affectation au compte 12.")
     if case.report_required is None:
         add(WARNING, "Indiquez l'effectif : il décide de la taille de l'entreprise, donc du rapport de gestion et de la confidentialité.")
-    elif case.previous_size and case.size and case.previous_size != case.size:
-        add(WARNING, f"{SIZE_LABELS[case.previous_size]} l'an dernier, {SIZE_LABELS[case.size].lower()} cette année : un changement de taille ne compte qu'après deux exercices de suite.")
+    elif case.size and case.year_size != case.size:
+        add(WARNING, f"{SIZE_LABELS[case.year_size]} d'après les chiffres de cette année, mais {SIZE_LABELS[case.size].lower()} retenue : un changement de taille ne compte qu'après deux exercices de suite.")
+    elif case.size and case.size_history_missing:
+        add(INFO, f"{SIZE_LABELS[case.size]} d'après cette seule année : l'exercice précédent n'est pas dans ZLCompta. Un changement de taille ne compte qu'après deux exercices de suite.")
     if (case.company.ape_code or "").replace(".", "").upper().startswith("6420") and not file.relief_excluded:
         add(WARNING, "Le code APE est celui d'une holding : cochez l'exclusion si elle gère des titres de participation.")
     if _equity_below_half(case):

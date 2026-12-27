@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
 from app.main import app
-from app.services.annual_legal import add_months, company_size
+from app.services.annual_legal import add_months, company_size, lasting_size
 from helpers import balances, new_company, post_entry
 
 TWO = [
@@ -82,6 +82,35 @@ def test_size_follows_two_criteria_out_of_three():
     assert company_size(30_000_000, 60_000_000, 10, day) == "GRANDE"
 
 
+def test_a_new_size_counts_after_two_years():
+    assert lasting_size(["PETITE", "MICRO"]) == "PETITE"
+    assert lasting_size(["PETITE", "MICRO", "MICRO"]) == "MICRO"
+    assert lasting_size(["MICRO", "PETITE"]) == "MICRO"
+    assert lasting_size(["PETITE", "MICRO", "PETITE", "MICRO"]) == "PETITE"
+    assert lasting_size(["MICRO", "GRANDE", "PETITE"]) == "PETITE"  # deux ans au-dessus du seuil des micro-entreprises
+    assert lasting_size(["MICRO"]) == "MICRO"
+    assert lasting_size([None, "MICRO"]) is None
+
+
+def test_first_year_below_the_thresholds_opens_no_confidentiality(client):
+    cid, fy = society(client)
+    past = []
+    for year in (2024, 2023):
+        res = client.post(f"/api/companies/{cid}/fiscal-years", json={
+            "label": f"Exercice {year}", "millesime": year, "start_date": f"{year}-01-01", "end_date": f"{year}-12-31",
+        })
+        assert res.status_code == 200, res.text
+        past.append(res.json()["id"])
+    post_entry(client, cid, past[0], "2024-06-30", [("512000", 2_000_000.0), ("706000", -2_000_000.0)])
+    state = save(client, cid, fy, **READY, publication="CONFIDENTIEL")
+    assert state["size"] == "PETITE" and {p["code"] for p in state["publications"]} == {"PUBLIC", "RESULTAT"}
+    assert any("deux exercices de suite" in c["text"] for c in state["checks"])
+    assert any("n'est pas ouvert" in c["text"] for c in state["filing_checks"])
+    # 2023 déjà sous les seuils : 2024 n'était qu'un dépassement d'un an
+    post_entry(client, cid, past[1], "2023-06-30", [("512000", 1000.0), ("706000", -1000.0)])
+    assert client.get(url(cid, fy)).json()["size"] == "MICRO"
+
+
 def test_nothing_is_assumed_before_the_answers(client):
     cid, fy = society(client)
     state = client.get(url(cid, fy)).json()
@@ -136,7 +165,8 @@ def test_minutes_do_not_change_after_the_approval(client):
     client.post(url(cid, fy, "/approval"), json={"approved": True})
     assert client.put(url(cid, fy), json={"dividends": 10}).status_code == 409
     before = text_of(client, cid, fy, "pv")
-    client.put(f"/api/companies/{cid}", json={"name": "Nouveau nom", "associates": ONE, "director_name": "Quelqu'un d'autre"})
+    client.put(f"/api/companies/{cid}", json={"name": "Nouveau nom", "associates": ONE, "director_name": "Quelqu'un d'autre", "creation_date": "2024-06-01"})
+    assert client.get(url(cid, fy)).json()["dividend_years"] == ["2024", "2023", "2022"]
     assert text_of(client, cid, fy, "pv") == before
     state = client.post(url(cid, fy, "/approval"), json={"approved": False}).json()
     assert state["approved"] is False and len(state["associates"]) == 1
