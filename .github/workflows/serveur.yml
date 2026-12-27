@@ -76,13 +76,14 @@ jobs:
         run: |
           set -euo pipefail
           docker compose down
-          export ZLCOMPTA_DOMAIN=localhost COMPOSE_FILE=deploy/web/compose.yml
+          # Le port 443 est déjà pris sur la machine de GitHub
+          export ZLCOMPTA_DOMAIN=localhost ZLCOMPTA_HTTP_PORT=8081 ZLCOMPTA_HTTPS_PORT=8444 COMPOSE_FILE=deploy/web/compose.yml
           docker compose up -d
-          for _ in $(seq 60); do curl -ksf https://localhost/api/health && break; sleep 1; done
+          for _ in $(seq 60); do curl -ksf https://localhost:8444/api/health && break; sleep 1; done
           docker compose exec -T portail python server_entry.py portail lien-proprietaire "Test" | tee lien.txt
           token=$(sed -n 's/.*#invitation=//p' lien.txt)
           json='Content-Type: application/json'
-          curl -ksf -c jar2 -H "$json" https://localhost/portail/api/entrer -d '{"space":"demo"}'
-          curl -ksf -b jar2 -c jar2 -H "$json" https://localhost/api/auth/invitation/activer -d "{\"token\":\"$token\"}" >/dev/null
-          curl -ksf -b jar2 https://localhost/portail/api/cabinets
-          test "$(curl -ks -o /dev/null -w '%{http_code}' https://localhost/portail/api/cabinets)" = 403
+          curl -ksf -c jar2 -H "$json" https://localhost:8444/portail/api/entrer -d '{"space":"demo"}'
+          curl -ksf -b jar2 -c jar2 -H "$json" https://localhost:8444/api/auth/invitation/activer -d "{\"token\":\"$token\"}" >/dev/null
+          curl -ksf -b jar2 https://localhost:8444/portail/api/cabinets
+          test "$(curl -ks -o /dev/null -w '%{http_code}' https://localhost:8444/portail/api/cabinets)" = 403
