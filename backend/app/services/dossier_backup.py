@@ -65,6 +65,8 @@ DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
     TableSpec("crm_pipeline_stages"),
     TableSpec("crm_automation_rules", user_cols=("membre_id",)),
     TableSpec("time_entries", user_cols=("user_id",)),
+    TableSpec("return_beneficiaries"),
+    TableSpec("return_lines", fk_map={"beneficiary_id": "return_beneficiaries"}),
     # Niveau 2
     TableSpec("journal_entries", fk_map={"fiscal_year_id": "fiscal_years", "reversal_of_id": "journal_entries"}),
     # Niveau 2b / 3

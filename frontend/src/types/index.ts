@@ -686,3 +686,65 @@ export interface DataCheckupReport {
     items: { code: string; label: string; count: number; action: 'CORRIGER' | 'VERIFIER' }[]
   }[]
 }
+
+export type ReturnKind = 'DAS2' | 'IFU'
+
+/** Champs de texte de l'identité d'un bénéficiaire (services/third_party_returns/identity.py). */
+export type ReturnIdentity = { is_person: boolean } & Record<
+  | 'last_name' | 'first_names' | 'company_name' | 'siret' | 'profession' | 'address_extra' | 'street_number' | 'street_index' | 'street'
+  | 'insee_code' | 'postal_code' | 'city' | 'country_code' | 'country_name' | 'sex' | 'birth_date' | 'birth_insee_code' | 'birth_place',
+  string
+>
+
+export interface ReturnRow {
+  key: string
+  id: number | null
+  name: string
+  source_label: string
+  identity: ReturnIdentity
+  merged_keys: string[]
+  computed: Record<string, number>
+  manual: Record<string, number>
+  amounts: Record<string, number>
+  options: string[]
+  note: string
+  total: number
+  unpaid: number
+  payments: { date: string; entry_id: number; piece_ref: string; label: string; amount: number }[]
+  state: 'PRET' | 'A_COMPLETER' | 'SOUS_SEUIL' | 'ECARTE'
+  errors: string[]
+  warnings: string[]
+}
+
+export interface ReturnContact {
+  name: string
+  phone: string
+  email: string
+  siren: string
+}
+
+export interface ThirdPartyReturn {
+  kind: ReturnKind
+  year: number
+  years: number[]
+  zones: { code: string; label: string }[]
+  options: { code: string; label: string }[]
+  threshold: number
+  deadline: string | null
+  online_limit: number | null
+  rows: ReturnRow[]
+  totals: Record<string, number>
+  declared_count: number
+  blocking_count: number
+  declarant_errors: string[]
+  warnings: string[]
+  contact: ReturnContact
+  ready: boolean
+}
+
+export interface DirectoryCompany {
+  name: string
+  siret: string
+  closed: boolean
+  address: Partial<ReturnIdentity>
+}
