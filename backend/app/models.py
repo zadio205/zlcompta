@@ -1307,6 +1307,36 @@ class SharedDocument(Base):
     shared_by = Column(String(150), default="", nullable=False)
 
 
+class ReturnBeneficiary(Base):
+    """Identité d'un bénéficiaire de la DAS2 ou de l'IFU, gardée d'une année sur l'autre."""
+    __tablename__ = "return_beneficiaries"
+    __table_args__ = (Index("uq_return_beneficiaries", "company_id", "kind", "source_key", unique=True),)
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    kind = Column(String(10), nullable=False)  # DAS2, IFU
+    source_key = Column(String(160), nullable=False)  # repère en comptabilité : compte auxiliaire, compte ou libellé
+    merged_keys_json = Column(Text, default="[]", nullable=False)  # autres repères du même bénéficiaire
+    identity_json = Column(Text, default="{}", nullable=False)  # champs de services/third_party_returns/identity.py
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class ReturnLine(Base):
+    """Ce que le cabinet a décidé pour un bénéficiaire et une année ; les montants calculés ne sont pas stockés."""
+    __tablename__ = "return_lines"
+    __table_args__ = (Index("uq_return_lines", "beneficiary_id", "year", unique=True),)
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    beneficiary_id = Column(Integer, ForeignKey("return_beneficiaries.id"), nullable=False)
+    year = Column(Integer, nullable=False)
+    excluded = Column(Boolean, default=False, nullable=False)
+    options_json = Column(Text, default="{}", nullable=False)
+    amounts_json = Column(Text, default="{}", nullable=False)  # montants saisis à la place du calcul
+    note = Column(Text, default="", nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class AnnualLegalFile(Base):
     """Approbation annuelle des comptes d'un exercice : décision, vote et dépôt au greffe (services/annual_legal.py)."""
     __tablename__ = "annual_legal_files"

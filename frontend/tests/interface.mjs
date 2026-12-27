@@ -127,6 +127,25 @@ try {
     await main.getByText('Aucun temps saisi cette semaine.').waitFor()
   })
 
+  await step('DAS2 : bénéficiaire ajouté, complété puis fichier généré', async () => {
+    await open('Liasse, Plaquette & EDI')
+    await main.getByRole('button', { name: 'DAS2 & IFU', exact: true }).click()
+    await main.getByRole('button', { name: 'Ajouter un bénéficiaire' }).click()
+    const sheet = page.getByRole('dialog')
+    await sheet.getByLabel('Raison sociale').fill('Cabinet Essai')
+    await sheet.getByLabel('Honoraires et vacations').fill('3 000,40')
+    await sheet.getByRole('button', { name: 'Enregistrer', exact: true }).click()
+    await main.getByText('Code postal et ville à compléter.').waitFor()
+    assert(await main.getByRole('button', { name: 'Télécharger le fichier compressé' }).isDisabled(), 'fichier proposé malgré une fiche incomplète')
+    await main.getByRole('button', { name: 'Ouvrir la fiche de Cabinet Essai' }).click()
+    await sheet.getByLabel('Code postal').fill('75002')
+    await sheet.getByLabel('Ville').fill('Paris')
+    await sheet.getByRole('button', { name: 'Enregistrer', exact: true }).click()
+    await main.getByText('Prêt', { exact: true }).waitFor()
+    await main.getByRole('tab', { name: 'IFU, dividendes et intérêts' }).click()
+    await main.getByText('Aucun bénéficiaire à déclarer').waitFor()
+  })
+
   await step('Facturation : lignes à deux taux, acompte, solde et abonnement', async () => {
     await open('Tiers, Factures & Âgée')
     await main.getByRole('button', { name: 'Devis / Factures / Avoirs' }).click()

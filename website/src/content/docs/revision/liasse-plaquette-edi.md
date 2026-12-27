@@ -6,7 +6,7 @@ sidebar:
   order: 4
 ---
 
-Le hub fiscal réunit deux espaces : **Plaquette, CERFA & Millésimes** et **Éditeur liasse & télétransmission EDI**.
+Le hub fiscal réunit trois espaces : **Plaquette, CERFA & Millésimes**, **Éditeur liasse & télétransmission EDI** et [DAS2 & IFU](../das2-ifu/).
 
 ![Hub fiscal : plaquette et liasse CERFA](../../../assets/screens/liasse.webp)
 
