@@ -12,6 +12,7 @@ import { api, fmtEur } from '../api/client'
 import { Company, FiscalYear } from '../types'
 import { DocumentsTab } from '../components/facturation/DocumentsTab'
 import { SubscriptionsTab } from '../components/facturation/SubscriptionsTab'
+import { VirementsFournisseurs } from '../components/paiements/VirementsFournisseurs'
 
 interface Props {
   company: Company
@@ -19,7 +20,7 @@ interface Props {
 }
 
 export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
-  const [tab, setTab] = useState<'TIERS' | 'DOCS' | 'ABOS' | 'AGEE'>('TIERS')
+  const [tab, setTab] = useState<'TIERS' | 'DOCS' | 'ABOS' | 'AGEE' | 'VIREMENTS'>('TIERS')
   const [data, setData] = useState<any>(null)
   const [auxData, setAuxData] = useState<any>(null)
   const [msg, setMsg] = useState('')
@@ -156,12 +157,13 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
           </p>
         </div>
 
-        <div className="inline-flex p-1 rounded-xl bg-[#eef3e8] dark:bg-forest-800 border border-[#dce6d2] dark:border-forest-700">
+        <div className="inline-flex flex-wrap p-1 rounded-xl bg-[#eef3e8] dark:bg-forest-800 border border-[#dce6d2] dark:border-forest-700">
           {([
             ['TIERS', 'Fiches Tiers (411/401)'],
             ['DOCS', 'Devis / Factures / Avoirs'],
             ['ABOS', 'Abonnements'],
             ['AGEE', 'Balance Âgée & Relances'],
+            ['VIREMENTS', 'Virements fournisseurs'],
           ] as const).map(([k, l]) => (
             <button
               key={k}
@@ -310,6 +312,8 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
       {tab === 'ABOS' && (
         <SubscriptionsTab company={company} parties={data.third_parties || []} onDone={done} onError={setErrMsg} />
       )}
+
+      {tab === 'VIREMENTS' && <VirementsFournisseurs key={company.id} company={company} />}
 
       {tab === 'AGEE' && auxData && (
         <div className="space-y-4">
