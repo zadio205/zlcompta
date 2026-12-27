@@ -661,6 +661,67 @@ class CommercialDoc(Base):
     linked_entry_id = Column(Integer, nullable=True)
 
 
+class CommercialDocLine(Base):
+    """Ligne d'un devis, d'une facture ou d'un avoir. Les documents d'avant n'en ont pas : leur montant vaut une ligne."""
+
+    __tablename__ = "commercial_doc_lines"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    doc_id = Column(Integer, ForeignKey("commercial_docs.id"), nullable=False, index=True)
+    position = Column(Integer, nullable=False)
+    description = Column(String(500), nullable=False)
+    quantity = Column(FiniteFloat, nullable=False)
+    unit_price = Column(FiniteFloat, nullable=False)
+    tva_rate = Column(FiniteFloat, nullable=False)
+    amount_ht = Column(FiniteFloat, nullable=False)
+    account_num = Column(String(20), nullable=False, default="")
+
+
+class CommercialDocLink(Base):
+    """Facture tirée d'un devis : facture entière, acompte, ou solde après acomptes."""
+
+    __tablename__ = "commercial_doc_links"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    doc_id = Column(Integer, ForeignKey("commercial_docs.id"), nullable=False, unique=True)
+    quote_id = Column(Integer, ForeignKey("commercial_docs.id"), nullable=False, index=True)
+    kind = Column(String(20), nullable=False)  # FACTURE, ACOMPTE, SOLDE
+
+
+class BillingSubscription(Base):
+    """Abonnement : le modèle d'une facture émise à chaque période."""
+
+    __tablename__ = "billing_subscriptions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    third_party_id = Column(Integer, ForeignKey("third_parties.id"), nullable=False)
+    label = Column(String(200), nullable=False)
+    months = Column(Integer, nullable=False, default=1)  # durée d'une période : 1, 3, 6 ou 12 mois
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=True)  # aucune période ne commence après cette date
+    status = Column(String(20), nullable=False, default="ACTIF")  # ACTIF, SUSPENDU
+    suspended_on = Column(Date, nullable=True)
+    lines_json = Column(Text, nullable=False)
+    tva_exemption_reason = Column(String(250), nullable=False, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class BillingSubscriptionPeriod(Base):
+    """Période déjà facturée, ou passée sans facture pendant une suspension. L'unicité interdit de facturer deux fois."""
+
+    __tablename__ = "billing_subscription_periods"
+    __table_args__ = (Index("uq_subscription_period", "subscription_id", "position", unique=True),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    subscription_id = Column(Integer, ForeignKey("billing_subscriptions.id"), nullable=False)
+    position = Column(Integer, nullable=False)  # 0 pour la première période
+    doc_id = Column(Integer, ForeignKey("commercial_docs.id"), nullable=True)
+
+
 class ExpenseReport(Base):
     __tablename__ = "expense_reports"
 

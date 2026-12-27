@@ -6,7 +6,7 @@ Moteur Factur-X (EN 16931 / Cross Industry Invoice UN/CEFACT XML) & Réforme 202
 """
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional
 from xml.sax.saxutils import escape
 from facturx import xml_check_xsd
@@ -14,16 +14,20 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ..database import take_write_lock
 from ..models import Company, FacturXInvoice, FiscalYear, JournalEntry, SupplierOcrRule, ThirdParty
-from ..schemas import FacturXCreateRequest, FacturXImportXMLRequest, GuidedInvoiceCreate, JournalEntryCreate
-from .accounting import create_guided_invoice_entry, create_journal_entry, vat_amount
+from ..schemas import FacturXCreateRequest, FacturXImportXMLRequest, JournalEntryCreate
+from .accounting import create_journal_entry
 from .cii import CiiInvoice, CiiParty, CiiTax, InvalidInvoice, parse_cii, require_bookable
 from .company_rules import check_siren
+from .invoice_lines import DEPOSIT_ACCOUNT, SALE_ACCOUNT, InvoiceLine, RateTotal, display_rate, read_lines, total_ht, totals, vat_breakdown
 from .paf import append_audit_block
 
 logger = logging.getLogger("zlcompta.facturx")
 
 
 _GUIDELINE = "urn:cen.eu:en16931:2017"
+_TYPE_CODES = {"FACTURE": "380", "ACOMPTE": "386", "SOLDE": "380"}
+# Cadre de facturation français (BT-23) : biens, services ou mixte, puis 1 pour une facture, 4 après acompte
+_PROCESS = {"BIENS": "B", "SERVICES": "S", "MIXTE": "M"}
 _VAT_POINT = {"SERVICES": "72", "BIENS": "29"}  # exigibilité : encaissement, livraison
 
 
@@ -62,8 +66,8 @@ def _french_vat_id(siren: str) -> str:
     return f"FR{(12 + 3 * (int(siren) % 97)) % 97:02d}{siren}" if siren.isdigit() and len(siren) == 9 else ""
 
 
-def _exemption_reason(company: Company, req: FacturXCreateRequest) -> str:
-    if req.tva_rate:
+def _exemption_reason(company: Company, req: FacturXCreateRequest, breakdown: List[RateTotal]) -> str:
+    if all(t.rate for t in breakdown):
         return ""
     reason = req.tva_exemption_reason.strip()
     if not reason and req.direction == "SORTANTE" and (company.tva_regime or "").upper().startswith("FRANCHISE"):
@@ -114,14 +118,72 @@ def _notes(company: Company, req: FacturXCreateRequest) -> list[tuple[str, str]]
     return [(code, text) for code, text in notes if text]
 
 
-def _unit_price(req: FacturXCreateRequest) -> float:
-    price = round(req.amount_ht / req.quantity, 4)
-    if round(price * req.quantity, 2) != req.amount_ht:
+def _invoice_lines(req: FacturXCreateRequest) -> List[InvoiceLine]:
+    """Lignes de la facture : celles saisies, ou l'unique prestation décrite par la quantité et le montant hors taxes."""
+    if req.lines:
+        return read_lines(req.lines)
+    amount = round(req.amount_ht, 2)
+    quantity = round(req.quantity, 4)
+    if amount <= 0:
+        raise InvalidInvoice("le montant hors taxes doit être positif. Pour annuler une facture, établissez un avoir.")
+    if not 0 <= req.tva_rate < 100:
+        raise InvalidInvoice("taux de TVA invalide.")
+    if quantity <= 0:
+        raise InvalidInvoice("la quantité doit être positive.")
+    price = round(amount / quantity, 4)
+    if round(price * quantity, 2) != amount:
         raise InvalidInvoice("le montant hors taxes ne correspond pas à la quantité multipliée par un prix unitaire. Vérifiez la quantité.")
-    return price
+    return [InvoiceLine(req.description.strip(), quantity, price, req.tva_rate, amount)]
 
 
-def build_facturx_cii_xml(company: Company, req: FacturXCreateRequest, amount_tva: float, amount_ttc: float) -> str:
+def _line_xml(number: int, line: InvoiceLine) -> str:
+    return f"""
+    <ram:IncludedSupplyChainTradeLineItem>
+      <ram:AssociatedDocumentLineDocument>
+        <ram:LineID>{number}</ram:LineID>
+      </ram:AssociatedDocumentLineDocument>
+      <ram:SpecifiedTradeProduct>
+        <ram:Name>{escape(line.description)}</ram:Name>
+      </ram:SpecifiedTradeProduct>
+      <ram:SpecifiedLineTradeAgreement>
+        <ram:NetPriceProductTradePrice>
+          <ram:ChargeAmount>{line.unit_price:.4f}</ram:ChargeAmount>
+        </ram:NetPriceProductTradePrice>
+      </ram:SpecifiedLineTradeAgreement>
+      <ram:SpecifiedLineTradeDelivery>
+        <ram:BilledQuantity unitCode="C62">{line.quantity:.4f}</ram:BilledQuantity>
+      </ram:SpecifiedLineTradeDelivery>
+      <ram:SpecifiedLineTradeSettlement>
+        <ram:ApplicableTradeTax>
+          <ram:TypeCode>VAT</ram:TypeCode>
+          <ram:CategoryCode>{"S" if line.tva_rate else "E"}</ram:CategoryCode>
+          <ram:RateApplicablePercent>{line.tva_rate:.2f}</ram:RateApplicablePercent>
+        </ram:ApplicableTradeTax>
+        <ram:SpecifiedTradeSettlementLineMonetarySummation>
+          <ram:LineTotalAmount>{line.amount_ht:.2f}</ram:LineTotalAmount>
+        </ram:SpecifiedTradeSettlementLineMonetarySummation>
+      </ram:SpecifiedLineTradeSettlement>
+    </ram:IncludedSupplyChainTradeLineItem>"""
+
+
+def _tax_xml(tax: RateTotal, reason: str, vat_point: str) -> str:
+    reason_xml = f"\n        <ram:ExemptionReason>{escape(reason)}</ram:ExemptionReason>" if not tax.rate else ""
+    vat_point_xml = f"\n        <ram:DueDateTypeCode>{vat_point}</ram:DueDateTypeCode>" if vat_point and tax.rate else ""
+    return f"""
+      <ram:ApplicableTradeTax>
+        <ram:CalculatedAmount>{tax.tva:.2f}</ram:CalculatedAmount>
+        <ram:TypeCode>VAT</ram:TypeCode>{reason_xml}
+        <ram:BasisAmount>{tax.base:.2f}</ram:BasisAmount>
+        <ram:CategoryCode>{"S" if tax.rate else "E"}</ram:CategoryCode>{vat_point_xml}
+        <ram:RateApplicablePercent>{tax.rate:.2f}</ram:RateApplicablePercent>
+      </ram:ApplicableTradeTax>"""
+
+
+def _date_xml(tag: str, day, prefix: str = "udt") -> str:
+    return f'<ram:{tag}><{prefix}:DateTimeString format="102">{day.strftime("%Y%m%d")}</{prefix}:DateTimeString></ram:{tag}>'
+
+
+def build_facturx_cii_xml(company: Company, req: FacturXCreateRequest, lines: List[InvoiceLine], breakdown: List[RateTotal]) -> str:
     # Tout texte saisi est échappé : « Durand & Fils » rendrait sinon le fichier illisible
     company_siren = company.siren or ""
     ours = _Party(
@@ -133,11 +195,29 @@ def build_facturx_cii_xml(company: Company, req: FacturXCreateRequest, amount_tv
         req.counterparty_address, req.counterparty_postal_code, req.counterparty_city, req.counterparty_country,
     )
     seller, buyer = (ours, theirs) if req.direction == "SORTANTE" else (theirs, ours)
-    reason = _exemption_reason(company, req)
-    vat_category = "S" if req.tva_rate else "E"
-    reason_xml = f"\n        <ram:ExemptionReason>{escape(reason)}</ram:ExemptionReason>" if reason else ""
+    reason = _exemption_reason(company, req, breakdown)
+    amount_ht, amount_tva, amount_ttc = totals(breakdown)
     vat_point = "5" if req.tva_on_debits else _VAT_POINT.get(req.operation_category, "")
-    vat_point_xml = f"\n        <ram:DueDateTypeCode>{vat_point}</ram:DueDateTypeCode>" if vat_point and req.tva_rate else ""
+    if req.kind == "ACOMPTE" and not req.tva_on_debits:
+        vat_point = _VAT_POINT["SERVICES"]  # depuis 2023, la TVA d'un acompte est due à son encaissement, même pour des biens
+    process = _PROCESS.get(req.operation_category, "") if req.direction == "SORTANTE" else ""
+    process_xml = (
+        f"""
+    <ram:BusinessProcessSpecifiedDocumentContextParameter>
+      <ram:ID>{process}{4 if req.kind == "SOLDE" else 1}</ram:ID>
+    </ram:BusinessProcessSpecifiedDocumentContextParameter>"""
+        if process
+        else ""
+    )
+    period_xml = (
+        f"\n      <ram:BillingSpecifiedPeriod>{_date_xml('StartDateTime', req.period_start)}{_date_xml('EndDateTime', req.period_end)}</ram:BillingSpecifiedPeriod>"
+        if req.period_start and req.period_end
+        else ""
+    )
+    previous_xml = "".join(
+        f"\n      <ram:InvoiceReferencedDocument>{_tag('IssuerAssignedID', p.number)}{_date_xml('FormattedIssueDateTime', p.issue_date, 'qdt')}</ram:InvoiceReferencedDocument>"
+        for p in req.previous_invoices
+    )
     notes_xml = "".join(
         f"\n    <ram:IncludedNote>{_tag('Content', text)}{_tag('SubjectCode', code)}</ram:IncludedNote>" for code, text in _notes(company, req)
     )
@@ -145,80 +225,47 @@ def build_facturx_cii_xml(company: Company, req: FacturXCreateRequest, amount_tv
         "<ram:ApplicableHeaderTradeDelivery><ram:ActualDeliverySupplyChainEvent><ram:OccurrenceDateTime>"
         f'<udt:DateTimeString format="102">{(req.delivery_date or req.issue_date).strftime("%Y%m%d")}</udt:DateTimeString>'
         "</ram:OccurrenceDateTime></ram:ActualDeliverySupplyChainEvent></ram:ApplicableHeaderTradeDelivery>"
-        if req.direction == "SORTANTE" or req.delivery_date
+        if (req.direction == "SORTANTE" and not period_xml and req.kind != "ACOMPTE") or req.delivery_date
         else "<ram:ApplicableHeaderTradeDelivery/>"
     )
-    designation = req.description or f"Facture {req.invoice_number}"
 
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
                           xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
+                          xmlns:qdt="urn:un:unece:uncefact:data:standard:QualifiedDataType:100"
                           xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
-  <rsm:ExchangedDocumentContext>
+  <rsm:ExchangedDocumentContext>{process_xml}
     <ram:GuidelineSpecifiedDocumentContextParameter>
       <ram:ID>{_GUIDELINE}</ram:ID>
     </ram:GuidelineSpecifiedDocumentContextParameter>
   </rsm:ExchangedDocumentContext>
   <rsm:ExchangedDocument>
     <ram:ID>{escape(req.invoice_number)}</ram:ID>
-    <ram:TypeCode>380</ram:TypeCode>
+    <ram:TypeCode>{_TYPE_CODES[req.kind]}</ram:TypeCode>
     <ram:IssueDateTime>
       <udt:DateTimeString format="102">{req.issue_date.strftime('%Y%m%d')}</udt:DateTimeString>
     </ram:IssueDateTime>{notes_xml}
   </rsm:ExchangedDocument>
-  <rsm:SupplyChainTradeTransaction>
-    <ram:IncludedSupplyChainTradeLineItem>
-      <ram:AssociatedDocumentLineDocument>
-        <ram:LineID>1</ram:LineID>
-      </ram:AssociatedDocumentLineDocument>
-      <ram:SpecifiedTradeProduct>
-        <ram:Name>{escape(designation)}</ram:Name>
-      </ram:SpecifiedTradeProduct>
-      <ram:SpecifiedLineTradeAgreement>
-        <ram:NetPriceProductTradePrice>
-          <ram:ChargeAmount>{_unit_price(req):.4f}</ram:ChargeAmount>
-        </ram:NetPriceProductTradePrice>
-      </ram:SpecifiedLineTradeAgreement>
-      <ram:SpecifiedLineTradeDelivery>
-        <ram:BilledQuantity unitCode="C62">{req.quantity:.4f}</ram:BilledQuantity>
-      </ram:SpecifiedLineTradeDelivery>
-      <ram:SpecifiedLineTradeSettlement>
-        <ram:ApplicableTradeTax>
-          <ram:TypeCode>VAT</ram:TypeCode>
-          <ram:CategoryCode>{vat_category}</ram:CategoryCode>
-          <ram:RateApplicablePercent>{req.tva_rate:.2f}</ram:RateApplicablePercent>
-        </ram:ApplicableTradeTax>
-        <ram:SpecifiedTradeSettlementLineMonetarySummation>
-          <ram:LineTotalAmount>{req.amount_ht:.2f}</ram:LineTotalAmount>
-        </ram:SpecifiedTradeSettlementLineMonetarySummation>
-      </ram:SpecifiedLineTradeSettlement>
-    </ram:IncludedSupplyChainTradeLineItem>
+  <rsm:SupplyChainTradeTransaction>{"".join(_line_xml(i, line) for i, line in enumerate(lines, start=1))}
     <ram:ApplicableHeaderTradeAgreement>
       {_party_xml("SellerTradeParty", seller)}
       {_party_xml("BuyerTradeParty", buyer)}
     </ram:ApplicableHeaderTradeAgreement>
     {delivery_xml}
     <ram:ApplicableHeaderTradeSettlement>
-      <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
-      <ram:ApplicableTradeTax>
-        <ram:CalculatedAmount>{amount_tva:.2f}</ram:CalculatedAmount>
-        <ram:TypeCode>VAT</ram:TypeCode>{reason_xml}
-        <ram:BasisAmount>{req.amount_ht:.2f}</ram:BasisAmount>
-        <ram:CategoryCode>{vat_category}</ram:CategoryCode>{vat_point_xml}
-        <ram:RateApplicablePercent>{req.tva_rate:.2f}</ram:RateApplicablePercent>
-      </ram:ApplicableTradeTax>
+      <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>{"".join(_tax_xml(t, reason, vat_point) for t in breakdown)}{period_xml}
       <ram:SpecifiedTradePaymentTerms>
         <ram:DueDateDateTime>
           <udt:DateTimeString format="102">{req.due_date.strftime('%Y%m%d')}</udt:DateTimeString>
         </ram:DueDateDateTime>
       </ram:SpecifiedTradePaymentTerms>
       <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
-        <ram:LineTotalAmount>{req.amount_ht:.2f}</ram:LineTotalAmount>
-        <ram:TaxBasisTotalAmount>{req.amount_ht:.2f}</ram:TaxBasisTotalAmount>
+        <ram:LineTotalAmount>{amount_ht:.2f}</ram:LineTotalAmount>
+        <ram:TaxBasisTotalAmount>{amount_ht:.2f}</ram:TaxBasisTotalAmount>
         <ram:TaxTotalAmount currencyID="EUR">{amount_tva:.2f}</ram:TaxTotalAmount>
         <ram:GrandTotalAmount>{amount_ttc:.2f}</ram:GrandTotalAmount>
         <ram:DuePayableAmount>{amount_ttc:.2f}</ram:DuePayableAmount>
-      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>{previous_xml}
     </ram:ApplicableHeaderTradeSettlement>
   </rsm:SupplyChainTradeTransaction>
 </rsm:CrossIndustryInvoice>"""
@@ -242,31 +289,72 @@ def _refuse_missing_mentions(company: Company, req: FacturXCreateRequest) -> Non
         raise InvalidInvoice(f"complétez l'adresse de {req.counterparty_name} (rue, code postal, ville) : elle est obligatoire sur une facture.")
 
 
-def _checked_request(db: Session, company: Company, req: FacturXCreateRequest) -> FacturXCreateRequest:
+def _checked_request(db: Session, company: Company, req: FacturXCreateRequest, lines: List[InvoiceLine]) -> FacturXCreateRequest:
     number, name = req.invoice_number.strip(), req.counterparty_name.strip()
     if not number or not name:
         raise InvalidInvoice("le numéro et le nom du tiers sont obligatoires.")
     if req.direction not in ("SORTANTE", "ENTRANTE") or req.profile != "EN16931":
         raise InvalidInvoice("sens ou profil inconnu.")
-    if req.amount_ht <= 0:
-        raise InvalidInvoice("le montant hors taxes doit être positif. Pour annuler une facture, établissez un avoir.")
-    if not 0 <= req.tva_rate < 100:
-        raise InvalidInvoice("taux de TVA invalide.")
+    if req.period_start and req.period_end and req.period_end < req.period_start:
+        raise InvalidInvoice("la fin de la période précède son début.")
     if req.due_date < req.issue_date:
         raise InvalidInvoice("l'échéance précède la date de facture.")
     siren = check_siren(req.counterparty_siren[:9]) if req.counterparty_siren.strip() else ""
     _refuse_duplicate(db, company.id, req.direction, number, CiiParty(name=name, siren=siren))
     street, postal_code, city = _split_address(req.counterparty_address, req.counterparty_postal_code, req.counterparty_city)
     req = req.model_copy(update={
-        "invoice_number": number, "counterparty_name": name, "counterparty_siren": siren, "amount_ht": round(req.amount_ht, 2),
-        "quantity": round(req.quantity, 4), "description": req.description.strip(),
+        "invoice_number": number, "counterparty_name": name, "counterparty_siren": siren,
+        "description": req.description.strip() or (lines[0].description if req.lines else ""),
         "counterparty_address": street, "counterparty_postal_code": postal_code, "counterparty_city": city,
     })
-    if req.quantity <= 0:
-        raise InvalidInvoice("la quantité doit être positive.")
     if req.direction == "SORTANTE":
         _refuse_missing_mentions(company, req)
     return req
+
+
+def _book_invoice(db: Session, company_id: int, req: FacturXCreateRequest, lines: List[InvoiceLine], breakdown: List[RateTotal], ttc: float) -> JournalEntry:
+    """Écriture validée : une ligne de vente ou d'achat par compte et par taux, une ligne de TVA par taux."""
+    sale = req.direction == "SORTANTE"
+    text = (req.description or f"Factur-X {req.profile} ({req.operation_category})")[:150]
+    name = req.counterparty_name
+
+    def line(account: str, amount: float, on_debit: bool, label: str, **extra) -> dict:
+        on_debit = on_debit != (amount < 0)  # un acompte déduit se passe du côté opposé à la vente
+        return {"account_num": account, "line_label": label[:250], "debit": abs(amount) if on_debit else 0.0, "credit": 0.0 if on_debit else abs(amount), **extra}
+
+    default_account = (DEPOSIT_ACCOUNT if req.kind == "ACOMPTE" else SALE_ACCOUNT) if sale else "607000"
+    groups: dict = {}
+    for item in lines:
+        groups.setdefault(((item.account_num if sale else "") or default_account, item.tva_rate), []).append(item)
+    entry_lines = [
+        line(account, total_ht(items), not sale, text if len(groups) == 1 else (items[0].description if len(items) == 1 else text), tva_rate=rate)
+        for (account, rate), items in groups.items()
+    ]
+    entry_lines += [
+        line("445710" if sale else "445660", t.tva, not sale, f"TVA {'collectée ' if sale else ''}{t.rate}% — {text}", tva_rate=t.rate) for t in breakdown
+    ]
+    prefix, role = ("C", "Client") if sale else ("F", "Fournisseur")
+    party = line(
+        "411000" if sale else "401000", ttc, sale, f"{role} {name} — {req.invoice_number}",
+        comp_aux_num=f"{prefix}-{name[:6].upper().replace(' ', '')}", comp_aux_lib=name,
+    )
+    entry_lines = [party, *entry_lines] if sale else [*entry_lines, party]
+    return create_journal_entry(
+        db,
+        company_id,
+        JournalEntryCreate(
+            fiscal_year_id=req.fiscal_year_id,
+            journal_code="VE" if sale else "AC",
+            ecriture_date=req.issue_date,
+            piece_ref=req.invoice_number,
+            piece_date=req.issue_date,
+            label=f"{name} — {text}",
+            validate_immediately=True,
+            source="FACTURX",
+            lines=[l for l in entry_lines if l["debit"] or l["credit"]],
+        ),
+        commit=False,
+    )
 
 
 def create_facturx_invoice(db: Session, company_id: int, req: FacturXCreateRequest, *, commit: bool = True) -> FacturXInvoice:
@@ -274,37 +362,22 @@ def create_facturx_invoice(db: Session, company_id: int, req: FacturXCreateReque
     # Un double clic ne doit pas enregistrer la facture deux fois : verrou gardé jusqu'à l'enregistrement final
     take_write_lock(db, company_id)
     company = db.query(Company).filter(Company.id == company_id).first()
-    req = _checked_request(db, company, req)
-    amount_tva = vat_amount(req.amount_ht, req.tva_rate)
-    amount_ttc = round(req.amount_ht + amount_tva, 2)
-    xml_payload = build_facturx_cii_xml(company, req, amount_tva, amount_ttc)
+    lines = _invoice_lines(req)
+    breakdown = vat_breakdown(lines)
+    amount_ht, amount_tva, amount_ttc = totals(breakdown)
+    if amount_ht < 0 or (amount_ht == 0 and req.kind != "SOLDE"):  # un acompte de 100 % laisse un solde nul
+        raise InvalidInvoice("le montant hors taxes doit être positif. Pour annuler une facture, établissez un avoir.")
+    req = _checked_request(db, company, req, lines)
+    if not lines[0].description:  # achat saisi sans désignation
+        lines = [replace(lines[0], description=f"Facture {req.invoice_number}")]
+    xml_payload = build_facturx_cii_xml(company, req, lines, breakdown)
     try:
         xml_check_xsd(xml_payload.encode("utf-8"), flavor="factur-x", level="en16931")
     except Exception as exc:
         logger.error("Factur-X %s hors schéma EN 16931 : %s", req.invoice_number, exc)
         raise InvalidInvoice("le fichier produit ne respecte pas le schéma officiel. Rien n'a été enregistré.") from None
 
-    linked_entry_id = None
-    if req.auto_book:
-        entry = create_guided_invoice_entry(
-            db,
-            company_id,
-            GuidedInvoiceCreate(
-                fiscal_year_id=req.fiscal_year_id,
-                operation_type="VENTE" if req.direction == "SORTANTE" else "ACHAT",
-                ecriture_date=req.issue_date,
-                piece_ref=req.invoice_number,
-                counterparty_name=req.counterparty_name,
-                description=(req.description or f"Factur-X {req.profile} ({req.operation_category})")[:150],
-                base_account="706000" if req.direction == "SORTANTE" else "607000",
-                amount_ht=req.amount_ht,
-                tva_rate=req.tva_rate,
-                validate_immediately=True,
-            ),
-            commit=False,
-        )
-        entry.source = "FACTURX"
-        linked_entry_id = entry.id
+    linked_entry_id = _book_invoice(db, company_id, req, lines, breakdown, amount_ttc).id if req.auto_book else None
 
     inv = FacturXInvoice(
         company_id=company_id,
@@ -317,8 +390,8 @@ def create_facturx_invoice(db: Session, company_id: int, req: FacturXCreateReque
         counterparty_siren=req.counterparty_siren,
         operation_category=req.operation_category,
         tva_on_debits=req.tva_on_debits,
-        amount_ht=req.amount_ht,
-        tva_rate=req.tva_rate,
+        amount_ht=amount_ht,
+        tva_rate=display_rate(breakdown),
         amount_tva=amount_tva,
         amount_ttc=amount_ttc,
         profile=req.profile,

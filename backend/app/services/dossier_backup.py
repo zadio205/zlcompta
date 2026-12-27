@@ -98,6 +98,10 @@ DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
             "linked_entry_id": "journal_entries",
         },
     ),
+    TableSpec("commercial_doc_lines", fk_map={"doc_id": "commercial_docs"}),
+    TableSpec("commercial_doc_links", fk_map={"doc_id": "commercial_docs", "quote_id": "commercial_docs"}),
+    TableSpec("billing_subscriptions", fk_map={"third_party_id": "third_parties"}),
+    TableSpec("billing_subscription_periods", fk_map={"subscription_id": "billing_subscriptions", "doc_id": "commercial_docs"}),
     TableSpec(
         "expense_reports",
         fk_map={"fiscal_year_id": "fiscal_years", "linked_entry_id": "journal_entries"},

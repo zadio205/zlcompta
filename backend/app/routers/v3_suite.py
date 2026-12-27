@@ -15,12 +15,14 @@ from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
+from pydantic import Field
 from sqlalchemy.orm import Session, lazyload
 from ..actor import current_actor_name
 from ..auth.context import current_user, require_expert_comptable
 from ..database import get_db
 from ..models import (
     AnalyticAllocation,
+    BillingSubscription,
     BudgetLine,
     CommercialDoc,
     Company,
@@ -34,14 +36,15 @@ from ..models import (
     SupplierOcrRule,
     ThirdParty,
 )
-from ..schemas import ApiModel
+from ..schemas import ApiModel, InvoiceLineIn
 from ..services.crm_billing import (
     compute_aged_balance,
-    ensure_doc_number_free,
-    next_doc_number,
     convert_quote_to_invoice,
     create_credit_note_from_invoice,
+    create_deposit_invoice,
+    create_document,
     lookup_siren_insee,
+    serialize_documents,
 )
 from ..services.ged_ocr import (
     GED_DIR,
@@ -1505,8 +1508,17 @@ class CommercialDocReq(ApiModel):
     issue_date: date
     due_date: date
     description: str
-    amount_ht: float
+    # Une seule ligne : montant et taux. Plusieurs : `lines`, qui les remplace
+    amount_ht: float = 0.0
     tva_rate: float = 20.0
+    lines: List[InvoiceLineIn] = Field(default_factory=list, max_length=500)
+    tva_exemption_reason: str = ""
+
+
+class DepositReq(ApiModel):
+    percent: Optional[float] = Field(default=None, gt=0, le=100)
+    amount_ht: Optional[float] = Field(default=None, gt=0)
+    tva_exemption_reason: str = ""
 
 
 @router.get("/v3/insee/lookup")
@@ -1525,6 +1537,7 @@ def api_get_crm(company_id: int, fiscal_year_id: int = Query(...), db: Session =
     )
     party_map = {p.id: p.name for p in parties}
     aged = compute_aged_balance(db, company_id, fiscal_year_id)
+    details = serialize_documents(db, company_id, docs)
 
     # Agrégats rapides par tiers (CA facturé TTC + encours non payé)
     docs_by_party: dict = {}
@@ -1560,8 +1573,11 @@ def api_get_crm(company_id: int, fiscal_year_id: int = Query(...), db: Session =
                 "status": d.status,
                 "description": d.description,
                 "amount_ht": d.amount_ht,
+                "tva_rate": d.tva_rate,
+                "amount_tva": d.amount_tva,
                 "amount_ttc": d.amount_ttc,
                 "reminder_count": d.reminder_count,
+                **details[d.id],
             }
             for d in docs
         ],
@@ -1705,6 +1721,8 @@ def api_delete_party(company_id: int, party_id: int, db: Session = Depends(get_d
             status_code=400,
             detail=f"Suppression impossible : {linked} document(s) commerciaux liés. Passez la fiche en statut ARCHIVE.",
         )
+    if db.query(BillingSubscription.id).filter(BillingSubscription.third_party_id == party_id).first():
+        raise HTTPException(status_code=400, detail="Suppression impossible : ce client a un abonnement. Supprimez-le ou mettez-y fin d'abord.")
     db.delete(party)
     db.commit()
     return {"deleted": True, "id": party_id}
@@ -1712,18 +1730,15 @@ def api_delete_party(company_id: int, party_id: int, db: Session = Depends(get_d
 
 @router.post("/companies/{company_id}/v3/crm/documents")
 def api_create_doc(company_id: int, payload: CommercialDocReq, db: Session = Depends(get_db)):
-    tva = round(payload.amount_ht * (payload.tva_rate / 100.0), 2)
-    ttc = round(payload.amount_ht + tva, 2)
-    if payload.doc_type not in ("DEVIS", "FACTURE"):
-        raise HTTPException(status_code=400, detail="Type de document inconnu : DEVIS ou FACTURE.")
-    data = payload.model_dump()
-    data["doc_number"] = payload.doc_number.strip() or next_doc_number(db, company_id, payload.doc_type, payload.issue_date)
-    ensure_doc_number_free(db, company_id, payload.doc_type, data["doc_number"])
-    d = CommercialDoc(company_id=company_id, amount_tva=tva, amount_ttc=ttc, **data)
-    db.add(d)
-    db.commit()
-    db.refresh(d)
+    data = payload.model_dump(exclude={"lines", "amount_ht", "tva_rate"})
+    lines = payload.lines or [InvoiceLineIn(description=payload.description, unit_price=payload.amount_ht, tva_rate=payload.tva_rate)]
+    d = create_document(db, company_id, lines=lines, **data)
     return {"id": d.id, "doc_number": d.doc_number, "amount_ttc": d.amount_ttc}
+
+
+@router.post("/companies/{company_id}/v3/crm/documents/{doc_id}/deposit")
+def api_deposit_invoice(company_id: int, doc_id: int, payload: DepositReq, db: Session = Depends(get_db)):
+    return create_deposit_invoice(db, company_id, doc_id, **payload.model_dump())
 
 
 @router.post("/companies/{company_id}/v3/crm/documents/{doc_id}/convert")

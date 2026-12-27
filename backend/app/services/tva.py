@@ -146,7 +146,14 @@ def _is_cutoff(lines) -> bool:
     return any(l.account_num.startswith(("418", "487")) for l in lines)
 
 
+def is_taxed_deposit(line: EntryLine) -> bool:
+    """Acompte facturé avec sa TVA (4191) : base imposable à sa facturation, puis en moins sur la facture de solde."""
+    return line.account_num.startswith("4191") and float(line.tva_rate or 0.0) > 0
+
+
 def _is_taxable_revenue(line: EntryLine) -> bool:
+    if is_taxed_deposit(line):
+        return True
     if line.account_num.startswith("70"):
         return True
     # Autres produits (cession d'immobilisation, loyers...) : seulement si la ligne porte un taux
