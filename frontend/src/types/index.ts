@@ -946,6 +946,50 @@ export interface LegalOverviewRow {
   next: LegalDeadline | null
 }
 
+/** Colonne absente du fichier, ou cellules vides : la valeur mise à la place. */
+export interface AddedValue {
+  role: string
+  name: string
+  absent: boolean
+  lines: number
+  value: string
+  kind: 'date' | 'text' | 'number' | 'choice' | 'journal' | 'info'
+  note?: string
+  required?: boolean
+  choices?: string[]
+}
+
+export interface FileImportOptions {
+  sheet?: number
+  header_row?: number
+  columns?: Record<string, number>
+  cuts?: number[]
+  cents?: boolean
+  defaults?: Record<string, string>
+}
+
+export interface FileImportPreview {
+  sheets: string[]
+  sheet: number
+  header_row: number
+  fields: { role: string; name: string }[]
+  columns: Record<string, number>
+  recognised: boolean
+  guessed: boolean
+  cuts: number[]
+  raw_lines: string[]
+  sample: string[][]
+  defaults: AddedValue[]
+  table: { role: string; name: string }[]
+  rows: { line: number; added: string[]; duplicate: boolean; values: Record<string, string | number> }[]
+  count: number
+  duplicates: number
+  total: number
+  warnings: string[]
+  problems: string[]
+  problems_count: number
+}
+
 export type PayrollColumn = 'account' | 'account_label' | 'date' | 'journal' | 'piece' | 'entry_num' | 'label' | 'debit' | 'credit' | 'amount' | 'sense' | 'aux' | 'aux_label' | 'analytic'
 
 export interface PayrollFileOptions {
@@ -959,6 +1003,8 @@ export interface PayrollFileOptions {
   accounts?: Record<string, string>
   create_accounts?: boolean
   one_line_per_account?: boolean
+  label?: string
+  piece_ref?: string
 }
 
 export interface PayrollFilePreview {
@@ -975,6 +1021,7 @@ export interface PayrollFilePreview {
   journals: { code: string; label: string }[]
   journal_code: string
   needs_date: boolean
+  defaults: AddedValue[]
   accounts: { source: string; target: string; file_label: string; label: string; exists: boolean; note: string; debit: number; credit: number }[]
   entries: {
     date: string

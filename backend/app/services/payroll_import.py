@@ -104,15 +104,17 @@ class PayrollFileOptions(ApiModel):
     accounts: Dict[str, str] = {}  # compte du fichier -> compte du dossier
     create_accounts: bool = False
     one_line_per_account: bool = False
+    label: str = ""  # libellé et pièce, quand le fichier n'en donne pas
+    piece_ref: str = ""
 
 
-def _title(cell: Any) -> str:
+def title_of(cell: Any) -> str:
     text = unicodedata.normalize("NFKD", str(cell if cell is not None else ""))
     text = "".join(c for c in text if not unicodedata.combining(c)).lower()
     return re.sub(r"[^a-z0-9]+", " ", text).strip()
 
 
-def _text(cell: Any) -> str:
+def text_of(cell: Any) -> str:
     if cell is None:
         return ""
     if isinstance(cell, float) and cell.is_integer():  # Excel rend 641100 sous la forme 641100.0
@@ -125,19 +127,19 @@ def _text(cell: Any) -> str:
 
 
 # === LECTURE DU FICHIER ===
-def _find_columns(row: List[Any]) -> Dict[str, int]:
+def find_columns(row: List[Any], known: Dict[str, Tuple[str, ...]] = TITLES, loose: tuple = _LOOSE_TITLES, excluded=_NOT_A_COLUMN) -> Dict[str, int]:
     titles: Dict[str, int] = {}
     for index, cell in enumerate(row):
-        titles.setdefault(_title(cell), index)
+        titles.setdefault(title_of(cell), index)
     found, used = {}, set()
-    for role, names in TITLES.items():
+    for role, names in known.items():
         index = next((titles[n] for n in names if n in titles and titles[n] not in used), None)
         if index is not None:
             found[role] = index
             used.add(index)
-    for role, pattern in _LOOSE_TITLES:
+    for role, pattern in loose:
         if role not in found:
-            index = next((i for t, i in titles.items() if i not in used and pattern.fullmatch(t) and not _NOT_A_COLUMN.search(t)), None)
+            index = next((i for t, i in titles.items() if i not in used and pattern.fullmatch(t) and not excluded.search(t)), None)
             if index is not None:
                 found[role] = index
                 used.add(index)
@@ -150,7 +152,7 @@ def _is_complete(columns: Dict[str, int]) -> bool:
 
 def _find_header(rows: List[List[Any]]) -> Tuple[int, Dict[str, int]]:
     for index, row in enumerate(rows[:HEADER_SEARCH_ROWS]):
-        columns = _find_columns(row)
+        columns = find_columns(row)
         if _is_complete(columns):
             return index, columns
     return -1, {}
@@ -247,7 +249,7 @@ def _ciel_rows(lines: List[str]) -> Optional[FixedWidth]:
     return rows
 
 
-def _cut(lines: List[str], cuts: List[int]) -> FixedWidth:
+def cut_lines(lines: List[str], cuts: List[int]) -> FixedWidth:
     starts = sorted({max(1, c) for c in cuts})[:100] or [1]
     ends = [*(c - 1 for c in starts[1:]), None]
     rows = FixedWidth([l[a - 1:b].strip() for a, b in zip(starts, ends)] if l.strip() else [] for l in lines)
@@ -255,7 +257,7 @@ def _cut(lines: List[str], cuts: List[int]) -> FixedWidth:
     return rows
 
 
-def _blank_cuts(lines: List[str], gap: int = 1) -> List[int]:
+def blank_cuts(lines: List[str], gap: int = 1) -> List[int]:
     """Début des colonnes d'un texte aligné : là où finit un blanc commun à toutes les lignes, large d'au moins `gap`."""
     filled = [l for l in lines[:2000] if l.strip()]  # le découpage est ensuite vérifié sur tout le fichier
     width = max((len(l) for l in filled), default=0)
@@ -276,7 +278,7 @@ _ACCOUNT_CELL = re.compile(r"[4-7]\d{2}[0-9A-Za-z]{0,17}")
 
 def _shows_accounts(rows: List[List[Any]]) -> bool:
     width = max((len(r) for r in rows), default=0)
-    return any(all(i < len(r) and _ACCOUNT_CELL.fullmatch(_text(r[i])) for r in rows) for i in range(width))
+    return any(all(i < len(r) and _ACCOUNT_CELL.fullmatch(text_of(r[i])) for r in rows) for i in range(width))
 
 
 def _guess_in(rows: List[List[Any]]) -> Dict[str, int]:
@@ -285,7 +287,7 @@ def _guess_in(rows: List[List[Any]]) -> Dict[str, int]:
     l'ensemble ; dans le doute, rien n'est proposé.
     """
     width = max(len(r) for r in rows)
-    cells = [[_text(r[i]) if i < len(r) else "" for r in rows] for i in range(width)]
+    cells = [[text_of(r[i]) if i < len(r) else "" for r in rows] for i in range(width)]
 
     def is_day(value: str) -> bool:
         try:
@@ -301,7 +303,7 @@ def _guess_in(rows: List[List[Any]]) -> Dict[str, int]:
     day = next((i for i, c in enumerate(cells) if i != account and all(is_day(v) for v in c)), None)
     if day is not None:
         columns["date"] = day
-    sense = next((i for i, c in enumerate(cells) if {_SENSES.get(_title(v) or v) for v in c} == {1, -1}), None)
+    sense = next((i for i, c in enumerate(cells) if {_SENSES.get(title_of(v) or v) for v in c} == {1, -1}), None)
     amounts = {i: a for i in range(width) if i not in (account, day, sense) and (a := _amounts_of(rows, i))}
     with_cents = {i: a for i, a in amounts.items() if any(re.search(r"[.,]\d{1,2}\D*$", v) for v in cells[i])}
     amounts = with_cents or amounts  # un numéro de ligne ou d'écriture n'a pas de centimes
@@ -320,7 +322,7 @@ def _guess_in(rows: List[List[Any]]) -> Dict[str, int]:
                     found.append(({"debit": j, "credit": i}, [-v for v in signed]))
     for i, values in amounts.items():
         if sense is not None:
-            signed = [_SENSES[_title(v) or v] * n for v, n in zip(cells[sense], values)]
+            signed = [_SENSES[title_of(v) or v] * n for v, n in zip(cells[sense], values)]
             if not sum(signed):
                 found.append(({"sense": sense, "amount": i}, signed))
         elif not sum(values):
@@ -337,7 +339,7 @@ def _guess_in(rows: List[List[Any]]) -> Dict[str, int]:
 
 def _guess_columns(rows: List[List[Any]]) -> Tuple[int, Dict[str, int]]:
     """Rang de la dernière ligne avant les écritures (-1 si aucune) et colonnes déduites du contenu."""
-    useful = [any(_text(c) for c in r) and not any(isinstance(c, str) and "total" in c.lower() and "total" in _title(c).split() for c in r) for r in rows]
+    useful = [any(text_of(c) for c in r) and not any(isinstance(c, str) and "total" in c.lower() and "total" in title_of(c).split() for c in r) for r in rows]
     for start in range(min(10, len(rows))):
         body = [r for r, keep in zip(rows[start:], useful[start:]) if keep]
         if len(body) < 2 or not _shows_accounts(body[:max(2, min(50, len(body) - 3))]):
@@ -359,13 +361,18 @@ def _is_sound(rows: List[List[Any]]) -> bool:
     return bool(read["lines"]) and not read["problems"] and not _gap(read["lines"])
 
 
-def _text_rows(raw: bytes, cuts: Optional[List[int]]) -> List[List[Any]]:
+def decode_text(raw: bytes) -> str:
     text = raw.decode("utf-16", errors="replace") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else decode_fec_bytes(raw)
     if "\x00" in text:
         raise HTTPException(status_code=400, detail="Ce fichier n'est ni un tableur ni un fichier texte lisible.")
+    return text.lstrip("\ufeff")
+
+
+def _text_rows(raw: bytes, cuts: Optional[List[int]]) -> List[List[Any]]:
+    text = decode_text(raw)
     lines = re.split(r"\r\n|\r|\n", text)
     if cuts:
-        return _cut(lines, cuts)
+        return cut_lines(lines, cuts)
     fixed = _quadra_rows(lines) or _pnm_rows(lines) or _ciel_rows(lines)
     if fixed:
         return fixed
@@ -380,10 +387,10 @@ def _text_rows(raw: bytes, cuts: Optional[List[int]]) -> List[List[Any]]:
     aligned, tried = [], set()
     for gap in (2, 1):
         for start in range(6):
-            found = tuple(_blank_cuts(lines[start:], gap))
+            found = tuple(blank_cuts(lines[start:], gap))
             if len(found) > 2 and found not in tried:
                 tried.add(found)
-                rows = _cut(lines, list(found))
+                rows = cut_lines(lines, list(found))
                 if _is_sound(rows):
                     aligned.append(rows)
     for understand in (_find_header, _guess_columns):
@@ -391,7 +398,7 @@ def _text_rows(raw: bytes, cuts: Optional[List[int]]) -> List[List[Any]]:
             if understand(rows)[1]:
                 return rows
     widest = max(readings, key=lambda rows: max((len(r) for r in rows), default=0), default=[])
-    return widest if max((len(r) for r in widest), default=0) > 1 else _cut(lines, _blank_cuts(lines))
+    return widest if max((len(r) for r in widest), default=0) > 1 else cut_lines(lines, blank_cuts(lines))
 
 
 def _xls_cell(cell, datemode: int) -> Any:
@@ -403,7 +410,7 @@ def _xls_cell(cell, datemode: int) -> Any:
     return None if cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK, xlrd.XL_CELL_ERROR) else cell.value
 
 
-def read_sheets(raw: bytes, cuts: Optional[List[int]] = None) -> List[Tuple[str, List[List[Any]]]]:
+def read_sheets(raw: bytes, cuts: Optional[List[int]] = None, text_rows=_text_rows) -> List[Tuple[str, List[List[Any]]]]:
     """Feuilles non vides du fichier. Le contenu fait foi, pas l'extension : un « .xls » est souvent du texte."""
     try:
         if raw[:4] == b"\xd0\xcf\x11\xe0":  # ancien Excel, celui que produisent les modèles d'export de Silae
@@ -418,12 +425,12 @@ def read_sheets(raw: bytes, cuts: Optional[List[int]] = None) -> List[Tuple[str,
         elif raw.lstrip(b"\xef\xbb\xbf \r\n\t")[:1] == b"<":
             raise HTTPException(status_code=400, detail="Ce fichier est une page web ou du XML. Ouvrez-le dans Excel et enregistrez-le en .xlsx.")
         else:
-            sheets = [("", _text_rows(raw, cuts))]
+            sheets = [("", text_rows(raw, cuts))]
     except HTTPException:
         raise
     except Exception as exc:  # fichier abîmé ou protégé : les bibliothèques lèvent des erreurs très diverses
         raise HTTPException(status_code=400, detail="Classeur illisible : il est abîmé ou protégé par un mot de passe.") from exc
-    sheets = [(name, rows) for name, rows in sheets if any(_text(c) for r in rows for c in r)]
+    sheets = [(name, rows) for name, rows in sheets if any(text_of(c) for r in rows for c in r)]
     if not sheets:
         raise HTTPException(status_code=400, detail="Le fichier est vide.")
     return sheets
@@ -440,7 +447,7 @@ def parse_amount(cell: Any) -> Decimal:
         if not value.is_finite():
             raise ValueError
         return value.quantize(Decimal("0.01"))
-    text = re.sub(r"[\s€'’]|EUR", "", str(cell), flags=re.I)
+    text = re.sub(r"[\s€'’]|EUR", "", str(cell).replace("\u2212", "-"), flags=re.I)
     if text in ("", "-"):
         return Decimal(0)
     negative = text[0] == "-" or text[-1] == "-" or (text[0] == "(" and text[-1] == ")")
@@ -468,16 +475,18 @@ def parse_date(cell: Any) -> Optional[date]:
         return cell.date()
     if isinstance(cell, date):
         return cell
-    text = _text(cell)
+    text = text_of(cell)
     if not text:
         return None
     if isinstance(cell, (int, float)) and 36526 <= cell < 73051:  # date d'Excel restée au format nombre
         return date(1899, 12, 30) + timedelta(days=int(cell))
-    text = text.split(" ")[0].split("T")[0]
+    text, _space, time = text.replace("T", " ", 1).partition(" ")
+    if time and not re.fullmatch(r"[\d:.,h+ -]+(Z|UTC|GMT|CET)?", time):  # une date suivie d'un libellé n'est pas une colonne de dates
+        raise ValueError
     for pattern, order in (
         (r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", "ymd"),
         (r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})", "dmy"),
-        (r"(20\d{2})(0[1-9]|1[0-2])(\d{2})", "ymd"),
+        (r"((?:19|20)\d{2})(0[1-9]|1[0-2])(\d{2})", "ymd"),
         (r"(\d{2})(\d{2})(\d{4}|\d{2})", "dmy"),
     ):
         match = re.fullmatch(pattern, text)
@@ -492,7 +501,7 @@ def _line_amounts(cell, columns: Dict[str, int], cents: bool) -> Tuple[Decimal, 
         debit, credit = parse_amount(cell("debit")), parse_amount(cell("credit"))
     else:
         amount = parse_amount(cell("amount"))
-        sense = _title(cell("sense")) or _text(cell("sense"))
+        sense = title_of(cell("sense")) or text_of(cell("sense"))
         if "sense" in columns and amount:
             if sense not in _SENSES:
                 raise ValueError
@@ -510,18 +519,18 @@ def _read_lines(rows: List[List[Any]], first: int, columns: Dict[str, int], opti
     lines, problems = [], []
     totals = undated = 0
     for number, row in enumerate(rows[first:], start=first + (rows.first_line if isinstance(rows, FixedWidth) else 1)):
-        if not any(_text(c) for c in row):
+        if not any(text_of(c) for c in row):
             continue
 
         def cell(role: str) -> Any:
             index = columns.get(role)
             return row[index] if index is not None and 0 <= index < len(row) else None
 
-        account = re.sub(r"[\s.]", "", _text(cell("account")))
-        if _title(account).startswith(("total", "soustotal", "sous total")):
+        account = re.sub(r"[\s.]", "", text_of(cell("account")))
+        if title_of(account).startswith(("total", "soustotal", "sous total")):
             totals += 1
             continue
-        if _title(cell("account")) in TITLES["account"]:  # titres répétés en haut de page
+        if title_of(cell("account")) in TITLES["account"]:  # titres répétés en haut de page
             continue
         try:
             debit, credit = _line_amounts(cell, columns, options.cents)
@@ -529,7 +538,7 @@ def _read_lines(rows: List[List[Any]], first: int, columns: Dict[str, int], opti
             problems.append(f"Ligne {number} : montant ou sens illisible.")
             continue
         if not account:
-            if any("total" in _title(c).split() for c in row):
+            if any("total" in title_of(c).split() for c in row):
                 totals += 1
             elif debit or credit:
                 problems.append(f"Ligne {number} : montant sans numéro de compte.")
@@ -539,15 +548,15 @@ def _read_lines(rows: List[List[Any]], first: int, columns: Dict[str, int], opti
         try:
             day = parse_date(cell("date"))
         except ValueError:
-            problems.append(f"Ligne {number} : date « {_text(cell('date'))} » illisible.")
+            problems.append(f"Ligne {number} : date « {text_of(cell('date'))} » illisible.")
             continue
         if day is None:
             undated += 1
             day = options.entry_date
         common = {
-            "day": day, "source": account, "account_label": _text(cell("account_label"))[:200], "label": _text(cell("label"))[:250],
-            "piece": _text(cell("piece"))[:80], "entry_num": _text(cell("entry_num")), "journal": _text(cell("journal")).upper(),
-            "aux": _text(cell("aux"))[:30], "aux_label": _text(cell("aux_label"))[:150], "analytic": bool(_text(cell("analytic"))),
+            "day": day, "source": account, "account_label": text_of(cell("account_label"))[:200], "label": text_of(cell("label"))[:250],
+            "piece": text_of(cell("piece"))[:80], "entry_num": text_of(cell("entry_num")), "journal": text_of(cell("journal")).upper(),
+            "aux": text_of(cell("aux"))[:30], "aux_label": text_of(cell("aux_label"))[:150], "analytic": bool(text_of(cell("analytic"))),
         }
         # Une même ligne au débit et au crédit : deux lignes d'écriture
         if debit:
@@ -686,8 +695,24 @@ def _choose_journal(journals: List[Journal], wanted: str, in_file: set) -> str:
         return codes.get(wanted.strip().upper(), wanted.strip())
     if len(in_file) == 1 and (code := codes.get(next(iter(in_file)))):
         return code
-    payroll = next((j.code for j in journals if re.search(r"\b(paie|paye|salaires?)\b", _title(j.label))), None)
+    payroll = next((j.code for j in journals if re.search(r"\b(paie|paye|salaires?)\b", title_of(j.label))), None)
     return payroll or "OD"
+
+
+def _added_values(preview: dict, columns: Dict[str, int], lines: List[dict], options: PayrollFileOptions) -> List[dict]:
+    """Colonnes absentes ou incomplètes, avec la valeur qui les remplace."""
+    months = {f"{l['day']:%m/%Y}" for l in lines if l["day"]}
+    month = months.pop() if len(months) == 1 else ""
+    added = []
+    for role, name, empty, value, kind in (
+        ("date", "Date", preview["undated"], f"{options.entry_date or ''}", "date"),
+        ("label", "Libellé", sum(not l["label"] for l in lines), options.label or f"OD de paie {month or 'du mois'}", "text"),
+        ("piece", "Pièce", sum(not l["piece"] for l in lines), options.piece_ref or (f"PAIE-{month[3:]}-{month[:2]}" if month else "PAIE-année-mois"), "text"),
+        ("journal", "Journal", sum(not l["journal"] for l in lines), preview["journal_code"], "journal"),
+    ):
+        if empty:
+            added.append({"role": role, "name": name, "absent": role not in columns, "lines": empty, "value": value, "kind": kind})
+    return added
 
 
 def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, options: PayrollFileOptions) -> Tuple[dict, List[dict]]:
@@ -724,10 +749,11 @@ def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, opti
         "cuts": rows.cuts if isinstance(rows, FixedWidth) else [],
         "raw_lines": [l[:400] for l in rows.lines[start:start + 8]] if isinstance(rows, FixedWidth) else [],
         "layout": rows.layout if isinstance(rows, FixedWidth) else "",
-        "sample": [[_text(c)[:60] for c in r] for r in rows[start:start + 8]],
+        "sample": [[text_of(c)[:60] for c in r] for r in rows[start:start + 8]],
         "journals": [{"code": j.code, "label": j.label} for j in journals],
         "journal_code": _choose_journal(journals, options.journal_code, set()),
         "needs_date": False,
+        "defaults": [],
         "accounts": [], "entries": [], "totals": [], "warnings": [], "problems": [], "problems_count": 0,
     }
     problems, warnings = [], preview["warnings"]
@@ -744,6 +770,7 @@ def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, opti
     read = _read_lines(rows, header + 1, columns, options)
     lines = read["lines"]
     problems += read["problems"]
+    preview["undated"] = read["undated"]
     preview["needs_date"] = read["undated"] > 0
     preview["journal_code"] = _choose_journal(journals, options.journal_code, {l["journal"] for l in lines if l["journal"]})
     if not lines and not problems:
@@ -760,6 +787,8 @@ def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, opti
         warnings.append("La répartition analytique du fichier n'est pas reprise.")
     if "amount" in columns and "sense" not in columns and "debit" not in columns:
         warnings.append("Montants signés : un montant positif est lu au débit, un négatif au crédit.")
+
+    preview["defaults"] = _added_values(preview, columns, lines, options)
 
     preview["accounts"] = _map_accounts(db, company_id, fy, lines, options.accounts)
     for account in preview["accounts"]:
@@ -779,7 +808,8 @@ def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, opti
         labels, pieces = {l["label"] for l in group}, {l["piece"] for l in group}
         label = labels.pop() if len(labels) == 1 else ""
         piece = pieces.pop() if len(pieces) == 1 else ""
-        entry = {"day": day, "label": label or f"OD de paie {day:%m/%Y}", "piece": piece or f"PAIE-{day:%Y-%m}"}
+        entry = {"day": day, "label": label or options.label.strip()[:250] or f"OD de paie {day:%m/%Y}",
+                 "piece": piece or options.piece_ref.strip()[:80] or f"PAIE-{day:%Y-%m}"}
         entry["lines"] = _one_line_per_account(group) if options.one_line_per_account else group
         name = f"Écriture du {day:%d/%m/%Y}"
         gap = _gap(group)
@@ -811,7 +841,7 @@ def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, opti
             "date": entry["day"], "label": entry["label"], "piece_ref": entry["piece"], "lines_count": len(entry["lines"]),
             "total": float(sum(l["debit"] for l in entry["lines"])),
             "lines": [
-                {"account_num": l["account"], "label": l["label"] or l["account_label"] or entry["label"], "debit": float(l["debit"]), "credit": float(l["credit"])}
+                {"account_num": l["account"], "label": l["label"] or options.label.strip()[:250] or l["account_label"] or entry["label"], "debit": float(l["debit"]), "credit": float(l["credit"])}
                 for l in kept
             ],
         })
@@ -850,7 +880,7 @@ def import_payroll_file(db: Session, company_id: int, fiscal_year_id: int, raw: 
                     {
                         "account_num": l["account"], "account_label": missing.get(l["account"]) or None,
                         "comp_aux_num": l["aux"], "comp_aux_lib": l["aux_label"],
-                        "line_label": l["label"] or l["account_label"] or entry["label"],
+                        "line_label": l["label"] or options.label.strip()[:250] or l["account_label"] or entry["label"],
                         "debit": float(l["debit"]), "credit": float(l["credit"]),
                     }
                     for l in entry["lines"]

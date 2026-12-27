@@ -20,6 +20,8 @@ Chaque logiciel de paie a ses modèles d'export, souvent réglables par le cabin
 
 Un fichier texte ou CSV sans ligne de titres est aussi lu : ZLCompta déduit les colonnes de leur contenu et vous demande de les vérifier.
 
+Si le fichier n'a pas de libellé, de pièce ou de journal, ZLCompta ajoute une valeur par défaut que vous pouvez changer. S'il n'a pas de date, il vous la demande.
+
 ## Formats texte
 
 - Colonnes séparées par une tabulation, `;`, `|` ou `,` : avec ou sans titres.

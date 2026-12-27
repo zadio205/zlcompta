@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 import json
 import secrets
 from typing import List, Optional
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from ..database import get_db
@@ -14,16 +14,20 @@ from ..services.banking import (
     book_bank_transactions_batch,
     build_powens_webview_url,
     detect_and_parse_bank_statement,
+    detect_bank_format,
     exchange_powens_auth_code,
     get_bank_reconciliation_state,
     ingest_bank_transactions,
     normalize_iban,
+    preview_statement_file,
     process_powens_webhook,
+    statement_target,
     sync_ebics_jedeclare_gateway,
     sync_powens_gateway,
     unreconcile_bank_transaction,
     verify_powens_hmac,
 )
+from ..services.file_import import parse_options
 from ..services.imports_mass import decode_fec_bytes
 from ..services.pdf_engine import _eur, build_table_pdf
 
@@ -227,6 +231,24 @@ def trigger_sync(company_id: int, connection_id: int, db: Session = Depends(get_
     return sync_ebics_jedeclare_gateway(db, company_id, connection_id)
 
 
+@router.post("/preview-statement")
+def preview_statement(
+    company_id: int,
+    format_type: str = Query("AUTO"),
+    bank_account: str = Query("512000", pattern=r"^512[0-9A-Za-z]{0,9}$"),
+    connection_id: Optional[int] = Query(None),
+    file: UploadFile = File(...),
+    options: str = Form("{}"),
+    db: Session = Depends(get_db),
+):
+    """Aperçu d'un relevé TXT ou CSV. Les formats bancaires normalisés n'ont pas de colonnes à régler : ils s'importent directement."""
+    raw = file.file.read()
+    detected = detect_bank_format(raw, file.filename or "releve", format_type)
+    if detected != "CSV":
+        return {"format": detected, "preview": None}
+    return {"format": detected, "preview": preview_statement_file(db, company_id, raw, parse_options(options), bank_account, connection_id)}
+
+
 @router.post("/import-statement")
 async def import_statement(
     company_id: int,
@@ -234,29 +256,14 @@ async def import_statement(
     bank_account: str = Query("512000", pattern=r"^512[0-9A-Za-z]{0,9}$"),
     connection_id: Optional[int] = Query(None),
     file: UploadFile = File(...),
+    options: str = Form("{}"),
     db: Session = Depends(get_db),
 ):
     raw_bytes = await file.read()
-    txs, report = detect_and_parse_bank_statement(raw_bytes, file.filename or "releve", format_type)
+    txs, report = detect_and_parse_bank_statement(raw_bytes, file.filename or "releve", format_type, parse_options(options))
     if not txs:
         raise HTTPException(status_code=400, detail=f"Aucun mouvement reconnu : vérifiez que le fichier est bien au format {format_type}.")
-    company = db.query(Company).filter(Company.id == company_id).first()
-
-    target_conn: Optional[BankConnection] = None
-    if connection_id is not None:
-        target_conn = (
-            db.query(BankConnection)
-            .filter(BankConnection.id == connection_id, BankConnection.company_id == company_id)
-            .first()
-        )
-        if not target_conn:
-            raise HTTPException(status_code=404, detail="Connexion bancaire cible introuvable.")
-    else:
-        conns = db.query(BankConnection).filter(BankConnection.company_id == company_id).all()
-        if len(conns) == 1:
-            target_conn = conns[0]
-
-    iban = normalize_iban(target_conn.iban if target_conn else (company.iban if company else ""))
+    target_conn, iban = statement_target(db, company_id, connection_id)
     res = ingest_bank_transactions(db, company_id, target_conn.id if target_conn else None, iban, txs, bank_account)
 
     if target_conn and report.get("has_closing_balance") and report.get("new_balance_eur") is not None:

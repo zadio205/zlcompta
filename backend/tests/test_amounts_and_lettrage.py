@@ -10,8 +10,8 @@ from sqlalchemy.exc import StatementError
 from app.database import SessionLocal
 from app.main import app
 from app.models import BankTransaction, EntryLine, JournalEntry
-from app.services.assets import _parse_asset_float
 from app.services.imports_mass import _parse_fec_amount
+from app.services.payroll_import import parse_amount
 from app.services.ocr_engine import _parse_amount_fr
 
 from helpers import mark_as_older_version
@@ -84,7 +84,8 @@ def test_the_database_refuses_it_whatever_the_path(client, dossier):
 def test_file_readers_do_not_take_nan_for_an_amount():
     for raw in ("nan", "NaN", "inf", "-Infinity"):
         assert _parse_fec_amount(raw) == 0.0
-        assert _parse_asset_float(raw) == 0.0
+        with pytest.raises(ValueError):
+            parse_amount(raw)
         assert _parse_amount_fr(raw) is None
 
 
