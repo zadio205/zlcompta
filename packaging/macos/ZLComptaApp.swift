@@ -232,6 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         alert.messageText = "ZLCompta v\(currentAppVersion)"
         alert.informativeText = """
         Suite Comptable & Fiscale Française Nouvelle Génération
+        Éditeur : ZL
         PCG 2025 (ANC 2022-06) • Liasses 2033 / 2050-2059 / 2065 / 2035 / 2072 • EDI-TDFC & EDI-TVA • FEC • Factur-X
 
         Données stockées localement dans :

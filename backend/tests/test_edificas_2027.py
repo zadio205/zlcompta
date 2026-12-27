@@ -38,7 +38,7 @@ def test_edificas_2027_strict_syntax_pedi_and_autack():
                 "environment": "SANDBOX",
                 "sender_siret": c_rn["siret"],
                 "partner_number": "9999998",
-                "editor_name": "ZLCOMPTA SAS",
+                "editor_name": "ZL",
                 "software_name": "ZLCompta",
                 "software_version": "300",
                 "software_revision": "01",
@@ -66,7 +66,7 @@ def test_edificas_2027_strict_syntax_pedi_and_autack():
         assert "TDT-PED-IN-TV2701+1'" in edi_tva
         assert "UNG+INFENT+" in edi_tva and "UNE+1+1'" in edi_tva
         assert "UNH+00001+INFENT:D:00B:UN:TD2701'" in edi_tva
-        assert "RFF+AUM:ZLCOMPTA SAS'" in edi_tva
+        assert "RFF+AUM:ZL'" in edi_tva
         assert "RFF+AUN:ZLCompta::300:01'" in edi_tva
         assert "RFF+AUO:2027.01.TESTTVA'" in edi_tva
         assert "IND++T-IDENTIF 0000000000AANAD'" in edi_tva

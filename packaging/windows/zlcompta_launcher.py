@@ -437,6 +437,7 @@ class Launcher:
         message_box(
             f"ZLCompta v{app_version()}\n\n"
             "Suite Comptable & Fiscale Française\n"
+            "Éditeur : ZL\n"
             "PCG 2025 • Liasses • EDI-TDFC & EDI-TVA • FEC • Factur-X\n\n"
             f"Données stockées localement dans :\n{self.ddir}"
         )
