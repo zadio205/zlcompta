@@ -673,6 +673,75 @@ export interface CollectOverviewRow {
   to_check: number
 }
 
+export type AcdKind = 'JOURNAL' | 'GENERAL' | 'FOURNISSEUR' | 'CLIENT'
+
+export interface AcdConnection {
+  connected: boolean
+  api_url?: string
+  auth_mode?: 'LOGIN' | 'API_KEY'
+  login?: string
+  /** Faux : le mot de passe enregistré ne se déchiffre plus sur ce poste. */
+  readable?: boolean
+}
+
+export interface AcdDossier {
+  code: string
+  name: string
+  siren: string
+}
+
+export interface AcdMapping {
+  kind: AcdKind
+  zl_code: string
+  acd_code: string
+}
+
+export interface AcdState {
+  connected: boolean
+  link: { code: string; name: string; linked_by: string; linked_at: string } | null
+  chosen: AcdMapping[]
+}
+
+export type AcdOutgoingStatus = 'A_ENVOYER' | 'A_RELIER' | 'BLOQUEE' | 'PRESENTE' | 'FAITE' | 'ECART' | 'INCERTAINE'
+
+export interface AcdOutgoing {
+  entry_id: number
+  journal: string
+  num: string
+  date: string
+  piece: string
+  label: string
+  amount: number
+  validated: boolean
+  documents: number
+  status: AcdOutgoingStatus
+  message: string
+}
+
+export interface AcdIncoming {
+  key: string
+  journal: string
+  num: string
+  date: string
+  piece: string
+  label: string
+  amount: number
+  blocked: string
+}
+
+export interface AcdComparison extends AcdState {
+  outgoing: AcdOutgoing[]
+  incoming: AcdIncoming[]
+  missing: { kind: AcdKind; zl_code: string; label: string; count: number; suggested_code: string }[]
+  choices: Record<AcdKind, { code: string; label: string }[]>
+}
+
+export interface AcdSendResult {
+  results: { entry_id: number; sent: boolean; message: string }[]
+  /** Vrai : ACD ne répond plus, la suite n'a pas été tentée. */
+  stopped: boolean
+}
+
 export type PageId =
   | 'portefeuille'
   | 'dashboard'
@@ -686,6 +755,7 @@ export type PageId =
   | 'comptes'
   | 'revision'
   | 'emprunts_ana'
+  | 'acd'
   | 'crm'
   | 'temps'
   | 'etats'

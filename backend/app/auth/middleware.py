@@ -46,6 +46,10 @@ EC_ONLY = [
     ({"PUT"}, re.compile(r"^/api/edi-edificas/config/?$")),  # identifiants partenaires EDI
     ({"PUT"}, re.compile(r"^/api/ai/config/?$")),  # clés API et adresse du fournisseur IA
     ({"POST"}, re.compile(r"^/api/ai/models/discover/?$")),
+    ({"PUT", "DELETE"}, re.compile(r"^/api/acd/connection/?$")),  # identifiants ACD du cabinet
+    # Choisir le dossier ACD donne accès à son contenu : un collaborateur pourrait sinon lire un dossier qui ne lui est pas ouvert
+    (None, re.compile(r"^/api/acd/dossiers/?$")),
+    ({"PUT", "DELETE"}, re.compile(r"^/api/companies/[0-9]+/acd/link/?$")),
 ]
 # Modifie les fichiers de configuration du poste qui héberge le serveur : sans objet à distance.
 SERVER_FORBIDDEN = re.compile(r"^/api/mcp/desktop-clients(/|$)")

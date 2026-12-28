@@ -142,6 +142,7 @@ def test_collaborator_rights_and_identity(server, dossier):
         ("GET", "/api/system/backup/download"), ("POST", "/api/system/reset"), ("GET", "/api/mcp/tokens"),
         ("POST", "/api/mcp/tokens"), ("GET", "/api/auth/users"), ("POST", "/api/users"),
         ("PUT", "/api/ai/config"), ("PUT", "/api/edi-edificas/config"),
+        ("PUT", "/api/acd/connection"), ("GET", "/api/acd/dossiers"), ("PUT", "/api/companies/1/acd/link"),
     ]:
         assert c.request(method, path).status_code == 403, path
 

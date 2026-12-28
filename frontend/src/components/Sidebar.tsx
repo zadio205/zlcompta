@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
+  ArrowLeftRight,
   LayoutDashboard,
   PenLine,
   ScanLine,
@@ -86,6 +87,7 @@ const SECTIONS: { title: string; items: { id: PageId; label: string; icon: React
       { id: 'banque', label: 'Banque & Règles', icon: <Landmark className="w-4 h-4 shrink-0" /> },
       { id: 'comptes', label: 'Balance N/N-1 & Grand Livre', icon: <BookOpen className="w-4 h-4 shrink-0" /> },
       { id: 'immobilisations', label: 'Immobilisations & 5 PDF', icon: <Boxes className="w-4 h-4 shrink-0" /> },
+      { id: 'acd', label: 'Liaison ACD', icon: <ArrowLeftRight className="w-4 h-4 shrink-0" /> },
       { id: 'emprunts_ana', label: 'Emprunts, Analytique & Budget', icon: <PieChart className="w-4 h-4 shrink-0" /> },
     ],
   },

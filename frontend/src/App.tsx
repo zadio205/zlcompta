@@ -30,6 +30,7 @@ const SaisiePage = lazy(() => import('./pages/SaisiePage').then((m) => ({ defaul
 const GedOcrPage = lazy(() => import('./pages/GedOcrPage').then((m) => ({ default: m.GedOcrPage })))
 const BanquePage = lazy(() => import('./pages/BanquePage').then((m) => ({ default: m.BanquePage })))
 const ImmobilisationsPage = lazy(() => import('./pages/ImmobilisationsPage').then((m) => ({ default: m.ImmobilisationsPage })))
+const AcdPage = lazy(() => import('./pages/AcdPage').then((m) => ({ default: m.AcdPage })))
 const EmpruntsAnalytiquePage = lazy(() => import('./pages/EmpruntsAnalytiquePage').then((m) => ({ default: m.EmpruntsAnalytiquePage })))
 const ComptesPage = lazy(() => import('./pages/ComptesPage').then((m) => ({ default: m.ComptesPage })))
 const RevisionImportsPage = lazy(() => import('./pages/RevisionImportsPage').then((m) => ({ default: m.RevisionImportsPage })))
@@ -305,6 +306,7 @@ export function App({ session }: { session: ServerSession | null }) {
                 {activePage === 'ged_ocr' && <GedOcrPage company={selectedCompany} fy={selectedFy} />}
                 {activePage === 'banque' && <BanquePage company={selectedCompany} fy={selectedFy} />}
                 {activePage === 'immobilisations' && <ImmobilisationsPage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'acd' && <AcdPage key={`${selectedCompany.id}-${selectedFy.id}`} company={selectedCompany} fy={selectedFy} canAdminister={canAdminister} />}
                 {activePage === 'emprunts_ana' && <EmpruntsAnalytiquePage company={selectedCompany} fy={selectedFy} />}
                 {activePage === 'comptes' && <ComptesPage company={selectedCompany} fy={selectedFy} />}
                 {activePage === 'revision' && (
