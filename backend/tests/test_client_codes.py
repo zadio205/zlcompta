@@ -14,9 +14,11 @@ from fastapi.testclient import TestClient
 from app import client_door
 from app.access_code import InvalidCode, clean_site, decode, encode
 from app.auth.devices import WebDevice
-from app.database import SessionLocal
+from app.database import DATA_DIR, SessionLocal
 from app.main import app
+from app.models import GedDocument
 from app.server_mode import ensure_self_signed_cert
+from app.services.storage import resolve_ged_path
 from helpers import entry_payload, new_company
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -169,6 +171,46 @@ def test_from_the_code_to_the_document(desk, world, laptop):
 
     # Un code ne sert qu'une fois
     assert _enter(laptop, given).status_code == 403
+
+
+def test_a_document_goes_from_the_client_app_to_the_cabinet_disk(desk, world, laptop):
+    """Déposé depuis l'application du client : fichier au cabinet, dans la GED, puis accepté ou refusé."""
+    cid = world["mine"]
+    root, office = f"/api/espace-client/dossiers/{cid}", f"/api/companies/{cid}/client-space"
+
+    def send(title, content):
+        assert desk.post(f"{office}/requests", json={"title": title, "category": "JURIDIQUE"}).status_code == 200
+        request_id = next(r["id"] for r in laptop.get(root).json()["requests"] if r["title"] == title)
+        assert laptop.post(f"{root}/envois", data={"request_id": request_id}, files={"file": (f"{title}.pdf", content, "application/pdf")}).status_code == 200
+        deposit = desk.get(office).json()["deposits"][0]
+        with SessionLocal() as db:
+            doc = db.get(GedDocument, deposit["ged_document_id"])
+            assert doc.company_id == cid
+            return request_id, deposit["id"], doc.id, resolve_ged_path(doc.file_path, cid)
+
+    def seen_by_client(request_id, deposit_id):
+        view = laptop.get(root).json()
+        deposit = next(d for d in view["deposits"] if d["id"] == deposit_id)
+        return next(r["state"] for r in view["requests"] if r["id"] == request_id), deposit["status"], deposit["refusal_reason"]
+
+    def in_ged(doc_id):
+        with SessionLocal() as db:
+            return db.get(GedDocument, doc_id) is not None
+
+    statuts, bail = PDF + b"\n% statuts", PDF + b"\n% bail"
+    request_id, deposit_id, doc_id, path = send("Statuts", statuts)
+    assert path.read_bytes() == statuts and path.is_relative_to(DATA_DIR)
+    assert not [f for f in laptop.data_dir.rglob("*") if f.is_file() and b"% statuts" in f.read_bytes()]  # rien ne reste chez le client
+    assert seen_by_client(request_id, deposit_id)[0] == "A_VERIFIER"
+    assert desk.post(f"{office}/deposits/{deposit_id}/accept").status_code == 200
+    assert seen_by_client(request_id, deposit_id) == ("ACCEPTEE", "ACCEPTEE", "")
+    assert in_ged(doc_id) and path.is_file()
+
+    request_id, deposit_id, doc_id, path = send("Bail", bail)
+    assert path.read_bytes() == bail
+    assert desk.post(f"{office}/deposits/{deposit_id}/refuse", json={"reason": "Page 2 illisible"}).status_code == 200
+    assert seen_by_client(request_id, deposit_id) == ("A_RENVOYER", "REFUSEE", "Page 2 illisible")
+    assert not in_ged(doc_id) and not path.exists()
 
 
 def test_the_cabinet_chooses_what_the_client_may_read(desk, world, laptop):
