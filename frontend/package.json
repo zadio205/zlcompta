@@ -13,7 +13,8 @@
     "preview": "vite preview",
     "test:interface": "node tests/interface.mjs",
     "test:portail": "node tests/portail.mjs",
-    "test:code": "node tests/code-client.mjs"
+    "test:code": "node tests/code-client.mjs",
+    "test:acd": "node tests/liaison-acd.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

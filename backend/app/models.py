@@ -1430,3 +1430,64 @@ class AnnualLegalFile(Base):
     publication = Column(String(15), default="PUBLIC", nullable=False)  # PUBLIC, CONFIDENTIEL, RESULTAT, SIMPLIFIEE
     filed_on = Column(Date, nullable=True)
     filing_reference = Column(String(80), default="", nullable=False)
+
+
+class AcdConnection(Base):
+    """Accès du cabinet à son serveur ACD (i-Suite Expert). Une seule ligne, commune à tous les dossiers."""
+    __tablename__ = "acd_connections"
+
+    id = Column(Integer, primary_key=True)
+    api_url = Column(String(300), nullable=False)
+    auth_mode = Column(String(10), nullable=False, default="LOGIN")  # LOGIN, API_KEY
+    login = Column(String(150), nullable=False, default="")
+    secret = Column(EncryptedText, nullable=False, default="")  # mot de passe ou clé API
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AcdDossierLink(Base):
+    """Dossier ACD relié à un dossier ZLCompta."""
+    __tablename__ = "acd_dossier_links"
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, unique=True)
+    acd_code = Column(String(60), nullable=False)
+    acd_name = Column(String(200), nullable=False, default="")
+    linked_by = Column(String(120), nullable=False, default="")
+    linked_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AcdMapping(Base):
+    """Compte, tiers ou journal d'ACD choisi par le cabinet pour un code de ZLCompta. Les évidences ne sont pas enregistrées."""
+    __tablename__ = "acd_mappings"
+    __table_args__ = (Index("uq_acd_mappings", "company_id", "kind", "zl_code", unique=True),)
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    kind = Column(String(12), nullable=False)  # JOURNAL, GENERAL, FOURNISSEUR, CLIENT
+    zl_code = Column(String(30), nullable=False)
+    acd_code = Column(String(30), nullable=False)
+
+
+class AcdExchange(Base):
+    """
+    Écriture échangée avec ACD, dans un sens ou dans l'autre. Garde ce qui a été échangé, pas l'écriture actuelle : c'est ce qui
+    évite de l'envoyer ou de la recevoir une seconde fois, même modifiée depuis.
+    """
+    __tablename__ = "acd_exchanges"
+    __table_args__ = (Index("uq_acd_exchanges_entry", "linked_entry_id", unique=True, sqlite_where=text("linked_entry_id IS NOT NULL")),)
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
+    linked_entry_id = Column(Integer, nullable=True)  # vide : écriture supprimée de ZLCompta
+    direction = Column(String(10), nullable=False)  # ENVOI, RECEPTION
+    # PREPARATION (rien dans ACD), EN_COURS (demande partie), INCERTAINE (pas de réponse), REFUSEE, FAITE
+    status = Column(String(15), nullable=False)
+    acd_dossier = Column(String(60), nullable=False)
+    acd_entry_id = Column(String(60), nullable=False, default="")  # identifiant rendu à l'envoi, EcritureNum du FEC à la réception
+    acd_ged_id = Column(Integer, nullable=True)
+    signature_json = Column(Text, nullable=False, default="{}")  # contenu échangé, dans les codes d'ACD
+    entry_version = Column(String(20), nullable=False, default="")
+    message = Column(String(500), nullable=False, default="")
+    done_by = Column(String(120), nullable=False, default="")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

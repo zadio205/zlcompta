@@ -25,7 +25,7 @@ from .limits import BodyLimitMiddleware
 from .migrations import SCHEMA_VERSION, open_database
 from .outbound import refuse_private_addresses
 from .page_policy import PAGE_POLICY
-from .routers import accounting, ai_agent, annual_legal, assets_tax_pdf, auth, banking, client_space, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, payments, statements, subscriptions, system, third_party_returns, time_tracking, v3_suite, veille
+from .routers import accounting, acd, ai_agent, annual_legal, assets_tax_pdf, auth, banking, client_space, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, payments, statements, subscriptions, system, third_party_returns, time_tracking, v3_suite, veille
 from .routers import client_codes, invitations
 from .seed import seed_database
 from .services.auto_backup import start_auto_backup
@@ -190,6 +190,8 @@ app.include_router(time_tracking.router)
 app.include_router(third_party_returns.router)
 app.include_router(subscriptions.router)
 app.include_router(payments.router)
+app.include_router(acd.router)
+app.include_router(acd.dossier_router)
 app.include_router(ai_agent.router)
 app.include_router(system.router)
 app.include_router(mcp_admin.router)

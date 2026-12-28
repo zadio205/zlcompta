@@ -128,7 +128,7 @@ def test_every_table_of_a_file_is_covered():
     """Une nouvelle table sans company_id doit être ajoutée au filtre, ou déclarée ici comme commune au cabinet."""
     shared = {
         "local_users", "user_credentials", "web_sessions", "web_invitations", "web_devices", "web_recovery_codes",
-        "ai_provider_configs", "mcp_access_tokens", "mcp_oauth_clients",
+        "ai_provider_configs", "acd_connections", "mcp_access_tokens", "mcp_oauth_clients",
         "mcp_oauth_codes", "veille_articles", "veille_source_states",
         "time_settings", "time_user_rates",
     }

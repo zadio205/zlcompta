@@ -150,6 +150,8 @@ _TRIGGERS = (
     UPDATE document_requests SET linked_entry_id = NULL WHERE linked_entry_id = OLD.id; END""",
     """CREATE TRIGGER IF NOT EXISTS trg_entry_deleted_payments AFTER DELETE ON journal_entries BEGIN
     UPDATE payment_orders SET linked_entry_id = NULL WHERE linked_entry_id = OLD.id; END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_entry_deleted_acd AFTER DELETE ON journal_entries BEGIN
+    UPDATE acd_exchanges SET linked_entry_id = NULL WHERE linked_entry_id = OLD.id; END""",
     """CREATE TRIGGER IF NOT EXISTS trg_ged_deleted_client_links AFTER DELETE ON ged_documents BEGIN
     UPDATE client_deposits SET ged_document_id = NULL WHERE ged_document_id = OLD.id;
     DELETE FROM shared_documents WHERE ged_document_id = OLD.id; END""",

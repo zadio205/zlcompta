@@ -1,4 +1,4 @@
-import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, DirectoryCompany, EntriesPage, FileImportOptions, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ReturnContact, ReturnKind, ReturnRow, ServerAccount, SharedStatement, Subscription, TaxOfficeDirectory, ThirdPartyReturn, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
+import type { AcdComparison, AcdConnection, AcdDossier, AcdKind, AcdMapping, AcdSendResult, AcdState, AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, DirectoryCompany, EntriesPage, FileImportOptions, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ReturnContact, ReturnKind, ReturnRow, ServerAccount, SharedStatement, Subscription, TaxOfficeDirectory, ThirdPartyReturn, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
 import type { ActivationStep, CabinetLink, ClientAccess, ClientCode, Invitation, InvitationPreview, MySpace, PortalCabinet } from '../types'
 
 const API_BASE =
@@ -1228,6 +1228,32 @@ export const api = {
     request<any>(`/companies/${companyId}/v3/crm/third-parties/${partyId}`, {
       method: 'DELETE',
     }),
+  // Liaison avec ACD (i-Suite Expert)
+  getAcdConnection: () => request<AcdConnection>('/acd/connection'),
+  saveAcdConnection: (data: { api_url: string; auth_mode: string; login: string; secret: string }) =>
+    request<AcdConnection>('/acd/connection', { method: 'PUT', body: JSON.stringify(data) }),
+  deleteAcdConnection: () => request<AcdConnection>('/acd/connection', { method: 'DELETE' }),
+  listAcdDossiers: () => request<AcdDossier[]>('/acd/dossiers'),
+  getAcdState: (companyId: number) => request<AcdState>(`/companies/${companyId}/acd`),
+  linkAcdDossier: (companyId: number, code: string, confirmed: boolean) =>
+    request<AcdState>(`/companies/${companyId}/acd/link`, { method: 'PUT', body: JSON.stringify({ code, confirmed }) }),
+  unlinkAcdDossier: (companyId: number) => request<AcdState>(`/companies/${companyId}/acd/link`, { method: 'DELETE' }),
+  saveAcdMappings: (companyId: number, items: AcdMapping[]) =>
+    request<AcdState>(`/companies/${companyId}/acd/mappings`, { method: 'PUT', body: JSON.stringify(items) }),
+  createAcdParty: (companyId: number, data: { kind: AcdKind; zl_code: string; code: string; label: string }) =>
+    request<AcdState>(`/companies/${companyId}/acd/parties`, { method: 'POST', body: JSON.stringify(data) }),
+  compareAcd: (companyId: number, fyId: number) =>
+    request<AcdComparison>(`/companies/${companyId}/acd/compare`, { method: 'POST', body: JSON.stringify({ fiscal_year_id: fyId }) }),
+  sendToAcd: (companyId: number, fyId: number, entryIds: number[], withDocuments: boolean) =>
+    request<AcdSendResult>(`/companies/${companyId}/acd/send`, {
+      method: 'POST',
+      body: JSON.stringify({ fiscal_year_id: fyId, entry_ids: entryIds, with_documents: withDocuments }),
+    }),
+  receiveFromAcd: (companyId: number, fyId: number, keys: string[]) =>
+    request<{ received: number; refused: { journal: string; num: string; message: string }[]; accounts_79_remapped: number }>(
+      `/companies/${companyId}/acd/receive`,
+      { method: 'POST', body: JSON.stringify({ fiscal_year_id: fyId, keys }) }
+    ),
   // Virements fournisseurs (fichier SEPA)
   getPayments: (companyId: number) => request<PaymentsOverview>(`/companies/${companyId}/payments`),
   saveSupplierIban: (companyId: number, data: { code: string; name: string; iban: string; bic: string }) =>

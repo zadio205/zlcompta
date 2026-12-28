@@ -67,6 +67,9 @@ jobs:
       # Accès par code : l'application du cabinet et celle du client
       - run: npm run test:code
         working-directory: frontend
+      # Liaison ACD, sur un faux serveur ACD
+      - run: npm run test:acd
+        working-directory: frontend
 
   dependances:
     name: Failles connues des dépendances
