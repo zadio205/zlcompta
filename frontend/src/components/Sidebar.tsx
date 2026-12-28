@@ -30,6 +30,8 @@ import {
   Check,
   LogOut,
   Inbox,
+  KeyRound,
+  Link2,
 } from 'lucide-react'
 import { LocalUser, PageId } from '../types'
 import { getCleanDisplayName, getUserInitials } from './ProfileSettingsModal'
@@ -47,6 +49,11 @@ interface SidebarProps {
   logoutLabel?: string
   onOpenCabinets?: () => void
   onOpenAccounts?: () => void
+  /** Application de bureau uniquement. */
+  onOpenClientCodes?: () => void
+  onJoinCabinet?: () => void
+  /** Application reliée à un cabinet uniquement. */
+  onLeaveCabinet?: () => void
   /** Petit écran : le menu s'ouvre par-dessus la page. */
   mobileOpen: boolean
   onCloseMobile: () => void
@@ -137,6 +144,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   logoutLabel = 'Se déconnecter',
   onOpenCabinets,
   onOpenAccounts,
+  onOpenClientCodes,
+  onJoinCabinet,
+  onLeaveCabinet,
   mobileOpen,
   onCloseMobile,
 }) => {
@@ -327,6 +337,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     <Users className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
                     <span>Comptes du cabinet</span>
+                  </button>
+                )}
+                {onOpenClientCodes && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false)
+                      onOpenClientCodes()
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-50 dark:hover:bg-forest-800 cursor-pointer transition"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
+                    <span>Accès des clients par code</span>
+                  </button>
+                )}
+                {onJoinCabinet && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false)
+                      onJoinCabinet()
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-50 dark:hover:bg-forest-800 cursor-pointer transition"
+                  >
+                    <Link2 className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
+                    <span>J&apos;ai un code d&apos;accès</span>
+                  </button>
+                )}
+                {onLeaveCabinet && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false)
+                      onLeaveCabinet()
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-50 dark:hover:bg-forest-800 cursor-pointer transition"
+                  >
+                    <Link2 className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
+                    <span>Revenir à mes dossiers</span>
                   </button>
                 )}
                 {onLogout && (

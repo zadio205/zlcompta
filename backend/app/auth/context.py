@@ -13,13 +13,17 @@ ROLE_COLLAB = "COLLABORATEUR"
 ROLE_CLIENT = "DIRIGEANT"  # client du cabinet : uniquement son espace, jamais la comptabilité
 
 
+# Requête arrivée par l'accès des clients de l'application de bureau : elle suit les règles du mode serveur, le poste non
+client_door_var: ContextVar[bool] = ContextVar("zlc_client_door", default=False)
+
+
 def is_server_mode() -> bool:
-    return os.environ.get("ZLCOMPTA_SERVER_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+    return client_door_var.get() or os.environ.get("ZLCOMPTA_SERVER_MODE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def is_invitation_mode() -> bool:
     """Accès par lien d'invitation et appareil reconnu, sans identifiant ni mot de passe."""
-    return is_server_mode() and os.environ.get("ZLCOMPTA_ACCESS", "").strip().lower() == "invitation"
+    return client_door_var.get() or (is_server_mode() and os.environ.get("ZLCOMPTA_ACCESS", "").strip().lower() == "invitation")
 
 
 def is_hosted() -> bool:

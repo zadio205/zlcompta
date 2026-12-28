@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { KeyRound, LogIn, ShieldCheck } from 'lucide-react'
+import { KeyRound, LogIn, RefreshCw, ShieldCheck } from 'lucide-react'
 import { api, AUTH_REQUIRED_EVENT } from '../api/client'
 import { AuthStatus, LocalUser } from '../types'
 import { rememberRights } from '../utils/rights'
 import { Card, Field } from './GateCard'
 import { InvitationGate } from './InvitationGate'
+import { CabinetLinkFooter } from './JoinCabinet'
 
 export interface ServerSession {
   user: LocalUser
@@ -13,6 +14,8 @@ export interface ServerSession {
   byInvitation: boolean
   /** Propriétaire du logiciel, dans l'espace de démonstration du portail web. */
   managesCabinets: boolean
+  /** Application installée, reliée au cabinet par un code d'accès. */
+  throughApp: boolean
 }
 
 const hasInvitation = () => window.location.hash.includes('invitation=')
@@ -71,6 +74,11 @@ export const AuthGate: React.FC<{ children: (session: ServerSession | null) => R
 
   if (!status) return <div className="p-8 text-sm text-[#5c7361]">Initialisation de ZLCompta...</div>
   if (!status.server_mode) return <>{children(null)}</>
+
+  if (status.unreachable)
+    return (
+      <Card title="Cabinet injoignable" intro={status.unreachable} error="" busy={busy} submitLabel="Réessayer" icon={<RefreshCw className="w-4 h-4" />} onSubmit={() => run(async () => {})} footer={<CabinetLinkFooter />} />
+    )
 
   if (status.by_invitation && (!status.user || invited)) {
     const enter = async () => {
@@ -175,5 +183,5 @@ export const AuthGate: React.FC<{ children: (session: ServerSession | null) => R
     api.logout().finally(refresh)
   }
   // La clé remonte l'application à neuf quand un autre utilisateur se connecte sur le même poste.
-  return <React.Fragment key={status.user.id}>{children({ user: status.user, logout, byInvitation: !!status.by_invitation, managesCabinets: !!status.manages_cabinets })}</React.Fragment>
+  return <React.Fragment key={status.user.id}>{children({ user: status.user, logout, byInvitation: !!status.by_invitation, managesCabinets: !!status.manages_cabinets, throughApp: !!status.through_app })}</React.Fragment>
 }

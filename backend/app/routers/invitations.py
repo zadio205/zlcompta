@@ -178,7 +178,7 @@ def renew_recovery_code(db: Session = Depends(get_db)):
 
 # --- Comptes du cabinet (expert-comptable uniquement, contrôlé par ServerAuthMiddleware) ---
 @router.post("/users/{user_id}/invitation")
-def invite_again(user_id: int, payload: Optional[InviteAgainReq] = None, db: Session = Depends(get_db)):
+def invite_again(user_id: int, request: Request, payload: Optional[InviteAgainReq] = None, db: Session = Depends(get_db)):
     """Nouveau lien : autre appareil, appareil perdu, code personnel oublié ou lien expiré."""
     user = _get_user(db, user_id)
     if payload and payload.email.strip():
@@ -188,7 +188,7 @@ def invite_again(user_id: int, payload: Optional[InviteAgainReq] = None, db: Ses
     me = current_user().full_name
     link = devices.invite(db, user, me)
     db.commit()
-    return {"invitation": devices.send_link(link, me)}
+    return {"invitation": devices.send_link(devices.add_app_code(link, request), me)}
 
 
 @router.delete("/users/{user_id}/appareils/{device_id}")

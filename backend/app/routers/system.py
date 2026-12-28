@@ -26,9 +26,10 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from .. import client_door
 from .. import database as _db_mod
 from ..auth.context import is_server_mode
-from ..auth.service import reinstate_accounts, snapshot_accounts
+from ..auth.service import drop_client_access, reinstate_accounts, snapshot_accounts
 from ..database import get_db, upkeep
 from ..migrations import SCHEMA_VERSION, open_database
 from ..models import Company, GedDocument, JournalEntry
@@ -613,7 +614,7 @@ async def restore_backup(file: UploadFile = File(...), passphrase: str = Form(de
     data_dir = _data_dir()
     db_path = _db_path()
 
-    with tempfile.TemporaryDirectory(prefix="zlcompta_restore_") as tmpdir:
+    with client_door.paused(), tempfile.TemporaryDirectory(prefix="zlcompta_restore_") as tmpdir:
         tmp_root = Path(tmpdir)
         extracted_db = tmp_root / "zlcompta.db"
         extracted_dossiers: Path | None = None
@@ -698,6 +699,8 @@ async def restore_backup(file: UploadFile = File(...), passphrase: str = Form(de
                 adopt_foreign_chains(fresh_db)
                 migrate_ged_to_dossier_layout(fresh_db)
             companies_count = fresh_db.query(Company).count()
+            if not is_server_mode():
+                drop_client_access(fresh_db)
         finally:
             fresh_db.close()
         if is_server_mode():

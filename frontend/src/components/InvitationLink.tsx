@@ -39,6 +39,13 @@ export const InvitationLink: React.FC<{ invitation: Invitation }> = ({ invitatio
           <Mail className="w-3 h-3" /> Préparer l&apos;e-mail
         </a>
       </div>
+      {invitation.app_code && (
+        <details>
+          <summary className="font-semibold cursor-pointer">Code pour l&apos;application installée (Mac, Windows)</summary>
+          <p className="mt-1">À coller dans « J&apos;ai un code d&apos;accès », à la place du lien.</p>
+          <code className="block mt-1 font-mono text-[11px] break-all select-all">{invitation.app_code}</code>
+        </details>
+      )}
       {invitation.activation_code && (
         <div>
           Code d&apos;activation : <strong data-testid="code-activation" className="font-mono text-sm select-all">{invitation.activation_code}</strong>. Donnez-le de vive voix ou par

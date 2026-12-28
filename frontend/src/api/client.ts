@@ -1,5 +1,5 @@
 import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, DirectoryCompany, EntriesPage, FileImportOptions, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ReturnContact, ReturnKind, ReturnRow, ServerAccount, Subscription, TaxOfficeDirectory, ThirdPartyReturn, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
-import type { ActivationStep, Invitation, InvitationPreview, MySpace, PortalCabinet } from '../types'
+import type { ActivationStep, CabinetLink, ClientAccess, ClientCode, Invitation, InvitationPreview, MySpace, PortalCabinet } from '../types'
 
 const API_BASE =
   (import.meta as any).env?.VITE_API_URL ||
@@ -132,6 +132,22 @@ export const api = {
   inviteAgain: (userId: number, email = '') =>
     request<{ invitation: Invitation }>(`/auth/users/${userId}/invitation`, { method: 'POST', body: JSON.stringify({ email }) }),
   removeDevice: (userId: number, deviceId: number) => request<any>(`/auth/users/${userId}/appareils/${deviceId}`, { method: 'DELETE' }),
+
+  // Accès des clients par code : côté cabinet
+  getClientAccess: () => request<ClientAccess>('/acces-clients'),
+  setClientAccess: (data: { enabled: boolean; address: string; port: number }) => request<ClientAccess>('/acces-clients', { method: 'PUT', body: JSON.stringify(data) }),
+  addClientAccess: (full_name: string, company_ids: number[]) =>
+    request<ClientCode>('/acces-clients/clients', { method: 'POST', body: JSON.stringify({ full_name, company_ids }) }),
+  renewClientCode: (id: number) => request<ClientCode>(`/acces-clients/clients/${id}/code`, { method: 'POST' }),
+  setClientDossiers: (id: number, company_ids: number[]) =>
+    request<ClientAccess>(`/acces-clients/clients/${id}/dossiers`, { method: 'PUT', body: JSON.stringify({ company_ids }) }),
+  removeClientAccess: (id: number) => request<ClientAccess>(`/acces-clients/clients/${id}`, { method: 'DELETE' }),
+
+  // Accès des clients par code : côté client
+  getCabinetLink: () => request<CabinetLink>('/acces-cabinet'),
+  joinCabinet: (code: string) => request<CabinetLink>('/acces-cabinet', { method: 'POST', body: JSON.stringify({ code }) }),
+  switchCabinet: (active: boolean) => request<CabinetLink>('/acces-cabinet', { method: 'PUT', body: JSON.stringify({ active }) }),
+  leaveCabinet: () => request<CabinetLink>('/acces-cabinet', { method: 'DELETE' }),
 
   // Portail web
   enterSpace: (space: string) => request<any>('/entrer', { method: 'POST', body: JSON.stringify({ space }) }, PORTAL_BASE),

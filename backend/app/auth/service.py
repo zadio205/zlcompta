@@ -307,6 +307,14 @@ def create_first_admin(db: Session, *, code: str, username: str, full_name: str,
         return user
 
 
+def drop_client_access(db: Session) -> None:
+    """Application de bureau restaurée : une sauvegarde ne rend jamais un accès retiré depuis. Chaque client reçoit un nouveau code."""
+    clients = [i for (i,) in db.query(LocalUser.id).filter(LocalUser.role == ROLE_CLIENT)]
+    for model in (WebSession, WebDevice, WebInvitation):
+        db.query(model).filter(model.user_id.in_(clients)).delete(synchronize_session=False)
+    db.commit()
+
+
 # --- Restauration / remise à zéro ----------------------------------------------------------
 _USER_FIELDS = ("username", "full_name", "role", "email", "avatar_url", "is_active")
 

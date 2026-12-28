@@ -20,7 +20,7 @@ interface Access {
 }
 
 /** Choix des dossiers visibles par un collaborateur ou un client. */
-const DossierPicker: React.FC<{ companies: Company[]; value: Access; onChange: (v: Access) => void; noAll?: boolean }> = ({ companies, value, onChange, noAll }) => {
+export const DossierPicker: React.FC<{ companies: Company[]; value: Access; onChange: (v: Access) => void; noAll?: boolean }> = ({ companies, value, onChange, noAll }) => {
   const [search, setSearch] = useState('')
   const wanted = search.trim().toLowerCase()
   const shown = wanted ? companies.filter((c) => c.name.toLowerCase().includes(wanted) || c.siren.includes(wanted)) : companies

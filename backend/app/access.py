@@ -18,6 +18,8 @@ from urllib.parse import urlsplit
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 
+from .auth.context import client_door_var
+
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _DEV_ORIGIN = re.compile(r"http://(localhost|127\.0\.0\.1):(517[3-9]|4173)")
 # Appelés par des serveurs partenaires, ils vérifient eux-mêmes une signature
@@ -74,7 +76,8 @@ class LocalAccessMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
+        # L'accès des clients a déjà fait ses propres contrôles (session, dossier, espace client seulement)
+        if scope["type"] == "http" and not client_door_var.get():
             reason = refusal_reason(scope["path"], Headers(scope=scope))
             if reason:
                 await JSONResponse({"detail": reason}, status_code=403)(scope, receive, send)

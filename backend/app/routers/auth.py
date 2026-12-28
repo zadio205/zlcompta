@@ -256,7 +256,7 @@ def list_accounts(db: Session = Depends(get_db)):
 
 
 @router.post("/users", dependencies=[Depends(_server_only)])
-def add_account(payload: AccountCreateReq, db: Session = Depends(get_db)):
+def add_account(payload: AccountCreateReq, request: Request, db: Session = Depends(get_db)):
     _check_client_rights(payload.role, payload.all_dossiers, payload.can_validate)
     if is_invitation_mode():
         _refuse_second_owner(payload.role)
@@ -278,7 +278,7 @@ def add_account(payload: AccountCreateReq, db: Session = Depends(get_db)):
     set_validation_right(db, user.id, payload.can_validate)
     db.commit()
     if "invitation" in issued:
-        issued["invitation"] = devices.send_link(issued["invitation"], current_user().full_name)
+        issued["invitation"] = devices.send_link(devices.add_app_code(issued["invitation"], request), current_user().full_name)
     return {**_account_out(db, user, db.get(UserCredential, user.id)), **issued}
 
 

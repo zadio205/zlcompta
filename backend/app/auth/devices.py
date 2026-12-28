@@ -28,6 +28,7 @@ from fastapi import HTTPException, Request
 from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
+from .. import access_code
 from ..models import LocalUser, UserCredential, WebDevice, WebInvitation, WebRecoveryCode, WebSession
 from .context import ROLE_EC
 from ..services import mailer
@@ -122,6 +123,16 @@ def _code_hash(token: str, code: str) -> str:
     return _hash(f"{_secret_part(token)}|{code}")
 
 
+def add_app_code(link: dict, request: Request) -> dict:
+    """Même invitation, à coller dans l'application installée. Demande une adresse en HTTPS."""
+    site = os.environ.get("ZLCOMPTA_SITE", "").strip().rstrip("/") or f"{request.url.scheme}://{request.headers.get('host', '')}"
+    try:
+        code = access_code.encode(access_code.clean_site(site), link["token"], os.environ.get("ZLCOMPTA_TLS_PIN", ""))
+    except access_code.InvalidCode:
+        code = ""
+    return {**link, "app_code": code}
+
+
 def send_link(link: dict, invited_by: str) -> dict:
     """Envoie le lien par e-mail si le site sait le faire. Sinon, ou en cas d'échec, il reste affiché à l'écran."""
     site = os.environ.get("ZLCOMPTA_SITE", "").strip().rstrip("/")
@@ -136,7 +147,8 @@ def send_link(link: dict, invited_by: str) -> dict:
             f"Votre lien personnel :\n{site}/#invitation={link['token']}\n\n"
             f"Il ne sert qu'une fois et reste valable jusqu'au {until[2]}/{until[1]}/{until[0]}. Ouvrez-le sur l'appareil que vous utiliserez. "
             "Vous choisirez un code personnel, puis un second e-mail vous donnera un code d'activation.\n\n"
-            "Si vous n'attendiez pas ce message, ignorez-le.\n",
+            + (f"Vous préférez l'application ZLCompta pour Mac ou Windows ? Installez-la, choisissez « J'ai un code d'accès » et collez ce code :\n{link['app_code']}\n\n" if link.get("app_code") else "")
+            + "Si vous n'attendiez pas ce message, ignorez-le.\n",
         )
         return {**link, "sent": True}
     except HTTPException:
@@ -249,7 +261,7 @@ def check_pin(db: Session, device: WebDevice, pin: str) -> None:
 
 
 # --- Appareils -----------------------------------------------------------------------
-_BROWSERS = (("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("CriOS/", "Chrome"), ("FxiOS/", "Firefox"), ("Chrome/", "Chrome"), ("Safari/", "Safari"))
+_BROWSERS = (("ZLComptaApp", "Application ZLCompta"), ("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("CriOS/", "Chrome"), ("FxiOS/", "Firefox"), ("Chrome/", "Chrome"), ("Safari/", "Safari"))
 _SYSTEMS = (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows"), ("Mac OS X", "Mac"), ("Linux", "Linux"))
 
 

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Camera, CheckCircle2, Clock, Download, FileText, Loader2, LogOut, MessageSquare, Upload } from 'lucide-react'
 import { api } from '../api/client'
 import type { ServerSession } from '../components/AuthGate'
+import { BackToMyFiles } from '../components/JoinCabinet'
 import { ZlLogo } from '../components/ZlLogo'
 import { ClientDeposit, ClientSpaceView, DocumentRequest } from '../types'
 import { PIECE_TYPES, frDate, isWaiting } from '../utils/collect'
@@ -195,6 +196,7 @@ export const ClientSpacePage: React.FC<{ session: ServerSession }> = ({ session 
             <h1 className="font-bold leading-tight">Espace client</h1>
             <p className={`text-xs truncate ${muted}`}>{session.user.full_name}</p>
           </div>
+          {session.throughApp && <BackToMyFiles className="text-sm font-semibold underline cursor-pointer" />}
           <button type="button" onClick={session.logout} className="inline-flex items-center gap-1.5 text-sm font-semibold cursor-pointer">
             <LogOut className="w-4 h-4" /> Quitter
           </button>

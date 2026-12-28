@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import { ActivationStep, AuthStatus, InvitationPreview, MySpace } from '../types'
 import { canProtectDevice, createPasskey, usePasskey } from '../utils/passkey'
 import { Card, Field } from './GateCard'
+import { CabinetLinkFooter } from './JoinCabinet'
 
 const linkClass = 'w-full text-center text-xs font-semibold underline text-[#445949] dark:text-slate-300 cursor-pointer disabled:opacity-50'
 const ROLE_INTRO: Record<string, string> = {
@@ -41,6 +42,8 @@ type Step = 'chargement' | 'invitation' | 'activation' | 'secours' | 'code' | 'p
 /** Entrée sans page de connexion : lien d'invitation la première fois, appareil reconnu ensuite. */
 export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Promise<unknown> }> = ({ status, onEntered }) => {
   const [step, setStep] = useState<Step>('chargement')
+  const inApp = !!status.through_app
+  const link = inApp ? 'code' : 'lien'
   const [token, setToken] = useState('')
   const [preview, setPreview] = useState<InvitationPreview | null>(null)
   const [passkey, setPasskey] = useState<any>(null)
@@ -181,6 +184,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Pro
           Retour
         </button>
       )}
+      {inApp && <CabinetLinkFooter />}
     </div>
   )
   const common = { error, busy, hosted: status.hosted }
@@ -195,7 +199,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Pro
       <Card
         {...common}
         title={preview ? `Bienvenue ${preview.full_name}` : 'Votre invitation'}
-        intro={preview ? `${preview.invited_by ? `Invitation de ${preview.invited_by}. ` : ''}${ROLE_INTRO[preview.role] || ''}` : 'Vérification du lien...'}
+        intro={preview ? `${preview.invited_by ? `Invitation de ${preview.invited_by}. ` : ''}${ROLE_INTRO[preview.role] || ''}` : `Vérification du ${link}...`}
         submitLabel={preview ? 'Continuer' : undefined}
         icon={<ArrowRight className="w-4 h-4" />}
         onSubmit={() => withPin(askActivation)}
@@ -204,7 +208,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Pro
         {preview && (
           <>
             {pinChoice}
-            <p className="text-xs text-[#5c7361] dark:text-slate-300">Ce lien ne sert qu&apos;une fois. Ouvrez-le sur l&apos;appareil que vous utiliserez.</p>
+            <p className="text-xs text-[#5c7361] dark:text-slate-300">{inApp ? "Ce code d'accès ne sert qu'une fois, sur cet ordinateur." : "Ce lien ne sert qu'une fois. Ouvrez-le sur l'appareil que vous utiliserez."}</p>
           </>
         )}
       </Card>
@@ -283,7 +287,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Pro
       <Card
         {...common}
         title="ZLCompta est verrouillé"
-        intro={`${name ? `Bonjour ${name}. ` : ''}Saisissez votre code personnel. Si vous l'avez oublié, demandez un nouveau lien.`}
+        intro={`${name ? `Bonjour ${name}. ` : ''}Saisissez votre code personnel. Si vous l'avez oublié, demandez un nouveau ${link} à votre cabinet.`}
         submitLabel="Ouvrir"
         icon={<LogIn className="w-4 h-4" />}
         onSubmit={() => unlock(async () => ({ pin }))}
@@ -325,7 +329,11 @@ export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Pro
     <Card
       {...common}
       title="Accès sur invitation"
-      intro="Cet appareil n'est pas encore reconnu. Ouvrez ici le lien d'invitation reçu de votre cabinet. Si le lien a déjà servi, demandez-en un nouveau."
+      intro={
+        inApp
+          ? "Cet ordinateur n'est pas reconnu par votre cabinet. Demandez-lui un nouveau code d'accès."
+          : "Cet appareil n'est pas encore reconnu. Ouvrez ici le lien d'invitation reçu de votre cabinet. Si le lien a déjà servi, demandez-en un nouveau."
+      }
       footer={footer}
     />
   )

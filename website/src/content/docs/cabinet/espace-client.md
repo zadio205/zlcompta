@@ -10,9 +10,11 @@ L'écran **Espace Client & Pièces** réunit les pièces demandées au client, s
 | | Application de bureau | [Mode serveur](../../demarrer/serveur-cabinet/) |
 |---|---|---|
 | Suivre les demandes, copier la relance | Oui | Oui |
-| Le client se connecte et envoie ses pièces | Non | Oui |
+| Le client se connecte et envoie ses pièces | Oui, [avec un code](../acces-client-par-code/) | Oui |
 
 ## Donner un accès au client
+
+Depuis l'application de bureau, suivez [Donner accès au client par code](../acces-client-par-code/). En mode serveur :
 
 1. L'expert-comptable ouvre **Comptes du cabinet**.
 2. Il ajoute la personne avec le rôle **Client (espace client seulement)** et coche ses dossiers.
