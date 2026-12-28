@@ -241,11 +241,12 @@ try {
   await step('Import TXT et CSV : colonnes absentes complétées, en immobilisations puis en banque', async () => {
     const file = (name, body) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(body) })
     await open('Immobilisations & 5 PDF')
-    await main.locator('input[type=file][accept*=".xls"]').setInputFiles(file('immos.txt', 'Libellé;Valeur\nServeur de test;3000,00\n'))
+    await main.locator('input[type=file][accept*=".xls"]').setInputFiles(file('immos.txt', 'Fournisseur;Libellé;N° facture;Valeur;TVA\nLDLC;Serveur de test;F-12;3000,00;600,00\n'))
     let panel = main.getByRole('region', { name: 'Import des immobilisations' })
     const run = () => panel.getByRole('button', { name: /^Importer \d/ })
     await panel.getByText(/sans date : indiquez/).waitFor()
     assert(await run().isDisabled(), 'une date ne s’invente pas')
+    assert.match(await panel.getByRole('region', { name: 'Colonnes retirées' }).innerText(), /3 colonnes retirées[^]*Fournisseur[^]*N° facture[^]*TVA/)
     await panel.getByLabel("Compte d'immobilisation par défaut").fill('205000')
     await panel.getByLabel("Compte d'immobilisation par défaut").press('Enter')
     await panel.getByRole('cell', { name: '205000' }).waitFor()

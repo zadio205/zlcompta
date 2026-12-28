@@ -6,6 +6,7 @@ import { fileShape, recallColumns, rememberColumns } from '../../utils/columnMem
 import { ignoreSecondClick } from '../../utils/doubleClick'
 import { AddedValues } from './AddedValues'
 import { FileColumns } from './FileColumns'
+import { RemovedColumns } from './RemovedColumns'
 import { box, field } from './styles'
 
 const cell = (value: string | number) =>
@@ -128,6 +129,8 @@ export const FileImportPanel: React.FC<Props> = ({ title, file, memory, noun, on
               {shown && <FileColumns fields={preview.fields.map((f) => [f.role, f.name])} preview={shown} cents={!!options.cents} onChange={change} />}
             </div>
           </details>
+
+          <RemovedColumns columns={preview.removed} />
 
           <AddedValues values={preview.defaults} onChange={(role, value) => change({ defaults: { ...options.defaults, [role]: value } })} />
 

@@ -146,6 +146,19 @@ def find_columns(row: List[Any], known: Dict[str, Tuple[str, ...]] = TITLES, loo
     return found
 
 
+def removed_columns(rows: List[List[Any]], header: int, used: Any) -> List[dict]:
+    """Colonnes remplies du fichier dont ZLCompta n'a pas besoin : leur nom et un exemple, pour que l'utilisateur vérifie qu'elles ne manquent pas."""
+    examples: Dict[int, str] = {}
+    for row in rows[header + 1:]:
+        for index, cell in enumerate(row):
+            if index not in examples and index not in used and (text := text_of(cell)):
+                examples[index] = text[:40]
+    titles = rows[header] if header >= 0 else []
+    return [
+        {"index": i, "name": (text_of(titles[i]) if i < len(titles) else "")[:60] or f"Colonne {i + 1}", "example": examples[i]} for i in sorted(examples)
+    ]
+
+
 def _is_complete(columns: Dict[str, int]) -> bool:
     return "account" in columns and ({"debit", "credit"} <= columns.keys() or "amount" in columns)
 
@@ -754,6 +767,7 @@ def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, opti
         "journal_code": _choose_journal(journals, options.journal_code, set()),
         "needs_date": False,
         "defaults": [],
+        "removed": [],
         "accounts": [], "entries": [], "totals": [], "warnings": [], "problems": [], "problems_count": 0,
     }
     problems, warnings = [], preview["warnings"]
@@ -770,6 +784,8 @@ def _analyse(db: Session, company_id: int, fiscal_year_id: int, raw: bytes, opti
     read = _read_lines(rows, header + 1, columns, options)
     lines = read["lines"]
     problems += read["problems"]
+    # La répartition analytique est reconnue mais pas reprise
+    preview["removed"] = removed_columns(rows, header, {i for role, i in columns.items() if role != "analytic"})
     preview["undated"] = read["undated"]
     preview["needs_date"] = read["undated"] > 0
     preview["journal_code"] = _choose_journal(journals, options.journal_code, {l["journal"] for l in lines if l["journal"]})

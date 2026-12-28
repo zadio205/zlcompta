@@ -168,3 +168,45 @@ def test_payroll_shows_the_columns_it_adds(client):
     seen = send("preview", **chosen)
     assert seen["problems"] == [] and seen["entries"][0]["piece_ref"] == "P03" and seen["entries"][0]["lines"][0]["label"] == "Paie de mars"
     assert len(send("import", **chosen)["entries"]) == 1
+
+
+def _removed(preview):
+    return [c["name"] for c in preview["removed"]]
+
+
+def test_extra_columns_are_removed_and_listed(client, cid):
+    wide = (
+        "Numéro de compte;Date opération;Libellé;Référence;Catégorie;Débit;Crédit;Montant;Solde;Date valeur;Vide\n"
+        "123456;15/01/2025;VIR DUPONT SARL;R1;Ventes;;1234,56;1234,56;2234,56;15/01/2025;\n"
+        "123456;16/01/2025;PRLV EDF ENERGIE;R2;Energie;80,00;;80,00;2154,56;à venir;\n"
+        "123456;17/01/2025;CB PAPETERIE;R3;Bureau;12,50;;12,50;2142,06;17/01/2025;\n"
+    )
+    seen = bank(client, cid, wide)
+    assert seen["problems"] == [] and _moves(seen) == EXPECTED  # le montant sans signe ne l'emporte pas sur débit et crédit
+    assert _removed(seen) == ["Numéro de compte", "Référence", "Catégorie", "Solde"]
+    # Le même relevé sans les colonnes en trop est reconnu comme déjà importé
+    assert bank(client, cid, wide, "import").json()["inserted"] == 3
+    assert bank(client, cid, "Date;Libellé;Débit;Crédit\n15/01/2025;VIR DUPONT SARL;;1234,56\n")["duplicates"] == 1
+    seen = bank(client, cid, "0012;15/01/2025;VIR;REF1;1234,56;EUR\n0012;16/01/2025;EDF ENERGIE;REF2;-80,00;EUR\n")
+    assert _removed(seen) == ["Colonne 1", "Colonne 4", "Colonne 6"] and seen["removed"][1]["example"] == "REF1"
+
+    seen = assets(client, cid, (
+        "Code;Famille;Libellé;Compte immobilisation;Compte amortissement;Compte dotation;Date mise en service;Valeur brute;Durée;Dotation exercice;"
+        "Cumul amortissements;VNC;Fournisseur;Montant TVA;Montant TTC\n"
+        "I1;MAT;Presse;215400;281540;681120;15/03/2024;12000,00;5;2400;4000;8000;X;2400;14400\n"
+    ))
+    assert _sheets(seen) == [("Presse", "215400", "2024-03-15", "5 ans", 12000.0)] and not seen["problems"]
+    assert _removed(seen) == [
+        "Code", "Famille", "Compte amortissement", "Compte dotation", "Dotation exercice", "Cumul amortissements", "VNC", "Fournisseur", "Montant TVA", "Montant TTC",
+    ]
+
+
+def test_payroll_extra_columns_are_removed(client):
+    company = new_company(client)
+    content = (
+        "Matricule;Date;Journal;Compte;Libellé;Débit;Crédit;Devise;Section analytique;Établissement\n"
+        "7;31/03/2025;OD;641000;Bruts;3000,00;;EUR;A1;Paris\n7;31/03/2025;OD;421000;Nets;;3000,00;EUR;A1;Paris\n"
+    )
+    url = f"/api/companies/{company['id']}/v3/payroll-file/preview?fiscal_year_id={company['fiscal_years'][0]['id']}"
+    seen = _post(client, url, content, "paie.csv").json()
+    assert seen["problems"] == [] and _removed(seen) == ["Matricule", "Devise", "Section analytique", "Établissement"]

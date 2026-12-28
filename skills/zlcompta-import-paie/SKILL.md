@@ -1,6 +1,6 @@
 ---
 name: zlcompta-import-paie
-description: Adapter et importer dans ZLCompta un fichier TXT ou CSV d'écritures de paie de tout logiciel (Silae, PayFit, Fulll, ACD…), même si des colonnes manquent. À utiliser pour « importe cette paie », « adapte ce fichier de paie », « le fichier de paie n'est pas reconnu ».
+description: Adapter et importer dans ZLCompta un fichier TXT ou CSV d'écritures de paie de tout logiciel (Silae, PayFit, Fulll, ACD…), même si des colonnes manquent ou sont en trop. À utiliser pour « importe cette paie », « adapte ce fichier de paie », « le fichier de paie n'est pas reconnu ».
 ---
 
 # Importer une paie en TXT ou CSV
@@ -37,11 +37,16 @@ Droit de la clé : **saisie** (lecture pour l'analyse seule). Si le connecteur e
 
 Relance `analyser_fichier_import` après chaque réglage, jusqu'à `pret_a_importer`.
 
-## 4. Importer, après accord
+## 4. Colonnes en trop
+
+`colonnes_retirees` liste les colonnes du fichier dont ZLCompta n'a pas besoin, avec un exemple. Elles ne sont pas importées et le fichier n'est pas modifié : n'enlève rien toi-même du texte.
+Vérifie qu'aucune n'est utile : un libellé, une pièce ou un numéro d'écriture au titre inhabituel. Si oui, ajoute-la dans `colonnes`. La répartition analytique n'est pas reprise : dis-le.
+
+## 5. Importer, après accord
 
 Montre les valeurs ajoutées, les comptes à créer et `totaux_a_comparer_au_livre_de_paie` : l'utilisateur les compare au livre de paie. Puis `importer_fichier` avec exactement les mêmes paramètres.
 
-## 5. Contrôler et rendre compte
+## 6. Contrôler et rendre compte
 
 - `detail_ecriture` : débit égal au crédit, bon journal, bonne date.
 - `verifier_piste_audit` intacte.

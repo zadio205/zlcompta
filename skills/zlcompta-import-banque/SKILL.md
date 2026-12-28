@@ -1,6 +1,6 @@
 ---
 name: zlcompta-import-banque
-description: Adapter et importer dans ZLCompta un relevé bancaire TXT ou CSV de toute banque, même sans titres ou avec des colonnes absentes. À utiliser pour « importe ce relevé », « adapte ce CSV de banque », « le relevé n'est pas reconnu ».
+description: Adapter et importer dans ZLCompta un relevé bancaire TXT ou CSV de toute banque, même sans titres ou avec des colonnes absentes ou en trop. À utiliser pour « importe ce relevé », « adapte ce CSV de banque », « le relevé n'est pas reconnu ».
 ---
 
 # Importer un relevé bancaire en TXT ou CSV
@@ -33,11 +33,16 @@ Si tous les montants sont positifs sans colonne de sens, ne l'importe pas ainsi 
 - **Date de valeur** : la date de l'opération. **Devise** : l'euro.
 - **Montant** : aucune valeur par défaut.
 
-## 4. Importer, après accord
+## 4. Colonnes en trop
+
+`colonnes_retirees` liste les colonnes du fichier dont ZLCompta n'a pas besoin, avec un exemple. Elles ne sont pas importées et le fichier n'est pas modifié : n'enlève rien toi-même du texte.
+Vérifie qu'aucune n'est utile : une colonne Débit ou un libellé plus complet, par exemple. Si oui, change `colonnes`. Solde, catégorie, référence et type d'opération sont retirés normalement.
+
+## 5. Importer, après accord
 
 Quand le relevé donne les soldes, vérifie : solde de début + `total` = solde de fin. Un écart signale une ligne perdue ou un signe faux. Montre ensuite le nombre d'opérations, les valeurs ajoutées et `deja_importes`, puis `importer_fichier` avec exactement les mêmes paramètres.
 
-## 5. Contrôler et rendre compte
+## 6. Contrôler et rendre compte
 
 - `rapprochement_bancaire(company_id, fiscal_year_id)` : les opérations sont là, à rapprocher.
 - `verifier_piste_audit` intacte.

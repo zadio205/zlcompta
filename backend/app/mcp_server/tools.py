@@ -1216,7 +1216,7 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
         reglages: Optional[ReglagesImport] = None,
     ) -> dict:
         """Lit un fichier TXT ou CSV de paie, d'immobilisations ou de banque et montre ce que l'import donnerait, sans rien enregistrer :
-        colonnes reconnues, `valeurs_ajoutees` pour les colonnes absentes, avertissements, problèmes, doublons, premières lignes.
+        colonnes reconnues, `valeurs_ajoutees` pour les colonnes absentes, `colonnes_retirees` pour celles en trop, avertissements, problèmes, doublons, premières lignes.
         `contenu` est le texte intégral du fichier, recopié tel quel. fiscal_year_id est obligatoire pour la PAIE."""
         settings = reglages or ReglagesImport()
         args = {"company_id": company_id, "type_fichier": type_fichier, "caracteres": len(contenu), "fiscal_year_id": fiscal_year_id}
@@ -1244,7 +1244,8 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
             return {
                 "pret_a_importer": not preview["problems"], "colonnes": preview["columns"], "colonnes_reconnues": preview["recognised"],
                 "colonnes_deduites_du_contenu": preview["guessed"], "ligne_titres": preview["header_row"], "apercu_brut": preview["raw_lines"] or preview["sample"],
-                "positions": preview["cuts"], "valeurs_ajoutees": preview["defaults"], "avertissements": preview["warnings"],
+                "positions": preview["cuts"], "valeurs_ajoutees": preview["defaults"],
+                "colonnes_retirees": preview["removed"], "avertissements": preview["warnings"],
                 "problemes": preview["problems"], "nombre_problemes": preview["problems_count"], **details,
             }
 
