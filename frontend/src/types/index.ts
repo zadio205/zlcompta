@@ -959,6 +959,13 @@ export interface AddedValue {
   choices?: string[]
 }
 
+/** Colonne du fichier dont ZLCompta n'a pas besoin. */
+export interface RemovedColumn {
+  index: number
+  name: string
+  example: string
+}
+
 export interface FileImportOptions {
   sheet?: number
   header_row?: number
@@ -980,6 +987,7 @@ export interface FileImportPreview {
   raw_lines: string[]
   sample: string[][]
   defaults: AddedValue[]
+  removed: RemovedColumn[]
   table: { role: string; name: string }[]
   rows: { line: number; added: string[]; duplicate: boolean; values: Record<string, string | number> }[]
   count: number
@@ -1022,6 +1030,7 @@ export interface PayrollFilePreview {
   journal_code: string
   needs_date: boolean
   defaults: AddedValue[]
+  removed: RemovedColumn[]
   accounts: { source: string; target: string; file_label: string; label: string; exists: boolean; note: string; debit: number; credit: number }[]
   entries: {
     date: string

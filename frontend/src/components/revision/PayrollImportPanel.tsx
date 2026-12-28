@@ -6,6 +6,7 @@ import { fileShape, recallColumns, rememberColumns } from '../../utils/columnMem
 import { ignoreSecondClick } from '../../utils/doubleClick'
 import { AddedValues } from '../imports/AddedValues'
 import { FileColumns } from '../imports/FileColumns'
+import { RemovedColumns } from '../imports/RemovedColumns'
 import { box, field } from '../imports/styles'
 
 const COLUMNS: [PayrollColumn, string][] = [
@@ -189,6 +190,8 @@ export const PayrollImportPanel: React.FC<Props> = ({ company, fy, onImported })
               {shown && <FileColumns fields={COLUMNS} preview={shown} cents={!!options.cents} onChange={change} />}
             </div>
           </details>
+
+          <RemovedColumns columns={preview.removed} />
 
           <AddedValues
             values={preview.defaults.map((d) => ({

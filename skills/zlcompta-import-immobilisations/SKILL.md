@@ -1,6 +1,6 @@
 ---
 name: zlcompta-import-immobilisations
-description: Adapter et importer dans ZLCompta un fichier TXT ou CSV d'immobilisations de tout logiciel, en complétant les colonnes absentes (compte, durée, mode). À utiliser pour « importe ces immobilisations », « reprends ce fichier d'immos », « il manque la durée dans ce fichier ».
+description: Adapter et importer dans ZLCompta un fichier TXT ou CSV d'immobilisations de tout logiciel, en complétant les colonnes absentes (compte, durée, mode) et en retirant celles en trop. À utiliser pour « importe ces immobilisations », « reprends ce fichier d'immos », « il manque la durée dans ce fichier ».
 ---
 
 # Importer des immobilisations en TXT ou CSV
@@ -33,17 +33,22 @@ La durée se lit aussi en mois ou se déduit d'un taux linéaire. La valeur d'or
 
 Si des biens de natures différentes n'ont pas de compte, une seule valeur ne convient pas : demande un export avec le compte, ou un fichier par nature.
 
-## 3. Lire les avertissements
+## 3. Colonnes en trop
+
+`colonnes_retirees` liste les colonnes du fichier dont ZLCompta n'a pas besoin, avec un exemple. Elles ne sont pas importées et le fichier n'est pas modifié : n'enlève rien toi-même du texte.
+Vérifie qu'aucune n'est utile : une durée, un numéro de série ou une date de mise en service au titre inhabituel. Si oui, ajoute-la dans `colonnes`. Fournisseur, TVA, dotation et valeur nette sont retirés normalement.
+
+## 4. Lire les avertissements
 
 - **Biens déjà sortis** : ils ne sont pas importés. C'est voulu.
 - **Amortissements cumulés** : ils ne sont pas repris, ZLCompta les recalcule. Compare après l'import.
 - **Comptes absents du plan** : signale-les.
 
-## 4. Importer, après accord
+## 5. Importer, après accord
 
 Montre le nombre de biens, le total, les valeurs ajoutées et les doublons. Puis `importer_fichier` avec exactement les mêmes paramètres.
 
-## 5. Contrôler et rendre compte
+## 6. Contrôler et rendre compte
 
 - `immobilisations` : le brut du fichier est égal aux comptes 20 et 21, le cumul est proche du compte 28. Explique chaque écart.
 - `verifier_piste_audit` intacte.

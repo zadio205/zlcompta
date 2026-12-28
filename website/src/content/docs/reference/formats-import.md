@@ -28,3 +28,7 @@ Pour la paie, les immobilisations et la banque, ZLCompta retrouve les colonnes p
 | Banque | Libellé, date de valeur, devise (euro) | Montant, date |
 
 Un montant ou une date illisible arrête l'import et le numéro de la ligne s'affiche. Rien n'est enregistré à moitié.
+
+## Colonnes en trop
+
+Un fichier peut avoir plus de colonnes que nécessaire : solde, catégorie, fournisseur, TVA… ZLCompta les retire de l'import et les affiche dans **Colonnes retirées**, avec un exemple de leur contenu. Votre fichier d'origine n'est pas modifié. Si une colonne retirée vous est utile, choisissez-la dans **Colonnes du fichier**.

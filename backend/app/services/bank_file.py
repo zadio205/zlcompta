@@ -134,8 +134,14 @@ def read_bank_file(raw: bytes, options: FileOptions) -> Tuple[dict, List[dict]]:
         first = next(title_of(c) for c in row if text_of(c))
         label = table.text(row, "label")
         try:
-            day = parse_date(table.cell(row, "date")) or parse_date(table.cell(row, "value_date"))
-            value_day = parse_date(table.cell(row, "value_date"))
+            day = parse_date(table.cell(row, "date"))
+            try:
+                value_day = parse_date(table.cell(row, "value_date"))
+            except ValueError:  # facultative : elle n'empêche pas l'import si la date de l'opération est lue
+                if not day:
+                    raise
+                value_day = None
+            day = day or value_day
             date_error = False
         except ValueError:
             day = value_day = None
@@ -151,15 +157,16 @@ def read_bank_file(raw: bytes, options: FileOptions) -> Tuple[dict, List[dict]]:
             table.problems.append(f"ligne {number} (date illisible)")
             continue
         try:
-            if single:
+            moved = abs(read_amount(table.cell(row, "credit"), options.cents)) - abs(read_amount(table.cell(row, "debit"), options.cents))
+            if moved or not single:  # débit et crédit donnent le signe, qu'une colonne Montant en plus peut ne pas avoir
+                if not (debit or credit):
+                    raise ValueError
+                amount = moved
+            else:
                 amount = read_amount(table.cell(row, "amount"), options.cents)
                 if "sense" in table.columns and amount:
                     sense = table.text(row, "sense")
                     amount = abs(amount) * (_SIGNS.get(title_of(sense)) or _SIGNS[sense])
-            elif debit or credit:
-                amount = abs(read_amount(table.cell(row, "credit"), options.cents)) - abs(read_amount(table.cell(row, "debit"), options.cents))
-            else:
-                raise ValueError
         except (ValueError, KeyError):
             table.problems.append(f"ligne {number} (montant illisible)")
             continue

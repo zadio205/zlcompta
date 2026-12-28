@@ -121,6 +121,7 @@ ASSETS = Layout(
     dates=("date",),
     is_complete=lambda columns: "value" in columns and len(columns) > 1,
     guess=_guess,
+    not_kept=("cumulated",),
     missing="Colonnes non reconnues : indiquez au moins la valeur d'origine HT, et si possible le libellé, le compte et la date.",
 )
 

@@ -331,7 +331,7 @@ def test_import_skills_scenarios(mcp):
     assert _ok(s.call("importer_fichier", **call))["deja_au_fichier"] == 1
 
     ready, call = adapt("BANQUE", "Libellé;Montant\nVIR IMPORT;77,00\nPRLV IMPORT;-7,00\n", {"valeurs_par_defaut": {"date": "2025-10-05"}})
-    assert ready["total"] == 70
+    assert ready["total"] == 70 and ready["colonnes_retirees"] == []
     assert _ok(s.call("importer_fichier", **call))["ajoutees"] == 2
     assert _ok(s.call("importer_fichier", **call))["deja_importees"] == 2
     _refused(s.call("analyser_fichier_import", **dict(call, compte_banque="606000")), "512")

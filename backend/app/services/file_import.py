@@ -30,6 +30,7 @@ from .payroll_import import (
     parse_amount,
     parse_date,
     read_sheets,
+    removed_columns,
     text_of,
     title_of,
 )
@@ -61,7 +62,8 @@ class Layout:
     dates: Tuple[str, ...]
     is_complete: Callable[[Dict[str, int]], bool]
     guess: Callable[[Rows], Dict[str, int]]
-    missing: str  # message quand une colonne indispensable n'est pas trouvée
+    not_kept: Tuple[str, ...] = ()  # colonnes lues pour un avertissement, mais non reprises
+    missing: str = ""  # message quand une colonne indispensable n'est pas trouvée
 
 
 class CommaSeparated(list):
@@ -238,6 +240,7 @@ def read_table(raw: bytes, options: FileOptions, layout: Layout) -> Table:
         "cuts": rows.cuts if fixed else [],
         "raw_lines": [l[:400] for l in rows.lines[start:start + 8]] if fixed else [],
         "sample": [[text_of(c)[:60] for c in r] for r in rows[start:start + 8]],
+        "removed": removed_columns(rows, header, {i for role, i in columns.items() if role not in layout.not_kept}) if recognised else [],
         "defaults": [], "table": [], "rows": [], "count": 0, "duplicates": 0, "total": 0.0,
         "warnings": [], "problems": [], "problems_count": 0,
     }
