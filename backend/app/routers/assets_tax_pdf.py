@@ -15,8 +15,8 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from ..cerfa_editions import filing_edition
 from ..database import get_db
-from ..auth.context import current_user
-from ..models import Company, FacturXInvoice, FiscalYear, FixedAsset, LocalUser, TaxFormAdjustment
+from ..auth.context import current_user, is_server_mode
+from ..models import Company, FacturXInvoice, FiscalYear, FixedAsset, LocalUser, TaxFormAdjustment, UserCredential
 from ..schemas import ApiModel, FacturXImportXMLRequest, FixedAssetUpdate
 from ..services.accounting import compute_financial_statements, compute_general_ledger, compute_trial_balance
 from ..services.asset_file import assets_csv_template, import_assets_file, preview_assets_file
@@ -97,6 +97,10 @@ def _serialize_local_user(u: LocalUser) -> dict:
 @router.get("/users")
 def list_local_users(db: Session = Depends(get_db)):
     users = db.query(LocalUser).filter(LocalUser.is_active == True).order_by(LocalUser.id.asc()).all()  # noqa: E712
+    if not is_server_mode():
+        # Un client invité par code ne travaille pas sur ce poste : ce n'est pas un profil à choisir
+        invited = {i for (i,) in db.query(UserCredential.user_id)}
+        users = [u for u in users if u.role != "DIRIGEANT" or u.id not in invited]
     return [_serialize_local_user(u) for u in users]
 
 

@@ -13,9 +13,12 @@ import ipaddress
 import logging
 import os
 import socket
+import ssl
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from .access_code import key_pin
 
 logger = logging.getLogger("zlcompta.server")
 
@@ -64,7 +67,8 @@ def ensure_self_signed_cert(directory: Path, extra_names: list[str]) -> tuple[Pa
             except ValueError:
                 logger.warning("Nom ignoré dans le certificat : %s", name)
 
-    key = ec.generate_private_key(ec.SECP256R1())
+    # La clé survit au renouvellement : les applications des clients la reconnaissent par son empreinte
+    key = serialization.load_pem_private_key(key_path.read_bytes(), None) if key_path.is_file() else ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ZLCompta - serveur du cabinet")])
     cert = (
         x509.CertificateBuilder()
@@ -254,6 +258,7 @@ def main(argv: list[str]) -> int:
             cert, key = args.tls_cert, args.tls_key
         else:
             cert, key = ensure_self_signed_cert(DATA_DIR / "tls", args.name)
+            os.environ["ZLCOMPTA_TLS_PIN"] = key_pin(ssl.PEM_cert_to_DER_cert(cert.read_text()))
         tls = {"ssl_certfile": str(cert), "ssl_keyfile": str(key)}
 
     scheme = "http" if args.behind_proxy else "https"

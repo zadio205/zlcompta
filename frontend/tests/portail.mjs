@@ -150,6 +150,7 @@ try {
   await accountant.getByLabel('Email').fill('paul@exemple.fr')
   await accountant.getByLabel('Rôle', { exact: true }).selectOption('DIRIGEANT')
   await accountant.locator('form').getByText('Boulangerie Durand').click()
+  await accountant.locator('form').getByLabel('Balance générale').check()
   await button(accountant, 'Inviter').click()
   const clientUrl = await link(accountant)
   await shot(accountant, '5-comptes-du-cabinet')
@@ -168,7 +169,8 @@ try {
   await shot(client, '6-verrouille')
   await button(client, FINGERPRINT).click()
   await client.getByText('Boulangerie Durand').first().waitFor()
-  step('client : espace client, puis réouverture par empreinte')
+  await client.getByRole('heading', { name: 'Consulter ma comptabilité' }).waitFor()
+  step('client : espace client et états choisis par le cabinet, puis réouverture par empreinte')
 
   await accountant.context().clearCookies({ name: /zlc_session/ })
   await accountant.reload()

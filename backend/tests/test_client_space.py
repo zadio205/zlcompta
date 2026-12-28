@@ -9,13 +9,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.access import SIGNED_WEBHOOK
+from app.auth.context import CLIENT_VIEWS
 from app.auth.middleware import ServerAuthMiddleware
-from app.auth.service import COOKIE_NAME, create_account, open_session, resolve_session, set_dossiers
+from app.auth.service import COOKIE_NAME, create_account, open_session, resolve_session, set_dossiers, set_shared_views
 from app.database import BACKUPS_DIR, SessionLocal
 from app.main import app
 from app.models import ClientDeposit, DocumentRequest, DossierAccess, FiscalYear, GedDocument, JournalEntry, LocalUser, SharedDocument, UserCredential
 from app.services.paf import verify_audit_chain
-from helpers import entry_payload, new_company
+from helpers import balances, entry_payload, new_company, post_entry
 
 PDF = b"%PDF-1.4\n%%EOF"
 
@@ -327,3 +328,108 @@ def test_an_archived_file_can_be_read_but_receives_nothing(desk, world):
     assert _send(world["rival"], other).status_code == 409
     with SessionLocal() as db:
         assert before == (db.query(GedDocument).count(), db.query(FiscalYear).count())
+
+
+# --- États comptables ouverts au client ---
+
+
+@pytest.fixture()
+def books(desk):
+    """Dossier avec des écritures, et un client à qui rien n'est encore ouvert."""
+    company = new_company(desk, name="Menuiserie Hoarau")
+    cid, fy = company["id"], company["fiscal_years"][0]["id"]
+    post_entry(desk, cid, fy, "2025-01-05", [("512000", 10000), ("101000", -10000)])
+    post_entry(desk, cid, fy, "2025-02-10", [("411000", 1200, "DURAND"), ("706000", -1000), ("445710", -200)])
+    post_entry(desk, cid, fy, "2025-03-10", [("606400", 300), ("401000", -300, "PAPETERIE")])
+    name = f"client.{cid}"
+    return {"id": cid, "fy": fy, "name": name, "client": _account(name, "DIRIGEANT", [cid])}
+
+
+def _share(name: str, *views: str) -> None:
+    with SessionLocal() as db:
+        set_shared_views(db, db.query(LocalUser).filter(LocalUser.username == name).one(), list(views))
+        db.commit()
+
+
+def _read(client, books, view, **params):
+    return client.get(f"/api/espace-client/dossiers/{books['id']}/etats/{view}", params={"fiscal_year_id": books["fy"], **params})
+
+
+def test_nothing_is_readable_until_the_cabinet_shares_it(books):
+    client = books["client"]
+    root = f"/api/espace-client/dossiers/{books['id']}"
+    assert (client.get(root).json()["statements"], client.get(root).json()["fiscal_years"]) == ([], [])
+    for view in CLIENT_VIEWS:
+        assert _read(client, books, view).status_code == 403
+        assert _read(client, books, f"{view}/pdf").status_code == 403
+    for view in CLIENT_VIEWS:
+        _share(books["name"], view)
+        assert [s["id"] for s in client.get(root).json()["statements"]] == [view]
+        assert {v for v in CLIENT_VIEWS if _read(client, books, v).status_code == 200} == {view}
+        assert _read(client, books, f"{view}/pdf").content.startswith(b"%PDF-")
+    _share(books["name"])
+    assert _read(client, books, view).status_code == 403  # retiré : fermé dès la lecture suivante
+    assert _read(client, books, "LIASSE").status_code == 403
+
+
+def test_the_client_reads_the_same_figures_as_the_cabinet(desk, books):
+    client = books["client"]
+    _share(books["name"], *CLIENT_VIEWS)
+    years = client.get(f"/api/espace-client/dossiers/{books['id']}").json()["fiscal_years"]
+    assert [y["id"] for y in years] == [books["fy"]]  # un exercice sans écriture n'est pas proposé
+
+    def cells(view, group=0, **params):
+        return [r["cells"] for r in _read(client, books, view, **params).json()["groups"][group]["rows"]]
+
+    balance = cells("BALANCE")
+    assert {r[0]: round(r[4] - r[5], 2) for r in balance[:-1]} == balances(desk, books["id"], books["fy"])
+    assert balance[-1][1:4] == ["Total", 11500.0, 11500.0]
+    assert ["Résultat net", 700.0] in cells("RESULTAT")
+    assert cells("BILAN", 0)[-1] == ["Total général", 11200.0] and cells("BILAN", 1)[-1] == ["Total général", 11200.0]
+    assert cells("TIERS", 0)[0][:2] == ["DURAND", 1200.0] and cells("TIERS", 1)[0][:2] == ["PAPETERIE", 300.0]
+    assert _read(client, books, "BALANCE").json()["provisional"] is True
+    # Rien d'interne ne part avec les chiffres
+    text = "".join(_read(client, books, v).text for v in CLIENT_VIEWS)
+    for private in ("entry_id", "line_id", "anomaly", "ged", "status", "ecriture_num", "journal_code"):
+        assert private not in text
+
+
+def test_a_long_ledger_account_opens_on_request(desk, books):
+    cid, fy, client = books["id"], books["fy"], books["client"]
+    for i in range(55):
+        post_entry(desk, cid, fy, "2025-04-01", [("626000", 10 + i), ("512000", -10 - i)], piece_ref=f"TEL{i}")
+    _share(books["name"], "GRAND_LIVRE")
+    phone = next(g for g in _read(client, books, "GRAND_LIVRE").json()["groups"] if g["account"] == "626000")
+    assert (len(phone["rows"]), phone["hidden_rows"], phone["balance"]) == (50, 5, 2035.0)
+    (whole,) = _read(client, books, "GRAND_LIVRE", account="626000").json()["groups"]
+    assert (len(whole["rows"]), whole["hidden_rows"]) == (56, 0) and whole["rows"][-1]["strong"]
+    assert _read(client, books, "GRAND_LIVRE", account="62").json()["groups"] == []
+    found = _read(client, books, "GRAND_LIVRE", search="tel54").json()["groups"]
+    assert {g["account"]: len(g["rows"]) for g in found} == {"512000": 1, "626000": 1}
+
+
+def test_shared_statements_stay_within_the_client_files(books, world):
+    client = books["client"]
+    _share(books["name"], *CLIENT_VIEWS)
+    for view in CLIENT_VIEWS:
+        assert client.get(f"/api/espace-client/dossiers/{world['mine']}/etats/{view}", params={"fiscal_year_id": world["fy"]}).status_code == 404
+        # Exercice d'un autre dossier glissé dans l'adresse
+        assert _read(client, books, view, fiscal_year_id=world["fy"]).status_code == 404
+        assert _read(client, books, f"{view}/pdf", fiscal_year_id=world["fy"]).status_code == 404
+    assert client.get(f"/api/companies/{books['id']}/trial-balance", params={"fiscal_year_id": books["fy"]}).status_code == 403
+
+
+def test_the_accounts_screen_chooses_the_statements(books, monkeypatch):
+    monkeypatch.setenv("ZLCOMPTA_SERVER_MODE", "1")
+    admin = _account(f"ec.{books['id']}", "EXPERT_COMPTABLE", [])
+    user = next(u for u in admin.get("/api/auth/users").json() if u["username"] == books["name"])
+    assert user["shared_views"] == []
+    r = admin.patch(f"/api/auth/users/{user['id']}", json={"shared_views": ["RESULTAT", "BILAN"]})
+    assert r.status_code == 200 and r.json()["shared_views"] == ["BILAN", "RESULTAT"] and r.json()["company_ids"] == [books["id"]]
+    assert _read(books["client"], books, "BILAN").status_code == 200
+    new = {"username": f"neuf.{books['id']}", "full_name": "Neuf", "company_ids": [books["id"]]}
+    assert admin.post("/api/auth/users", json={**new, "role": "COLLABORATEUR", "shared_views": ["BILAN"]}).status_code == 400
+    assert new["username"] not in admin.get("/api/auth/users").text  # refusé avant de créer le compte
+    assert admin.patch(f"/api/auth/users/{user['id']}", json={"shared_views": ["LIASSE"]}).status_code == 400
+    created = admin.post("/api/auth/users", json={**new, "username": f"neuf2.{books['id']}", "role": "DIRIGEANT", "shared_views": ["BILAN"]})
+    assert created.json()["shared_views"] == ["BILAN"]

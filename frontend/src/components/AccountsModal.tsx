@@ -3,6 +3,7 @@ import { Copy, KeyRound, Link2, UserPlus, X } from 'lucide-react'
 import { api } from '../api/client'
 import { Company, Invitation, ServerAccount } from '../types'
 import { InvitationLink } from './InvitationLink'
+import { CLIENT_VIEWS } from '../utils/collect'
 import { sendsMail } from '../utils/rights'
 
 const ROLES = [
@@ -12,7 +13,7 @@ const ROLES = [
 const CLIENT = { id: 'DIRIGEANT', label: 'Client (espace client seulement)' }
 const inputClass =
   'w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs focus:outline-none focus:ring-2 focus:ring-pistache-500'
-const EMPTY = { username: '', full_name: '', email: '', role: 'COLLABORATEUR', all_dossiers: false, company_ids: [] as number[], can_validate: false }
+const EMPTY = { username: '', full_name: '', email: '', role: 'COLLABORATEUR', all_dossiers: false, company_ids: [] as number[], can_validate: false, shared_views: [] as string[] }
 
 interface Access {
   all_dossiers: boolean
@@ -20,7 +21,7 @@ interface Access {
 }
 
 /** Choix des dossiers visibles par un collaborateur ou un client. */
-const DossierPicker: React.FC<{ companies: Company[]; value: Access; onChange: (v: Access) => void; noAll?: boolean }> = ({ companies, value, onChange, noAll }) => {
+export const DossierPicker: React.FC<{ companies: Company[]; value: Access; onChange: (v: Access) => void; noAll?: boolean }> = ({ companies, value, onChange, noAll }) => {
   const [search, setSearch] = useState('')
   const wanted = search.trim().toLowerCase()
   const shown = wanted ? companies.filter((c) => c.name.toLowerCase().includes(wanted) || c.siren.includes(wanted)) : companies
@@ -57,6 +58,25 @@ const DossierPicker: React.FC<{ companies: Company[]; value: Access; onChange: (
   )
 }
 
+/** États comptables qu'un client peut lire. Rien n'est coché au départ. */
+export const ViewPicker: React.FC<{ value: string[]; onChange: (v: string[]) => void }> = ({ value, onChange }) => (
+  <fieldset className="space-y-1.5">
+    <legend className="font-semibold text-[#445949] dark:text-slate-300">Ce qu&apos;il peut consulter, en lecture seule</legend>
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1.5">
+      {CLIENT_VIEWS.map((v) => (
+        <label key={v.id} className="flex items-start gap-2 cursor-pointer min-w-0">
+          <input type="checkbox" className="mt-0.5" checked={value.includes(v.id)} onChange={(e) => onChange(e.target.checked ? [...value, v.id] : value.filter((x) => x !== v.id))} />
+          <span>
+            {v.label}
+            {v.hint && <span className="text-[#5c7361] dark:text-slate-400"> ({v.hint})</span>}
+          </span>
+        </label>
+      ))}
+    </div>
+    <p className="text-[#5c7361] dark:text-slate-400">Sans case cochée, il voit seulement les pièces demandées, ses envois et les documents partagés.</p>
+  </fieldset>
+)
+
 const Devices: React.FC<{ account: ServerAccount; busy: boolean; onRemove: (id: number, label: string) => void }> = ({ account, busy, onRemove }) => (
   <div className="space-y-1 py-1">
     {account.devices?.map((d) => (
@@ -84,7 +104,7 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
   const [issued, setIssued] = useState<{ username: string; password: string } | null>(null)
   const [invitation, setInvitation] = useState<Invitation | null>(null)
   const [recovery, setRecovery] = useState('')
-  const [editing, setEditing] = useState<({ userId: number } & Access) | null>(null)
+  const [editing, setEditing] = useState<({ userId: number; shared_views: string[] } & Access) | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -232,12 +252,17 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
                       disabled={busy}
                       aria-label={`Dossiers de ${a.full_name}`}
                       onClick={() =>
-                        setEditing(editing?.userId === a.id ? null : { userId: a.id, all_dossiers: a.all_dossiers, company_ids: a.company_ids })
+                        setEditing(editing?.userId === a.id ? null : { userId: a.id, all_dossiers: a.all_dossiers, company_ids: a.company_ids, shared_views: a.shared_views })
                       }
                       className="font-semibold text-pistache-700 dark:text-pistache-400 hover:underline cursor-pointer"
                     >
                       {a.all_dossiers ? 'Tous' : a.company_ids.length === 0 ? 'Aucun' : `${a.company_ids.length} dossier${a.company_ids.length > 1 ? 's' : ''}`}
                     </button>
+                  )}
+                  {a.role === 'DIRIGEANT' && a.shared_views.length > 0 && (
+                    <div className="text-[#5c7361] dark:text-slate-400">
+                      {a.shared_views.length} état{a.shared_views.length > 1 ? 's' : ''} à consulter
+                    </div>
                   )}
                 </td>
                 <td>
@@ -295,17 +320,18 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
                 <tr>
                   <td colSpan={5} className="pb-3">
                     <div className="p-3 rounded-xl bg-[#f6f9f2] dark:bg-forest-800/60 border border-[#e3ecd9] dark:border-forest-700 space-y-3">
-                      <DossierPicker noAll={a.role === 'DIRIGEANT'} companies={companies} value={editing} onChange={(v) => setEditing({ ...v, userId: a.id })} />
+                      <DossierPicker noAll={a.role === 'DIRIGEANT'} companies={companies} value={editing} onChange={(v) => setEditing({ ...editing, ...v })} />
+                      {a.role === 'DIRIGEANT' && <ViewPicker value={editing.shared_views} onChange={(shared_views) => setEditing({ ...editing, shared_views })} />}
                       <button
                         type="button"
                         disabled={busy}
                         onClick={async () => {
-                          const { all_dossiers, company_ids } = editing
-                          if (await run(() => api.updateAccountServer(a.id, { all_dossiers, company_ids }))) setEditing(null)
+                          const { all_dossiers, company_ids, shared_views } = editing
+                          if (await run(() => api.updateAccountServer(a.id, { all_dossiers, company_ids, shared_views }))) setEditing(null)
                         }}
                         className="px-3 py-1.5 rounded-xl font-semibold bg-pistache-600 hover:bg-pistache-700 text-white cursor-pointer disabled:opacity-50"
                       >
-                        Enregistrer les dossiers
+                        {a.role === 'DIRIGEANT' ? 'Enregistrer les accès' : 'Enregistrer les dossiers'}
                       </button>
                     </div>
                   </td>
@@ -329,7 +355,7 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
             <input required aria-label="Nom et prénom" placeholder="Nom et prénom" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} className={inputClass} />
             {!byInvitation && <input required aria-label="Identifiant" placeholder="Identifiant (prenom.nom)" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} className={inputClass} />}
             <input type="email" required={sendsMail()} aria-label="Email" placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={inputClass} />
-            <select aria-label="Rôle" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value, all_dossiers: false, can_validate: false })} className={inputClass}>
+            <select aria-label="Rôle" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value, all_dossiers: false, can_validate: false, shared_views: [] })} className={inputClass}>
               {[...ROLES, CLIENT].map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.label}
@@ -342,9 +368,7 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
               <div className="font-semibold text-[#445949] dark:text-slate-300">Dossiers visibles</div>
               <DossierPicker noAll={form.role === 'DIRIGEANT'} companies={companies} value={form} onChange={({ all_dossiers, company_ids }) => setForm({ ...form, all_dossiers, company_ids })} />
               {form.role === 'DIRIGEANT' ? (
-                <p className="text-[#5c7361] dark:text-slate-400">
-                  Le client voit les pièces demandées, ses envois et les documents que vous partagez. Il n&apos;accède jamais à la comptabilité.
-                </p>
+                <ViewPicker value={form.shared_views} onChange={(shared_views) => setForm({ ...form, shared_views })} />
               ) : (
                 <label className="flex items-center gap-2 font-semibold cursor-pointer pt-1">
                   <input type="checkbox" checked={form.can_validate} onChange={(e) => setForm({ ...form, can_validate: e.target.checked })} />

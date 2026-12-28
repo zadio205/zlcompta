@@ -487,7 +487,38 @@ export interface AuthStatus {
   sends_mail?: boolean
   device_protected?: boolean
   manages_cabinets?: boolean
+  /** Application installée, reliée à l'espace d'un cabinet par un code d'accès. */
+  through_app?: boolean
+  /** Le cabinet ne répond pas : message à afficher. */
+  unreachable?: string
   user: LocalUser | null
+}
+
+/** Accès des clients par code, ouvert depuis l'application de bureau du cabinet. */
+export interface ClientAccess {
+  enabled: boolean
+  open: boolean
+  error: string
+  address: string
+  port: number
+  site: string
+  network_addresses: string[]
+  clients: (Pick<ServerAccount, 'id' | 'full_name' | 'company_ids' | 'shared_views' | 'invitation_expires_at' | 'devices'>)[]
+}
+
+export interface ClientCode {
+  full_name: string
+  code: string
+  activation_code: string
+  expires_at: string
+}
+
+/** Cabinet auquel cette application est reliée. */
+export interface CabinetLink {
+  linked: boolean
+  active: boolean
+  site: string
+  token?: string
 }
 
 export interface Invitation {
@@ -499,6 +530,8 @@ export interface Invitation {
   sent: boolean
   /** À remettre à la personne quand le serveur n'envoie pas d'e-mails. */
   activation_code: string | null
+  /** Même invitation, à coller dans l'application installée. */
+  app_code?: string
 }
 
 export interface ActivationStep {
@@ -540,6 +573,8 @@ export interface ServerAccount extends LocalUser {
   /** Vrai aussi pour un expert-comptable, qui voit toujours tous les dossiers. */
   all_dossiers: boolean
   company_ids: number[]
+  /** États comptables ouverts à un client. */
+  shared_views: string[]
   /** Accès par invitation seulement. */
   invitation_expires_at?: string | null
   devices?: { id: number; label: string; protected: boolean; created_at: string; last_seen_at: string }[]
@@ -598,6 +633,27 @@ export interface ClientSpaceView {
   max_file_mb: number
   accepted_types: string[]
   read_only: boolean
+  /** États comptables que le cabinet laisse consulter. */
+  statements: { id: string; label: string }[]
+  fiscal_years: { id: number; label: string }[]
+}
+
+export interface StatementGroup {
+  title: string
+  rows: { cells: (string | number)[]; strong: boolean }[]
+  /** Grand livre seulement. */
+  account?: string
+  balance?: number
+  hidden_rows?: number
+}
+
+export interface SharedStatement {
+  id: string
+  label: string
+  period: string
+  provisional: boolean
+  columns: { label: string; amount: boolean }[]
+  groups: StatementGroup[]
 }
 
 export interface MissingInvoice {

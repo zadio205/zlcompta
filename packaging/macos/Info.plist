@@ -32,6 +32,8 @@
     <string>© 2026 ZLCompta — Suite Comptable &amp; Fiscale</string>
     <key>ZLGitHubRepo</key>
     <string>zadio205/zlcompta</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>ZLCompta utilise le réseau local pour relier un client à l'espace ouvert par son cabinet.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>

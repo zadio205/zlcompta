@@ -230,7 +230,12 @@ def _v8_tax_office(conn) -> None:
     )
 
 
-_STEPS = (_v1_former_updates, _v2_unique_references, _v3_signed_audit_trail, _v4_encrypted_bank_secrets, _v5_archives_and_ai_consent, _v6_rights_and_reduced_rate, _v7_official_liasse_zones, _v8_tax_office)
+def _v9_shared_views(conn) -> None:
+    """États comptables que le cabinet ouvre à un client : aucun pour les comptes existants."""
+    _add_columns(conn, "user_credentials", ("shared_views", "VARCHAR(200) NOT NULL DEFAULT ''"))
+
+
+_STEPS = (_v1_former_updates, _v2_unique_references, _v3_signed_audit_trail, _v4_encrypted_bank_secrets, _v5_archives_and_ai_consent, _v6_rights_and_reduced_rate, _v7_official_liasse_zones, _v8_tax_office, _v9_shared_views)
 SCHEMA_VERSION = len(_STEPS)
 
 

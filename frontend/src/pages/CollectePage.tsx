@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { Check, Copy, Eye, FileSearch, Inbox, RotateCcw, Send, Share2, UserPlus, X } from 'lucide-react'
+import { Check, Copy, Eye, FileSearch, Inbox, KeyRound, RotateCcw, Send, Share2, UserPlus, X } from 'lucide-react'
 import { api, fmtEur } from '../api/client'
 import { GedFilePreview } from '../components/GedFilePreview'
 import { CabinetClientSpace, CollectOverviewRow, CollectState, Company, FiscalYear, MissingInvoice } from '../types'
@@ -8,8 +8,9 @@ import { PIECE_TYPES, frDate, isWaiting } from '../utils/collect'
 interface Props {
   company: Company
   fy: FiscalYear
-  serverMode: boolean
   onOpenAccounts?: () => void
+  /** Application de bureau : donner un code au client. */
+  onOpenClientCodes?: () => void
   onOpenDossier: (companyId: number) => void
 }
 
@@ -32,7 +33,7 @@ const STATES: Record<CollectState, { label: string; tone: string }> = {
 
 const EMPTY = { title: '', detail: '', category: 'ACHATS', due_on: '', monthly: false, first_month: '', last_month: '', due_day: 10 }
 
-export const CollectePage: React.FC<Props> = ({ company, fy, serverMode, onOpenAccounts, onOpenDossier }) => {
+export const CollectePage: React.FC<Props> = ({ company, fy, onOpenAccounts, onOpenClientCodes, onOpenDossier }) => {
   const [space, setSpace] = useState<CabinetClientSpace | null>(null)
   const [overview, setOverview] = useState<CollectOverviewRow[]>([])
   const [missing, setMissing] = useState<MissingInvoice[] | null>(null)
@@ -145,15 +146,20 @@ export const CollectePage: React.FC<Props> = ({ company, fy, serverMode, onOpenA
 
       <div className={`${card} flex flex-wrap items-center justify-between gap-3`}>
         <p className="min-w-0">
-          {!serverMode
-            ? "L'accès du client demande le mode serveur du cabinet. Ici, vous pouvez déjà suivre les demandes et copier la relance."
-            : space.clients.length
-              ? `Accès client : ${space.clients.join(', ')}.`
+          {space.clients.length
+            ? `Accès client : ${space.clients.join(', ')}.`
+            : onOpenClientCodes
+              ? "Aucun client n'a encore accès à ce dossier. Donnez-lui un code : il ouvrira son espace depuis ZLCompta sur Mac ou Windows."
               : onOpenAccounts
                 ? "Aucun client n'a encore accès à ce dossier. Créez son compte avec le rôle « Client »."
                 : "Aucun client n'a encore accès à ce dossier. L'expert-comptable peut créer son compte."}
         </p>
         <div className="flex flex-wrap gap-2">
+          {onOpenClientCodes && (
+            <button type="button" onClick={onOpenClientCodes} className={secondary}>
+              <KeyRound className="w-3.5 h-3.5" /> Donner un code d&apos;accès
+            </button>
+          )}
           {onOpenAccounts && (
             <button type="button" onClick={onOpenAccounts} className={secondary}>
               <UserPlus className="w-3.5 h-3.5" /> Comptes du cabinet

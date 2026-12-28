@@ -13,18 +13,20 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
+from . import client_door
 from .access import LocalAccessMiddleware, dev_origin_regex
 from .actor import set_current_actor
 from .auth.context import is_hosted, is_server_mode
 from .auth.middleware import ServerAuthMiddleware
 from .auth.service import prepare_first_start
+from .cabinet_link import CabinetLinkMiddleware
 from .database import NotANumber, SessionLocal, upkeep
 from .limits import BodyLimitMiddleware
 from .migrations import SCHEMA_VERSION, open_database
 from .outbound import refuse_private_addresses
 from .page_policy import PAGE_POLICY
 from .routers import accounting, ai_agent, annual_legal, assets_tax_pdf, auth, banking, client_space, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, payments, statements, subscriptions, system, third_party_returns, time_tracking, v3_suite, veille
-from .routers import invitations
+from .routers import client_codes, invitations
 from .seed import seed_database
 from .services.auto_backup import start_auto_backup
 from .services.dossier_lifecycle import archived_refusal
@@ -80,7 +82,10 @@ async def lifespan(app: FastAPI):
     start_scheduler()
     if is_server_mode():
         start_reports()
+    else:
+        client_door.open_if_enabled(app)
     yield
+    client_door.close_door()
     stop_scheduler()
 
 
@@ -147,6 +152,7 @@ if is_server_mode():
     # Un grand livre de plusieurs Mo passe à quelques centaines de Ko sur le réseau du cabinet ou en 4G
     app.add_middleware(GZipMiddleware, minimum_size=2000, compresslevel=4)
 else:
+    app.add_middleware(CabinetLinkMiddleware)  # poste d'un client relié à son cabinet
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[],
@@ -164,6 +170,8 @@ app.include_router(invitations.router)
 app.include_router(invitations.portal)
 app.include_router(client_space.router)
 app.include_router(client_space.portal)
+app.include_router(client_codes.router)
+app.include_router(client_codes.link_router)
 app.include_router(companies.router)
 app.include_router(accounting.router)
 app.include_router(statements.router)

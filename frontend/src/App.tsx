@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react'
-import { Building2, Database, Plus, ShieldCheck, Sparkles, Upload } from 'lucide-react'
+import { Building2, Database, KeyRound, Plus, ShieldCheck, Sparkles, Upload } from 'lucide-react'
 import { defaultFiscalYear } from './utils/fiscalYear'
 import { api, setApiActor, writesCount } from './api/client'
 import { AnomaliesReport, AnomalyItem, Company, FiscalYear, LocalUser, PageId, RevisionDeepLink } from './types'
@@ -12,6 +12,8 @@ import { McpConnectorModal } from './components/McpConnectorModal'
 import { ProfileSettingsModal } from './components/ProfileSettingsModal'
 import { AiAgentDrawer } from './components/AiAgentDrawer'
 import { AccountsModal } from './components/AccountsModal'
+import { ClientCodesModal } from './components/ClientCodesModal'
+import { JoinCabinet, backToMyFiles } from './components/JoinCabinet'
 import { CabinetsModal } from './components/CabinetsModal'
 import { isHosted } from './utils/rights'
 import type { ServerSession } from './components/AuthGate'
@@ -49,6 +51,9 @@ export function App({ session }: { session: ServerSession | null }) {
   // Sur le serveur du cabinet, sauvegardes, connecteur IA et comptes sont réservés à l'expert-comptable.
   const canAdminister = !session || session.user.role === 'EXPERT_COMPTABLE'
   const [showAccounts, setShowAccounts] = useState(false)
+  const [showClientCodes, setShowClientCodes] = useState(false)
+  const [codesGiven, setCodesGiven] = useState(0) // relit la collecte quand la fenêtre des codes se ferme
+  const [showJoin, setShowJoin] = useState(false)
   const [companies, setCompanies] = useState<Company[]>([])
   const [users, setUsers] = useState<LocalUser[]>([])
   const [selectedUser, setSelectedUser] = useState<LocalUser | null>(session?.user ?? null)
@@ -194,6 +199,9 @@ export function App({ session }: { session: ServerSession | null }) {
         logoutLabel={session?.byInvitation ? 'Verrouiller' : undefined}
         onOpenCabinets={session?.managesCabinets ? () => setShowCabinets(true) : undefined}
         onOpenAccounts={session && canAdminister ? () => setShowAccounts(true) : undefined}
+        onOpenClientCodes={session ? undefined : () => setShowClientCodes(true)}
+        onJoinCabinet={session ? undefined : () => setShowJoin(true)}
+        onLeaveCabinet={session?.throughApp ? backToMyFiles : undefined}
         selectedUser={selectedUser}
         onSelectUser={handleSelectUser}
         onOpenProfileSettings={() => setShowProfileSettings(true)}
@@ -281,10 +289,10 @@ export function App({ session }: { session: ServerSession | null }) {
                 )}
                 {activePage === 'espace_client' && (
                   <CollectePage
-                    key={selectedCompany.id}
                     company={selectedCompany}
                     fy={selectedFy}
-                    serverMode={!!session}
+                    key={`${selectedCompany.id}-${codesGiven}`}
+                    onOpenClientCodes={session ? undefined : () => setShowClientCodes(true)}
                     onOpenAccounts={session && canAdminister ? () => setShowAccounts(true) : undefined}
                     onOpenDossier={(id) => {
                       const found = companies.find((c) => c.id === id)
@@ -433,6 +441,20 @@ export function App({ session }: { session: ServerSession | null }) {
                     </>)}
                   </div>
 
+                  {!session && (
+                    <button
+                      type="button"
+                      onClick={() => setShowJoin(true)}
+                      className="w-full text-left rounded-2xl p-4 border border-[#dfe8d5] dark:border-forest-700 hover:border-pistache-400 transition cursor-pointer flex items-center gap-3"
+                    >
+                      <KeyRound className="w-5 h-5 text-pistache-700 dark:text-pistache-400 shrink-0" />
+                      <span>
+                        <span className="block font-bold text-sm text-[#14291a] dark:text-white">J&apos;ai un code d&apos;accès</span>
+                        <span className="block text-xs text-[#5c7361] dark:text-slate-400">Votre cabinet vous a donné un code : ouvrez votre dossier.</span>
+                      </span>
+                    </button>
+                  )}
+
                   <div className="pt-2 border-t border-[#eef3e8] dark:border-forest-800 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5c7361] dark:text-slate-400">
                     <span className="inline-flex items-center gap-1.5">
                       <Building2 className="w-3.5 h-3.5 text-pistache-600" />
@@ -492,6 +514,10 @@ export function App({ session }: { session: ServerSession | null }) {
           onNavigateToAnomaly={handleNavigateToAnomaly}
         />
       )}
+      {showClientCodes && (
+        <ClientCodesModal companies={companies.filter((c) => !c.archived_at)} currentCompanyId={selectedCompany?.id} onClose={() => { setShowClientCodes(false); setCodesGiven((n) => n + 1) }} />
+      )}
+      {showJoin && <JoinCabinet onClose={() => setShowJoin(false)} />}
       {showCabinets && <CabinetsModal onClose={() => setShowCabinets(false)} />}
       {showAccounts && session && (
         <AccountsModal companies={companies} currentUserId={session.user.id} byInvitation={session.byInvitation} onClose={() => setShowAccounts(false)} />

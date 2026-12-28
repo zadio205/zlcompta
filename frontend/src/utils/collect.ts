@@ -11,6 +11,15 @@ export const PIECE_TYPES: { id: string; label: string }[] = [
   { id: 'AUTRE', label: 'Autre document' },
 ]
 
+/** États que le cabinet peut ouvrir à un client, dans l'ordre du serveur (auth/context.py). */
+export const CLIENT_VIEWS: { id: string; label: string; hint?: string }[] = [
+  { id: 'BILAN', label: 'Bilan' },
+  { id: 'RESULTAT', label: 'Compte de résultat' },
+  { id: 'BALANCE', label: 'Balance générale' },
+  { id: 'GRAND_LIVRE', label: 'Grand livre', hint: 'toutes les lignes, paie comprise' },
+  { id: 'TIERS', label: 'Factures en attente de paiement', hint: 'clients et fournisseurs' },
+]
+
 export const isWaiting = (state: CollectState) => state === 'A_FOURNIR' || state === 'A_RENVOYER'
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/

@@ -64,6 +64,9 @@ jobs:
       # Portail web : du lien du propriétaire jusqu'au client
       - run: npm run test:portail
         working-directory: frontend
+      # Accès par code : l'application du cabinet et celle du client
+      - run: npm run test:code
+        working-directory: frontend
 
   dependances:
     name: Failles connues des dépendances

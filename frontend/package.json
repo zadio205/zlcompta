@@ -12,7 +12,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test:interface": "node tests/interface.mjs",
-    "test:portail": "node tests/portail.mjs"
+    "test:portail": "node tests/portail.mjs",
+    "test:code": "node tests/code-client.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

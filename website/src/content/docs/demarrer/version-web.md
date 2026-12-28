@@ -34,6 +34,8 @@ L'écran du propriétaire n'ouvre aucun dossier. En revanche, la personne qui ad
 4. L'expert-comptable note son **code de secours**, affiché une seule fois.
 5. Si l'appareil le permet, votre empreinte ou votre visage peut remplacer la saisie du code personnel.
 
+Le lien s'ouvre dans un navigateur. Pour utiliser l'application Mac ou Windows à la place, choisissez **J'ai un code d'accès** et collez le code affiché sous le lien.
+
 ## Revenir
 
 ZLCompta demande seulement le code personnel après 12 heures sans activité, après 7 jours au plus, ou quand vous cliquez sur **Verrouiller**. Après 5 erreurs de suite, l'appareil n'est plus reconnu.

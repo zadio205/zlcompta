@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Camera, CheckCircle2, Clock, Download, FileText, Loader2, LogOut, MessageSquare, Upload } from 'lucide-react'
 import { api } from '../api/client'
 import type { ServerSession } from '../components/AuthGate'
+import { BackToMyFiles } from '../components/JoinCabinet'
+import { SharedStatements } from '../components/SharedStatements'
 import { ZlLogo } from '../components/ZlLogo'
 import { ClientDeposit, ClientSpaceView, DocumentRequest } from '../types'
 import { PIECE_TYPES, frDate, isWaiting } from '../utils/collect'
@@ -186,22 +188,25 @@ export const ClientSpacePage: React.FC<{ session: ServerSession }> = ({ session 
   })
   const titles = new Map(view?.requests.map((r) => [r.id, r.title]))
 
+  const width = view?.statements.length ? 'max-w-4xl' : 'max-w-2xl' // place pour les tableaux
+
   return (
     <div className="min-h-screen bg-[#fafbf8] dark:bg-forest-950 text-[#14291a] dark:text-[#edf5ea]">
       <header className="bg-white dark:bg-forest-900 border-b border-[#dfe8d5] dark:border-forest-800">
-        <div className="max-w-2xl mx-auto px-4 py-3 flex items-center gap-3">
+        <div className={`${width} mx-auto px-4 py-3 flex items-center gap-3`}>
           <ZlLogo variant="badge" className="w-9 h-9 rounded-xl p-1 shrink-0" />
           <div className="min-w-0 flex-1">
             <h1 className="font-bold leading-tight">Espace client</h1>
             <p className={`text-xs truncate ${muted}`}>{session.user.full_name}</p>
           </div>
+          {session.throughApp && <BackToMyFiles className="text-sm font-semibold underline cursor-pointer" />}
           <button type="button" onClick={session.logout} className="inline-flex items-center gap-1.5 text-sm font-semibold cursor-pointer">
             <LogOut className="w-4 h-4" /> Quitter
           </button>
         </div>
       </header>
 
-      <main className="max-w-2xl mx-auto p-4 space-y-6">
+      <main className={`${width} mx-auto p-4 space-y-6`}>
         {companies && companies.length > 1 ? (
           <select aria-label="Entreprise" value={companyId ?? ''} onChange={(e) => setCompanyId(Number(e.target.value))} className={field}>
             {companies.map((c) => (
@@ -278,6 +283,8 @@ export const ClientSpacePage: React.FC<{ session: ServerSession }> = ({ session 
                 <p className={`text-xs ${muted}`}>PDF, photo, tableur ou document Word, {view.max_file_mb} Mo au maximum par fichier.</p>
               </section>
             )}
+
+            <SharedStatements key={view.company_id} space={view} />
 
             {view.shared.length > 0 && (
               <section className="space-y-3">
