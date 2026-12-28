@@ -503,7 +503,7 @@ export interface ClientAccess {
   port: number
   site: string
   network_addresses: string[]
-  clients: (Pick<ServerAccount, 'id' | 'full_name' | 'company_ids' | 'invitation_expires_at' | 'devices'>)[]
+  clients: (Pick<ServerAccount, 'id' | 'full_name' | 'company_ids' | 'shared_views' | 'invitation_expires_at' | 'devices'>)[]
 }
 
 export interface ClientCode {
@@ -573,6 +573,8 @@ export interface ServerAccount extends LocalUser {
   /** Vrai aussi pour un expert-comptable, qui voit toujours tous les dossiers. */
   all_dossiers: boolean
   company_ids: number[]
+  /** États comptables ouverts à un client. */
+  shared_views: string[]
   /** Accès par invitation seulement. */
   invitation_expires_at?: string | null
   devices?: { id: number; label: string; protected: boolean; created_at: string; last_seen_at: string }[]
@@ -631,6 +633,27 @@ export interface ClientSpaceView {
   max_file_mb: number
   accepted_types: string[]
   read_only: boolean
+  /** États comptables que le cabinet laisse consulter. */
+  statements: { id: string; label: string }[]
+  fiscal_years: { id: number; label: string }[]
+}
+
+export interface StatementGroup {
+  title: string
+  rows: { cells: (string | number)[]; strong: boolean }[]
+  /** Grand livre seulement. */
+  account?: string
+  balance?: number
+  hidden_rows?: number
+}
+
+export interface SharedStatement {
+  id: string
+  label: string
+  period: string
+  provisional: boolean
+  columns: { label: string; amount: boolean }[]
+  groups: StatementGroup[]
 }
 
 export interface MissingInvoice {

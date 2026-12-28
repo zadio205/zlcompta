@@ -45,6 +45,8 @@ class UserCredential(Base):
     all_dossiers = Column(Boolean, default=False, nullable=False)
     # Valider des écritures et verrouiller la TVA. Un expert-comptable en a toujours le droit
     can_validate = Column(Boolean, default=False, nullable=False, server_default="0")
+    # États comptables ouverts à un client, séparés par des virgules (auth/context.py, CLIENT_VIEWS)
+    shared_views = Column(String(200), default="", nullable=False, server_default="")
 
 
 class DossierAccess(Base):

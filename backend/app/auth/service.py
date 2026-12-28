@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from ..database import DATA_DIR, SessionLocal
 from ..models import Company, DossierAccess, LocalUser, UserCredential, WebDevice, WebInvitation, WebRecoveryCode, WebSession
-from .context import ROLE_CLIENT, ROLE_COLLAB, ROLE_EC, CurrentUser, is_invitation_mode
+from .context import CLIENT_VIEWS, ROLE_CLIENT, ROLE_COLLAB, ROLE_EC, CurrentUser, is_invitation_mode
 
 # Sur le portail web, un même navigateur peut avoir accès à plusieurs cabinets : chacun a ses propres cookies
 _SPACE = os.environ.get("ZLCOMPTA_SPACE", "").strip()
@@ -164,6 +164,7 @@ def resolve_session(token: Optional[str]) -> Optional[CurrentUser]:
             session_id=sess.id,
             must_change_password=bool(cred.must_change_password),
             can_validate=bool(cred.can_validate) and user.role != ROLE_CLIENT,
+            shared_views=frozenset(shared_views(user, cred)),
             dossiers=None if sees_everything(user, cred) else set(assigned_dossiers(db, user.id)),
         )
         if now - sess.last_seen_at > LAST_SEEN_REFRESH:
@@ -239,6 +240,27 @@ def set_validation_right(db: Session, user_id: int, allowed: bool) -> None:
     if cred is None:
         raise HTTPException(status_code=400, detail="Donnez d'abord un mot de passe à ce compte.")
     cred.can_validate = allowed
+
+
+def shared_views(user: LocalUser, cred: Optional[UserCredential]) -> list[str]:
+    """États comptables ouverts à ce client, dans l'ordre d'affichage."""
+    kept = (cred.shared_views or "").split(",") if cred and user.role == ROLE_CLIENT else ()
+    return [v for v in CLIENT_VIEWS if v in kept]
+
+
+def check_shared_views(role: str, views: list[str]) -> None:
+    if role != ROLE_CLIENT and views:
+        raise HTTPException(status_code=400, detail="Les états à consulter se choisissent pour un compte client.")
+    if set(views) - set(CLIENT_VIEWS):
+        raise HTTPException(status_code=400, detail="État comptable inconnu.")
+
+
+def set_shared_views(db: Session, user: LocalUser, views: list[str]) -> None:
+    check_shared_views(user.role, views)
+    cred = db.get(UserCredential, user.id)
+    if cred is None:
+        raise HTTPException(status_code=400, detail="Donnez d'abord un mot de passe à ce compte.")
+    cred.shared_views = ",".join(v for v in CLIENT_VIEWS if v in views)
 
 
 def set_dossiers(db: Session, user_id: int, *, all_dossiers: Optional[bool], company_ids: Optional[list[int]]) -> None:
@@ -345,6 +367,7 @@ def snapshot_accounts() -> list[dict]:
                 "must_change_password": c.must_change_password,
                 "all_dossiers": c.all_dossiers,
                 "can_validate": c.can_validate,
+                "shared_views": c.shared_views,
                 **(_access_rows(db, u.id) if is_invitation_mode() else {}),
             }
             for u, c in rows
@@ -377,6 +400,7 @@ def reinstate_accounts(accounts: list[dict]) -> None:
                 cred.must_change_password = acc["must_change_password"]
                 cred.all_dossiers = acc["all_dossiers"]
                 cred.can_validate = acc["can_validate"]
+                cred.shared_views = acc["shared_views"]
                 db.add(cred)
                 for key, model in (("devices", WebDevice), ("invitations", WebInvitation), ("recovery", WebRecoveryCode)):
                     db.add_all(model(user_id=user.id, **row) for row in acc.get(key, ()))

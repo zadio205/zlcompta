@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react'
 import { Copy, KeyRound, Power, UserPlus, X } from 'lucide-react'
 import { api } from '../api/client'
 import { ClientAccess, ClientCode, Company } from '../types'
-import { DossierPicker } from './AccountsModal'
+import { CLIENT_VIEWS } from '../utils/collect'
+import { DossierPicker, ViewPicker } from './AccountsModal'
 
 const inputClass =
   'w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs focus:outline-none focus:ring-2 focus:ring-pistache-500'
@@ -45,7 +46,8 @@ export const ClientCodesModal: React.FC<{ companies: Company[]; currentCompanyId
   const [address, setAddress] = useState('')
   const [name, setName] = useState('')
   const [dossiers, setDossiers] = useState<number[]>(currentCompanyId ? [currentCompanyId] : [])
-  const [editing, setEditing] = useState<{ id: number; company_ids: number[] } | null>(null)
+  const [editing, setEditing] = useState<{ id: number; company_ids: number[]; shared_views: string[] } | null>(null)
+  const [views, setViews] = useState<string[]>([])
   const [issued, setIssued] = useState<ClientCode | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -92,8 +94,8 @@ export const ClientCodesModal: React.FC<{ companies: Company[]; currentCompanyId
           <div>
             <h2 className="text-base font-bold text-[#14291a] dark:text-white">Accès des clients par code</h2>
             <p className={muted}>
-              Le client installe ZLCompta sur son Mac ou son PC et saisit son code. Il voit les pièces demandées, ses envois et les documents partagés de son dossier, jamais la
-              comptabilité.
+              Le client installe ZLCompta sur son Mac ou son PC et saisit son code. Il voit les pièces demandées, ses envois et les documents partagés de son dossier. Vous
+              choisissez les états comptables qu&apos;il peut lire.
             </p>
           </div>
           <button type="button" onClick={onClose} aria-label="Fermer" className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-forest-800 cursor-pointer">
@@ -156,6 +158,11 @@ export const ClientCodesModal: React.FC<{ companies: Company[]; currentCompanyId
                         <div className="font-semibold text-[#14291a] dark:text-white">{c.full_name}</div>
                         <div className={muted}>{names(c.company_ids)}</div>
                         <div className={muted}>
+                          {c.shared_views.length
+                            ? `Peut consulter : ${CLIENT_VIEWS.filter((v) => c.shared_views.includes(v.id)).map((v) => v.label.toLowerCase()).join(', ')}`
+                            : 'Aucun état comptable à consulter'}
+                        </div>
+                        <div className={muted}>
                           {c.devices?.length
                             ? `Dernière venue le ${new Date(c.devices.map((d) => d.last_seen_at).sort().at(-1)!).toLocaleDateString('fr-FR')}`
                             : c.invitation_expires_at && new Date(c.invitation_expires_at) > new Date()
@@ -167,8 +174,8 @@ export const ClientCodesModal: React.FC<{ companies: Company[]; currentCompanyId
                         <button type="button" disabled={busy || !access.open} className={link} onClick={() => issue(() => api.renewClientCode(c.id))}>
                           Nouveau code
                         </button>
-                        <button type="button" disabled={busy} className={link} onClick={() => setEditing(editing?.id === c.id ? null : { id: c.id, company_ids: c.company_ids })}>
-                          Dossiers
+                        <button type="button" disabled={busy} className={link} onClick={() => setEditing(editing?.id === c.id ? null : { id: c.id, company_ids: c.company_ids, shared_views: c.shared_views })}>
+                          Modifier
                         </button>
                         <button
                           type="button"
@@ -182,16 +189,17 @@ export const ClientCodesModal: React.FC<{ companies: Company[]; currentCompanyId
                     </div>
                     {editing?.id === c.id && (
                       <div className={box}>
-                        <DossierPicker noAll companies={companies} value={{ all_dossiers: false, company_ids: editing.company_ids }} onChange={(v) => setEditing({ id: c.id, company_ids: v.company_ids })} />
+                        <DossierPicker noAll companies={companies} value={{ all_dossiers: false, company_ids: editing.company_ids }} onChange={(v) => setEditing({ ...editing, company_ids: v.company_ids })} />
+                        <ViewPicker value={editing.shared_views} onChange={(shared_views) => setEditing({ ...editing, shared_views })} />
                         <button
                           type="button"
                           disabled={busy || editing.company_ids.length === 0}
                           className={primary}
                           onClick={async () => {
-                            if (await run(async () => show(await api.setClientDossiers(c.id, editing.company_ids)))) setEditing(null)
+                            if (await run(async () => show(await api.setClientRights(c.id, editing.company_ids, editing.shared_views)))) setEditing(null)
                           }}
                         >
-                          Enregistrer les dossiers
+                          Enregistrer les accès
                         </button>
                       </div>
                     )}
@@ -205,12 +213,16 @@ export const ClientCodesModal: React.FC<{ companies: Company[]; currentCompanyId
                 className={box}
                 onSubmit={async (e) => {
                   e.preventDefault()
-                  if (await issue(() => api.addClientAccess(name, dossiers))) setName('')
+                  if (await issue(() => api.addClientAccess(name, dossiers, views))) {
+                    setName('')
+                    setViews([])
+                  }
                 }}
               >
                 <div className="font-bold text-[#14291a] dark:text-white">Donner un accès</div>
                 <input required aria-label="Nom et prénom du client" placeholder="Nom et prénom du client" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} className={inputClass} />
                 <DossierPicker noAll companies={companies} value={{ all_dossiers: false, company_ids: dossiers }} onChange={(v) => setDossiers(v.company_ids)} />
+                <ViewPicker value={views} onChange={setViews} />
                 <button type="submit" disabled={busy || dossiers.length === 0} className={primary}>
                   {access.clients.length ? <UserPlus className="w-3.5 h-3.5" /> : <KeyRound className="w-3.5 h-3.5" />} Créer son code
                 </button>

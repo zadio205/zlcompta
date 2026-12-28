@@ -4,8 +4,8 @@ from __future__ import annotations
 from datetime import date
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response
 from pydantic import Field
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,7 @@ from ..database import get_db
 from ..models import Company
 from ..schemas import ApiModel
 from ..services import client_space as space
+from ..services import shared_statements
 from ..services.storage import resolve_ged_path
 from .v3_suite import _delete_ged_doc_row_and_files
 
@@ -140,7 +141,25 @@ def my_companies(db: Session = Depends(get_db)):
 
 @portal.get("/dossiers/{company_id}")
 def my_company(company_id: int, db: Session = Depends(get_db)):
-    return space.client_view(db, company_id)
+    return {**space.client_view(db, company_id), **shared_statements.choices(db, company_id)}
+
+
+@portal.get("/dossiers/{company_id}/etats/{view}")
+def my_statement(
+    company_id: int,
+    view: str,
+    fiscal_year_id: int,
+    account: str = Query("", max_length=20),  # grand livre : toutes les lignes de ce compte
+    search: str = Query("", max_length=200),
+    db: Session = Depends(get_db),
+):
+    return shared_statements.statement(db, company_id, view, fiscal_year_id, account=account.strip(), search=search)
+
+
+@portal.get("/dossiers/{company_id}/etats/{view}/pdf")
+def my_statement_pdf(company_id: int, view: str, fiscal_year_id: int, db: Session = Depends(get_db)):
+    pdf, filename = shared_statements.statement_pdf(db, company_id, view, fiscal_year_id)
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @portal.post("/dossiers/{company_id}/envois")

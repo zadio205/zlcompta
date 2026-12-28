@@ -12,7 +12,7 @@ from ..access_code import InvalidCode, clean_site, decode
 from ..actor import current_actor_name
 from ..auth import devices
 from ..auth.context import ROLE_CLIENT, is_server_mode
-from ..auth.service import assigned_dossiers, close_sessions, set_dossiers
+from ..auth.service import assigned_dossiers, check_shared_views, close_sessions, set_dossiers, set_shared_views, shared_views
 from ..database import get_db
 from ..models import LocalUser, UserCredential
 from .auth import _access_out
@@ -36,10 +36,12 @@ class DoorReq(BaseModel):
 class ClientReq(BaseModel):
     full_name: str = Field(max_length=120)
     company_ids: list[int] = Field(min_length=1)
+    shared_views: list[str] = []
 
 
-class DossiersReq(BaseModel):
+class RightsReq(BaseModel):
     company_ids: list[int] = Field(min_length=1)
+    shared_views: list[str]
 
 
 def _clients(db: Session):
@@ -72,7 +74,14 @@ def _state(db: Session) -> dict:
         "site": site,
         "network_addresses": client_door.network_addresses(),
         "clients": [
-            {"id": u.id, "full_name": u.full_name, "company_ids": assigned_dossiers(db, u.id), **_access_out(db, u.id)} for u in _clients(db)
+            {
+                "id": u.id,
+                "full_name": u.full_name,
+                "company_ids": assigned_dossiers(db, u.id),
+                "shared_views": shared_views(u, db.get(UserCredential, u.id)),
+                **_access_out(db, u.id),
+            }
+            for u in _clients(db)
         ],
     }
 
@@ -116,8 +125,10 @@ def switch_client_access(payload: DoorReq, request: Request, db: Session = Depen
 
 @router.post("/clients")
 def add_client(payload: ClientReq, db: Session = Depends(get_db)):
+    check_shared_views(ROLE_CLIENT, payload.shared_views)
     user = devices.add_person(db, full_name=payload.full_name, email="", role=ROLE_CLIENT)
     set_dossiers(db, user.id, all_dossiers=False, company_ids=payload.company_ids)
+    set_shared_views(db, user, payload.shared_views)
     return _issue(db, user)
 
 
@@ -127,9 +138,12 @@ def new_code(user_id: int, db: Session = Depends(get_db)):
     return _issue(db, _client(db, user_id))
 
 
-@router.put("/clients/{user_id}/dossiers")
-def choose_dossiers(user_id: int, payload: DossiersReq, db: Session = Depends(get_db)):
-    set_dossiers(db, _client(db, user_id).id, all_dossiers=False, company_ids=payload.company_ids)
+@router.put("/clients/{user_id}/droits")
+def choose_rights(user_id: int, payload: RightsReq, db: Session = Depends(get_db)):
+    """Dossiers et états comptables ouverts à ce client. Effet immédiat, sans nouveau code."""
+    user = _client(db, user_id)
+    set_dossiers(db, user.id, all_dossiers=False, company_ids=payload.company_ids)
+    set_shared_views(db, user, payload.shared_views)
     db.commit()
     return _state(db)
 

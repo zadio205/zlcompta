@@ -16,6 +16,7 @@ from ..auth.service import (
     WEB_ROLES,
     active_admin_ids,
     assigned_dossiers,
+    check_shared_views,
     close_sessions,
     create_account,
     create_first_admin,
@@ -26,8 +27,10 @@ from ..auth.service import (
     sees_everything,
     set_dossiers,
     set_password,
+    set_shared_views,
     set_validation_right,
     setup_required,
+    shared_views,
     verify_password,
 )
 from ..database import get_db
@@ -75,6 +78,7 @@ class AccountCreateReq(BaseModel):
     all_dossiers: bool = False
     can_validate: bool = False
     company_ids: list[int] = []
+    shared_views: list[str] = []  # client seulement
 
 
 class AccountUpdateReq(BaseModel):
@@ -83,6 +87,7 @@ class AccountUpdateReq(BaseModel):
     all_dossiers: Optional[bool] = None
     can_validate: Optional[bool] = None
     company_ids: Optional[list[int]] = None
+    shared_views: Optional[list[str]] = None
 
 
 def _user_out(u: LocalUser) -> dict:
@@ -209,6 +214,7 @@ def _account_out(db: Session, u: LocalUser, cred: Optional[UserCredential]) -> d
         "all_dossiers": sees_everything(u, cred),
         "can_validate": u.role == ROLE_EC or (u.role == ROLE_COLLAB and bool(cred and cred.can_validate)),
         "company_ids": assigned_dossiers(db, u.id),
+        "shared_views": shared_views(u, cred),
         "last_login_at": f"{cred.last_login_at.isoformat()}Z" if cred and cred.last_login_at else None,
         **(_access_out(db, u.id) if is_invitation_mode() else {}),
     }
@@ -258,6 +264,7 @@ def list_accounts(db: Session = Depends(get_db)):
 @router.post("/users", dependencies=[Depends(_server_only)])
 def add_account(payload: AccountCreateReq, request: Request, db: Session = Depends(get_db)):
     _check_client_rights(payload.role, payload.all_dossiers, payload.can_validate)
+    check_shared_views(payload.role, payload.shared_views)
     if is_invitation_mode():
         _refuse_second_owner(payload.role)
         user = devices.add_person(db, full_name=payload.full_name, email=payload.email, role=payload.role)
@@ -276,6 +283,7 @@ def add_account(payload: AccountCreateReq, request: Request, db: Session = Depen
         issued = {"temporary_password": password}
     set_dossiers(db, user.id, all_dossiers=payload.all_dossiers, company_ids=payload.company_ids)
     set_validation_right(db, user.id, payload.can_validate)
+    set_shared_views(db, user, payload.shared_views)
     db.commit()
     if "invitation" in issued:
         issued["invitation"] = devices.send_link(devices.add_app_code(issued["invitation"], request), current_user().full_name)
@@ -311,6 +319,8 @@ def update_account(user_id: int, payload: AccountUpdateReq, db: Session = Depend
         set_dossiers(db, user.id, all_dossiers=payload.all_dossiers, company_ids=payload.company_ids)
     if payload.can_validate is not None:
         set_validation_right(db, user.id, payload.can_validate)
+    if payload.shared_views is not None:
+        set_shared_views(db, user, payload.shared_views)
     db.commit()
     return _account_out(db, user, db.get(UserCredential, user.id))
 

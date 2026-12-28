@@ -17,7 +17,7 @@ from app.auth.devices import WebDevice
 from app.database import SessionLocal
 from app.main import app
 from app.server_mode import ensure_self_signed_cert
-from helpers import new_company
+from helpers import entry_payload, new_company
 
 BACKEND = Path(__file__).resolve().parents[1]
 PDF = b"%PDF-1.4\n%%EOF"
@@ -171,6 +171,30 @@ def test_from_the_code_to_the_document(desk, world, laptop):
     assert _enter(laptop, given).status_code == 403
 
 
+def test_the_cabinet_chooses_what_the_client_may_read(desk, world, laptop):
+    """Le réglage de l'application du cabinet s'applique aussitôt à celle du client, sans nouveau code."""
+    cid = world["mine"]
+    fy = next(c for c in desk.get("/api/companies").json() if c["id"] == cid)["fiscal_years"][0]["id"]
+    assert desk.post(f"/api/companies/{cid}/entries", json=entry_payload(fy)).status_code == 200
+    root = f"/api/espace-client/dossiers/{cid}"
+    paul = next(c for c in desk.get("/api/acces-clients").json()["clients"] if c["full_name"] == "Paul Martin")
+
+    def share(*views):
+        return desk.put(f"/api/acces-clients/clients/{paul['id']}/droits", json={"company_ids": [cid], "shared_views": list(views)})
+
+    assert paul["shared_views"] == [] and laptop.get(root).json()["statements"] == []
+    assert laptop.get(f"{root}/etats/BALANCE", params={"fiscal_year_id": fy}).status_code == 403
+    assert share("GRAND_LIVRE", "BALANCE").status_code == 200
+    assert [s["label"] for s in laptop.get(root).json()["statements"]] == ["Balance générale", "Grand livre"]
+    assert "606400" in laptop.get(f"{root}/etats/BALANCE", params={"fiscal_year_id": fy}).text
+    pdf = laptop.get(f"{root}/etats/BALANCE/pdf", params={"fiscal_year_id": fy})
+    assert pdf.content.startswith(b"%PDF-") and "balance-2025.pdf" in pdf.headers["content-disposition"]
+    assert laptop.get(f"{root}/etats/BILAN", params={"fiscal_year_id": fy}).status_code == 403
+    assert share("INCONNU").status_code == 400
+    share()
+    assert laptop.get(f"{root}/etats/BALANCE", params={"fiscal_year_id": fy}).status_code == 403
+
+
 def test_the_client_keeps_their_own_files(laptop):
     assert laptop.put("/api/acces-cabinet", json={"active": False}).json() == {**laptop.get("/api/acces-cabinet").json(), "linked": True, "active": False}
     assert laptop.get("/api/auth/status").json()["server_mode"] is False
@@ -285,7 +309,9 @@ def test_the_same_code_opens_a_space_of_the_web_portal(laptop, tmp_path):
         status = laptop.get("/api/auth/status").json()
         assert status["user"]["full_name"] == "Zoé Propriétaire" and status["hosted"] and status["through_app"]
         # Un cabinet en ligne donne lui-même le code pour l'application, à côté du lien
-        invited = laptop.post("/api/auth/users", json={"full_name": "Client en ligne", "role": "DIRIGEANT"}).json()["invitation"]
+        invited = laptop.post("/api/auth/users", json={"full_name": "Client en ligne", "role": "DIRIGEANT", "shared_views": ["BALANCE"]}).json()
+        assert invited["shared_views"] == ["BALANCE"]
+        invited = invited["invitation"]
         assert decode(invited["app_code"]).site == f"https://127.0.0.1:{port}" and decode(invited["app_code"]).token == invited["token"]
     finally:
         laptop.delete("/api/acces-cabinet")

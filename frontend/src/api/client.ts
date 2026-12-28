@@ -1,4 +1,4 @@
-import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, DirectoryCompany, EntriesPage, FileImportOptions, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ReturnContact, ReturnKind, ReturnRow, ServerAccount, Subscription, TaxOfficeDirectory, ThirdPartyReturn, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
+import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, DirectoryCompany, EntriesPage, FileImportOptions, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ReturnContact, ReturnKind, ReturnRow, ServerAccount, SharedStatement, Subscription, TaxOfficeDirectory, ThirdPartyReturn, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
 import type { ActivationStep, CabinetLink, ClientAccess, ClientCode, Invitation, InvitationPreview, MySpace, PortalCabinet } from '../types'
 
 const API_BASE =
@@ -111,9 +111,9 @@ export const api = {
   changePassword: (current_password: string, new_password: string) =>
     request<any>('/auth/password', { method: 'POST', body: JSON.stringify({ current_password, new_password }) }),
   listAccountsServer: () => request<ServerAccount[]>('/auth/users'),
-  createAccountServer: (data: { username: string; full_name: string; email: string; role: string; all_dossiers: boolean; company_ids: number[]; can_validate: boolean }) =>
+  createAccountServer: (data: { username: string; full_name: string; email: string; role: string; all_dossiers: boolean; company_ids: number[]; can_validate: boolean; shared_views: string[] }) =>
     request<any>('/auth/users', { method: 'POST', body: JSON.stringify(data) }),
-  updateAccountServer: (userId: number, data: { role?: string; is_active?: boolean; all_dossiers?: boolean; company_ids?: number[]; can_validate?: boolean }) =>
+  updateAccountServer: (userId: number, data: { role?: string; is_active?: boolean; all_dossiers?: boolean; company_ids?: number[]; can_validate?: boolean; shared_views?: string[] }) =>
     request<any>(`/auth/users/${userId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   resetAccountPasswordServer: (userId: number) =>
     request<any>(`/auth/users/${userId}/reset-password`, { method: 'POST' }),
@@ -136,11 +136,11 @@ export const api = {
   // Accès des clients par code : côté cabinet
   getClientAccess: () => request<ClientAccess>('/acces-clients'),
   setClientAccess: (data: { enabled: boolean; address: string; port: number }) => request<ClientAccess>('/acces-clients', { method: 'PUT', body: JSON.stringify(data) }),
-  addClientAccess: (full_name: string, company_ids: number[]) =>
-    request<ClientCode>('/acces-clients/clients', { method: 'POST', body: JSON.stringify({ full_name, company_ids }) }),
+  addClientAccess: (full_name: string, company_ids: number[], shared_views: string[]) =>
+    request<ClientCode>('/acces-clients/clients', { method: 'POST', body: JSON.stringify({ full_name, company_ids, shared_views }) }),
   renewClientCode: (id: number) => request<ClientCode>(`/acces-clients/clients/${id}/code`, { method: 'POST' }),
-  setClientDossiers: (id: number, company_ids: number[]) =>
-    request<ClientAccess>(`/acces-clients/clients/${id}/dossiers`, { method: 'PUT', body: JSON.stringify({ company_ids }) }),
+  setClientRights: (id: number, company_ids: number[], shared_views: string[]) =>
+    request<ClientAccess>(`/acces-clients/clients/${id}/droits`, { method: 'PUT', body: JSON.stringify({ company_ids, shared_views }) }),
   removeClientAccess: (id: number) => request<ClientAccess>(`/acces-clients/clients/${id}`, { method: 'DELETE' }),
 
   // Accès des clients par code : côté client
@@ -201,6 +201,10 @@ export const api = {
   // Espace client, côté client
   listMyCompanies: () => request<{ id: number; name: string }[]>('/espace-client/dossiers'),
   getMyClientSpace: (companyId: number) => request<ClientSpaceView>(`/espace-client/dossiers/${companyId}`),
+  getMyStatement: (companyId: number, view: string, fyId: number, options: { account?: string; search?: string } = {}) =>
+    request<SharedStatement>(`/espace-client/dossiers/${companyId}/etats/${view}?${new URLSearchParams({ fiscal_year_id: String(fyId), ...options })}`),
+  downloadMyStatement: (companyId: number, view: string, fyId: number) =>
+    downloadBlobFromUrl(`${API_BASE}/espace-client/dossiers/${companyId}/etats/${view}/pdf?fiscal_year_id=${fyId}`, `${view.toLowerCase()}.pdf`),
   sendClientDeposit: (companyId: number, data: { requestId?: number; category?: string; comment?: string; file?: File }) => {
     const fd = new FormData()
     if (data.requestId) fd.append('request_id', String(data.requestId))

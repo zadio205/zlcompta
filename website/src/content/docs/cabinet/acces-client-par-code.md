@@ -5,16 +5,16 @@ sidebar:
   order: 8
 ---
 
-Votre client installe ZLCompta, saisit le code que vous lui donnez et ouvre son [espace client](../espace-client/). Il y trouve les pièces demandées, ses envois et les documents que vous partagez. Il n'a accès ni à la comptabilité, ni aux autres dossiers.
+Votre client installe ZLCompta, saisit le code que vous lui donnez et ouvre son [espace client](../espace-client/). Il y trouve les pièces demandées, ses envois et les documents que vous partagez. Il peut aussi lire les états comptables que vous cochez pour lui, et rien d'autre. Les autres dossiers lui restent fermés.
 
 ## Côté cabinet
 
 1. Ouvrez **Espace Client & Pièces**, puis **Donner un code d'accès**. Cette fenêtre s'ouvre aussi depuis le menu de votre profil.
 2. Cliquez sur **Activer l'accès des clients**. Votre Mac ou votre PC peut demander d'autoriser les connexions entrantes : acceptez.
-3. Indiquez le nom du client, cochez ses dossiers et cliquez sur **Créer son code**.
+3. Indiquez le nom du client, cochez ses dossiers et [ce qu'il peut consulter](../espace-client/#choisir-ce-que-le-client-peut-consulter), puis cliquez sur **Créer son code**.
 4. Envoyez-lui le **code d'accès**, puis donnez-lui à part le **code d'activation** à 6 chiffres, de vive voix ou par SMS.
 
-Le code ne sert qu'une fois et expire après 7 jours. **Nouveau code** en crée un autre, pour un second ordinateur ou un code personnel oublié. **Retirer l'accès** agit aussitôt. Les pièces déjà envoyées restent dans le dossier.
+Le code ne sert qu'une fois et expire après 7 jours. **Nouveau code** en crée un autre, pour un second ordinateur ou un code personnel oublié. **Modifier** change ses dossiers et les états qu'il peut lire, sans nouveau code. **Retirer l'accès** agit aussitôt. Les pièces déjà envoyées restent dans le dossier.
 
 ## Côté client
 

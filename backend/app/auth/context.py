@@ -10,7 +10,16 @@ from fastapi import HTTPException
 
 ROLE_EC = "EXPERT_COMPTABLE"
 ROLE_COLLAB = "COLLABORATEUR"
-ROLE_CLIENT = "DIRIGEANT"  # client du cabinet : uniquement son espace, jamais la comptabilité
+ROLE_CLIENT = "DIRIGEANT"  # client du cabinet : uniquement son espace
+
+# États que le cabinet peut ouvrir à un client, en lecture seule (services/shared_statements.py). Aucun par défaut
+CLIENT_VIEWS = {
+    "BILAN": "Bilan",
+    "RESULTAT": "Compte de résultat",
+    "BALANCE": "Balance générale",
+    "GRAND_LIVRE": "Grand livre",
+    "TIERS": "Factures en attente de paiement",
+}
 
 
 # Requête arrivée par l'accès des clients de l'application de bureau : elle suit les règles du mode serveur, le poste non
@@ -47,6 +56,7 @@ class CurrentUser:
     # Dossiers autorisés, None sans restriction. Un dossier créé pendant la requête y est ajouté.
     dossiers: Optional[set[int]] = None
     can_validate: bool = False
+    shared_views: frozenset[str] = frozenset()  # clés de CLIENT_VIEWS, pour un client
 
     @property
     def is_admin(self) -> bool:
