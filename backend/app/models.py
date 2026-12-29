@@ -690,6 +690,44 @@ class ThirdParty(Base):
     notes = Column(Text, default="")
     kyc_risk_level = Column(String(20), default="FAIBLE")  # FAIBLE, MODERE, RENFORCE
 
+    e_billing = relationship("ElectronicAddress", uselist=False, cascade="all, delete-orphan")
+
+    @property
+    def consumer(self) -> bool:
+        """Particulier : sa facture est déclarée à l'administration, sans passer par une plateforme."""
+        return bool(self.e_billing and self.e_billing.consumer)
+
+    @consumer.setter
+    def consumer(self, value: bool) -> None:
+        self._e_billing(value, consumer=bool(value))
+
+    @property
+    def electronic_address(self) -> str:
+        """Adresse de facturation électronique, quand elle n'est pas simplement le SIREN."""
+        return self.e_billing.address if self.e_billing else ""
+
+    @electronic_address.setter
+    def electronic_address(self, value: str) -> None:
+        self._e_billing(value, address=value or "")
+
+    def _e_billing(self, needed, **values) -> None:
+        if self.e_billing is None and needed:
+            self.e_billing = ElectronicAddress(company_id=self.company_id, consumer=False, address="")
+        for key, value in values.items() if self.e_billing else ():
+            setattr(self.e_billing, key, value)
+
+
+class ElectronicAddress(Base):
+    """Comment facturer un client par voie électronique. Sans ligne : une entreprise, joignable à son SIREN."""
+
+    __tablename__ = "electronic_addresses"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    third_party_id = Column(Integer, ForeignKey("third_parties.id"), nullable=False, unique=True)
+    consumer = Column(Boolean, nullable=False, default=False)
+    address = Column(String(120), nullable=False, default="")
+
 
 class CommercialDoc(Base):
     __tablename__ = "commercial_docs"
@@ -1221,6 +1259,52 @@ class CabinetSending(Base):
     reason = Column(Text, default="", nullable=False)
     remote_id = Column(Integer, nullable=True)  # numéro de l'envoi chez le cabinet
     sent_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ElectronicInvoice(Base):
+    """
+    Facture passée par la plateforme agréée, envoyée ou reçue. Ce qui la désigne est recopié : la trace reste si la facture disparaît.
+
+    Une facture renvoyée après un rejet a une nouvelle ligne ; l'ancienne porte `replaced`.
+    """
+
+    __tablename__ = "electronic_invoices"
+    __table_args__ = (Index("uq_electronic_invoices_remote", "company_id", "account", "remote_id", unique=True),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    account = Column(String(40), nullable=False)  # environnement et compte : un essai au bac à sable ne vaut pas un envoi
+    direction = Column(String(10), nullable=False)  # VENTE, ACHAT
+    remote_id = Column(Integer, nullable=True)  # vide tant que la plateforme n'a pas répondu
+    external_id = Column(String(64), nullable=False, default="")  # repère que nous lui donnons
+    listed = Column(Boolean, nullable=False, default=False)  # vue dans la liste de la plateforme : la lecture reprend après elle
+    facturx_invoice_id = Column(Integer, nullable=True, index=True)  # vente
+    purchase_invoice_id = Column(Integer, nullable=True, index=True)  # achat enregistré
+    ged_document_id = Column(Integer, nullable=True, index=True)  # fichier reçu
+    number = Column(String(60), nullable=False, default="")
+    party = Column(String(200), nullable=False, default="")
+    issue_date = Column(Date, nullable=True)
+    amount_ttc = Column(FiniteFloat, nullable=True)  # négatif pour un avoir
+    status = Column(String(20), nullable=False)  # voir `services/e_invoicing.py`
+    reason = Column(Text, nullable=False, default="")
+    declared = Column(String(20), nullable=False, default="")  # dernier statut que ZLCompta a déclaré de lui-même
+    handled = Column(Boolean, nullable=False, default=False)  # plus rien à faire dessus
+    replaced = Column(Boolean, nullable=False, default=False)
+    sent_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ElectronicInvoiceEvent(Base):
+    """Statut du cycle de vie, tel que la plateforme l'a donné."""
+
+    __tablename__ = "electronic_invoice_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    electronic_invoice_id = Column(Integer, ForeignKey("electronic_invoices.id"), nullable=False, index=True)
+    remote_id = Column(Integer, nullable=False)
+    code = Column(String(40), nullable=False)
+    reason = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime, nullable=False)
 
 
 class CompanyLogo(Base):

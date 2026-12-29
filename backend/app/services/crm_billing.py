@@ -4,6 +4,8 @@ Balance Âgée Clients/Fournisseurs & Relances Impayés.
 """
 from datetime import date, timedelta
 from typing import Dict, Iterable, List, Optional
+import logging
+
 import httpx
 from fastapi import HTTPException
 from sqlalchemy import func
@@ -12,10 +14,11 @@ from ..database import take_write_lock
 from ..models import CommercialDoc, CommercialDocLine, CommercialDocLink, EntryLine, FacturXInvoice, FiscalYear, JournalEntry, ThirdParty
 from ..schemas import FacturXCreateRequest, InvoiceLineIn, JournalEntryCreate, PreviousInvoice
 from .accounting import apply_lettrage, create_journal_entry
-from .cii import InvalidInvoice
+from .cii import PREPAYMENT_CODES, InvalidInvoice, parse_cii, read_sheet
 from .facturx import create_facturx_invoice
 from .invoice_lines import InvoiceLine, deduction_lines, deposit_lines, display_rate, negated, operation_category, read_lines, total_ht, totals, vat_breakdown
 
+logger = logging.getLogger("zlcompta.facturation")
 
 _INSEE_LEGAL_FORM_MAP = {
     "5710": "SAS",
@@ -559,6 +562,32 @@ def _refuse_deducted_deposit(db: Session, invoice: CommercialDoc) -> None:
         )
 
 
+def _credit_note_facturx(db: Session, avoir: CommercialDoc, inv: CommercialDoc, lines: List[InvoiceLine], party: Optional[ThirdParty]) -> None:
+    """
+    Factur-X de l'avoir, qui cite la facture annulée. Une facture sans Factur-X, d'avant la facturation électronique ou importée,
+    n'en donne pas : son avoir reste possible, comme avant.
+    """
+    original = db.query(FacturXInvoice).filter(
+        FacturXInvoice.company_id == inv.company_id, FacturXInvoice.direction == "SORTANTE", FacturXInvoice.invoice_number == inv.doc_number
+    ).first()
+    if original is None or party is None:
+        return
+    try:
+        request = FacturXCreateRequest(
+            fiscal_year_id=avoir.fiscal_year_id, invoice_number=avoir.doc_number, issue_date=avoir.issue_date, due_date=avoir.due_date,
+            counterparty_name=party.name, counterparty_siren=party.siren or "", counterparty_address=party.address or "",
+            counterparty_postal_code=party.postal_code or "", counterparty_city=party.city or "", counterparty_country=_country_code(party.country),
+            description=avoir.description, operation_category=original.operation_category, tva_on_debits=bool(original.tva_on_debits),
+            lines=[InvoiceLineIn(description=l.description, quantity=l.quantity, unit_price=l.unit_price, tva_rate=l.tva_rate, account_num=l.account_num) for l in lines],
+            kind="AVOIR_ACOMPTE" if parse_cii(original.xml_payload).type_code in PREPAYMENT_CODES else "AVOIR",
+            previous_invoices=[PreviousInvoice(number=inv.doc_number, issue_date=inv.issue_date)],
+            tva_exemption_reason=" ".join(read_sheet(original.xml_payload).exemptions), auto_book=False,
+        )
+        create_facturx_invoice(db, inv.company_id, request, commit=False).linked_entry_id = avoir.linked_entry_id
+    except (InvalidInvoice, HTTPException) as exc:
+        logger.warning("Avoir %s sans Factur-X : %s", avoir.doc_number, exc)
+
+
 def create_credit_note_from_invoice(db: Session, company_id: int, doc_id: int) -> dict:
     """Avoir total d'une facture : numéro de sa propre suite, écriture inverse au journal des ventes, lettrage des deux."""
     take_write_lock(db, company_id)  # avant de chercher un avoir existant : un double clic en ferait deux
@@ -620,6 +649,7 @@ def create_credit_note_from_invoice(db: Session, company_id: int, doc_id: int) -
         description=f"{_credit_marker(inv)}{inv.description}"[:250],
         linked_entry_id=entry.id if entry else None,
     )
+    _credit_note_facturx(db, avoir, inv, doc_lines(db, [inv])[inv.id], party)
     db.commit()
     db.refresh(avoir)
 
@@ -661,7 +691,7 @@ def serialize_documents(db: Session, company_id: int, docs: List[CommercialDoc])
             "kind": link.kind if link else d.doc_type,
             "quote_number": linked[link.quote_id].doc_number if link else "",
             "credited": d.doc_type == "FACTURE" and credited(d),
-            "facturx_id": facturx.get(d.doc_number) if d.doc_type == "FACTURE" else None,
+            "facturx_id": facturx.get(d.doc_number) if d.doc_type != "DEVIS" else None,
             "deposits": [{"doc_number": x.doc_number, "amount_ht": x.amount_ht, "amount_ttc": x.amount_ttc} for x in deposits],
             "remaining_ht": round(d.amount_ht - sum(x.amount_ht for x in deposits), 2),
         }

@@ -78,7 +78,7 @@ cd backend && .venv/bin/python -m pytest -q
 Parcours d'écran, dans un vrai navigateur (`npm install --no-save playwright && npx playwright install chromium` une première fois) :
 
 ```bash
-cd frontend && npm run build && npm run test:interface && npm run test:entreprise
+cd frontend && npm run build && npm run test:interface && npm run test:entreprise && npm run test:facture-electronique
 ```
 
 ## Build macOS (`.app` + `.dmg`)

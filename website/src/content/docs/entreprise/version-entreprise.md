@@ -22,6 +22,7 @@ Ouvrez le menu du profil, en bas à gauche, puis **Passer à la version entrepri
 | Écran | Usage |
 |---|---|
 | Tableau de bord | Ventes du mois, devis en attente, sommes à encaisser et à payer, et ce qui est à faire |
+| Facture électronique | Envoi des factures, réception de celles des fournisseurs et suivi des statuts |
 | Affaires | Chaque vente possible, du premier contact à la commande |
 | Clients | Fiche, contacts, documents, échanges, tâches et demandes |
 | Agenda et tâches | Tâches, rendez-vous, fins de validité des devis, échéances des factures et des achats |
@@ -43,7 +44,7 @@ Dans **Mon entreprise**, **Choisir un logo** accepte un fichier PNG ou JPEG de 5
 2. Ouvrez l'affaire, puis **Nouveau devis**. Les lignes se reprennent du catalogue. L'affaire avance à l'étape « Devis remis », si vous l'avez gardée, et prend le montant du devis.
 3. Téléchargez le **PDF** et remettez-le au client. Il porte une date de validité et un cadre « Bon pour accord ».
 4. Notez sa réponse. **Accepté** : l'affaire est gagnée. **Refusé** : l'affaire est perdue, avec son motif.
-5. **Facturer** émet la facture, avec son numéro définitif et son Factur-X. Seul un avoir l'annule.
+5. **Facturer** émet la facture, avec son numéro définitif et son Factur-X. Seul un avoir l'annule. Pour l'envoyer au client, ouvrez [Facture électronique](../facture-electronique/).
 
 Le bouton **Étapes** change les étapes de vente et les chances de signer. Ces pourcentages servent à calculer le montant probable.
 
@@ -53,8 +54,8 @@ Acomptes, avoirs et abonnements suivent les mêmes règles que dans [Tiers, Fact
 
 L'écran **Relances** propose un message, plus ferme à chaque fois : rappel courtois, relance ferme, puis mise en demeure. Modifiez-le, copiez-le ou ouvrez-le dans votre messagerie, puis cliquez sur **Noter comme envoyée**. La relance s'inscrit dans la fiche du client.
 
-:::caution[ZLCompta n'envoie rien à vos clients]
-C'est à vous de leur transmettre les devis, les factures et les relances, y compris par une plateforme agréée quand la facturation électronique vous l'impose.
+:::caution[Les devis et les relances ne partent pas seuls]
+C'est à vous de les transmettre à vos clients. Les factures et les avoirs peuvent partir par une plateforme agréée : voir [Facture électronique](../facture-electronique/).
 :::
 
 **Payée** change l'état de la facture et l'enlève des relances. Le règlement n'est pas comptabilisé : il le sera avec le relevé bancaire, dans la version cabinet.
@@ -82,6 +83,8 @@ La lecture se fait sur votre ordinateur, sans envoyer le document. Une facture �
 
 La lecture des photos et des PDF scannés est incluse sur Mac. Sur Windows et Linux, elle demande RapidOCR ou Tesseract ; sans eux, seuls les PDF contenant du texte sont lus. La toute première photo peut demander une minute.
 
+Les factures reçues par la plateforme agréée s'enregistrent depuis [Facture électronique](../facture-electronique/).
+
 Cet écran ne gère pas encore les paiements partiels ni les avoirs des fournisseurs.
 
 ## Envoyer ses factures à son comptable
@@ -106,7 +109,7 @@ Les nouvelles factures partent ensuite en une minute environ, quand ZLCompta est
 Ce qui ne part pas :
 
 - une facture d'achat sans PDF ni photo, tant que le document n'est pas ajouté ;
-- les avoirs de vente, dont ZLCompta ne fait pas encore de PDF : prévenez votre cabinet ;
+- un avoir de vente sans PDF, fait avec une ancienne version de ZLCompta : prévenez votre cabinet ;
 - les écritures : le cabinet reçoit les documents et les comptabilise dans son propre dossier.
 
 La connexion est chiffrée. Votre ordinateur doit pouvoir joindre celui du cabinet : voir [D'où le client peut-il se connecter ?](../../cabinet/acces-client-par-code/#doù-le-client-peut-il-se-connecter-).

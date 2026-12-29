@@ -513,7 +513,10 @@ def state(db: Session, company_id: int) -> dict:
     rows = db.query(CabinetSending).filter(CabinetSending.company_id == company_id, CabinetSending.destination == _destination(link))
     shown = [s for s in rows.order_by(CabinetSending.id.desc()) if s.status not in _TO_FIX or s.id in fixable]
     shown.sort(key=lambda s: s.id not in fixable)  # ce qui demande un geste d'abord
-    credit_notes = db.query(CommercialDoc.id).filter(CommercialDoc.company_id == company_id, CommercialDoc.doc_type == "AVOIR", CommercialDoc.issue_date >= since)
+    printed = db.query(FacturXInvoice.invoice_number).filter(FacturXInvoice.company_id == company_id, FacturXInvoice.direction == "SORTANTE")
+    credit_notes = db.query(CommercialDoc.id).filter(
+        CommercialDoc.company_id == company_id, CommercialDoc.doc_type == "AVOIR", CommercialDoc.issue_date >= since, CommercialDoc.doc_number.not_in(printed)
+    )
     return {
         "linked": True, "active": link["active"], "access_removed": link["removed"], "cabinet": urlsplit(link["site"]).hostname or "",
         "dossiers": link["dossiers"], "dossier_id": link["dossier_id"],
@@ -521,7 +524,7 @@ def state(db: Session, company_id: int) -> dict:
         "since": link["since"], "purchases": link["purchases"], "sales": link["sales"], "last_success_at": link["last_success_at"], "problem": link["problem"],
         "waiting": [item.out() for item in waiting[:_SHOWN]], "waiting_count": len(waiting),
         "without_file": _purchases(db, link).filter(PurchaseInvoice.ged_document_id.is_(None)).count() if link["purchases"] else 0,
-        "credit_notes": credit_notes.count() if link["sales"] else 0,  # ZLCompta n'en imprime pas encore : rien à envoyer
+        "credit_notes": credit_notes.count() if link["sales"] else 0,  # avoirs d'avant la facture électronique : sans fichier à envoyer
         "sent": [
             {
                 "id": s.id, "kind": s.kind, "label": s.label, "issue_date": s.issue_date.isoformat(),

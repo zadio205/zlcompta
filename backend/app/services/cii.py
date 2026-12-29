@@ -215,7 +215,8 @@ def read_sheet(content: Union[str, bytes]) -> CiiSheet:
             )
             for line in _children(trade, "IncludedSupplyChainTradeLineItem")
         ],
-        notes=[n for n in (_text(note, "Content") for note in _children(doc, "IncludedNote")) if n],
+        # « BAR » s'adresse à la plateforme, pas au lecteur
+        notes=[_text(n, "Content") for n in _children(doc, "IncludedNote") if _text(n, "Content") and _text(n, "SubjectCode") != "BAR"],
         exemptions=list(dict.fromkeys(e.text.strip() for e in _children(trade, *settlement) if e.text and e.text.strip())),
         delivery_date=_date(delivered, "Date de livraison"),
         period=tuple(

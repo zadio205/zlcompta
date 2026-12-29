@@ -35,7 +35,7 @@ from ..migrations import SCHEMA_VERSION, open_database
 from ..models import Company, GedDocument, JournalEntry
 from ..seed import ensure_default_users, seed_demo_companies
 from ..services.usage import refuse_demo_dossiers
-from ..services import backup_vault, cabinet_sending
+from ..services import backup_vault, cabinet_sending, e_invoicing
 from ..services.auto_backup import AUTO_BACKUP_PREFIX
 from ..services.paf import adopt_foreign_chains
 from ..services.data_checkup import run_checkup
@@ -522,7 +522,8 @@ async def restore_dossiers_backup(
     filter_ids = _parse_company_ids_param(company_ids) if company_ids else None
 
     safety_backup = _create_local_snapshot(prefix="zlcompta-avant-restauration-dossier") if _db_path().exists() else None
-    result = restore_dossiers_backup_zip(db, raw, selected_company_ids=filter_ids)
+    with cabinet_sending.paused(), e_invoicing.paused():
+        result = restore_dossiers_backup_zip(db, raw, selected_company_ids=filter_ids)
     labels = ", ".join(f"dossier_{d['id']} ({d['name']})" for d in result["restored_dossiers"])
     result["message"] = f"{result['restored_count']} dossier(s) restauré(s) sans modifier les autres : {labels}."
     result["safety_backup"] = safety_backup["filename"] if safety_backup else None
@@ -603,7 +604,8 @@ async def restore_backup(file: UploadFile = File(...), passphrase: str = Form(de
                             if _db_path().exists()
                             else None
                         )
-                        result = restore_dossiers_backup_zip(db, raw)
+                        with cabinet_sending.paused(), e_invoicing.paused():
+                            result = restore_dossiers_backup_zip(db, raw)
                         labels = ", ".join(f"dossier_{d['id']} ({d['name']})" for d in result["restored_dossiers"])
                         result["message"] = (
                             f"{result['restored_count']} dossier(s) restauré(s) sans modifier les autres : {labels}."
@@ -616,7 +618,7 @@ async def restore_backup(file: UploadFile = File(...), passphrase: str = Form(de
     data_dir = _data_dir()
     db_path = _db_path()
 
-    with client_door.paused(), cabinet_sending.paused(), tempfile.TemporaryDirectory(prefix="zlcompta_restore_") as tmpdir:
+    with client_door.paused(), cabinet_sending.paused(), e_invoicing.paused(), tempfile.TemporaryDirectory(prefix="zlcompta_restore_") as tmpdir:
         tmp_root = Path(tmpdir)
         extracted_db = tmp_root / "zlcompta.db"
         extracted_dossiers: Path | None = None

@@ -40,6 +40,7 @@ import {
   LifeBuoy,
   Send,
   Package,
+  Zap,
 } from 'lucide-react'
 import type { Usage } from '../api/entreprise'
 import { LocalUser, PageId } from '../types'
@@ -87,7 +88,10 @@ interface Section {
 const BUSINESS_SECTIONS: Section[] = [
   {
     title: 'Pilotage',
-    items: [{ id: 'e_accueil', label: 'Tableau de bord', icon: <LayoutDashboard className="w-4 h-4 shrink-0" /> }],
+    items: [
+      { id: 'e_accueil', label: 'Tableau de bord', icon: <LayoutDashboard className="w-4 h-4 shrink-0" /> },
+      { id: 'e_facture_electronique', label: 'Facture électronique', icon: <Zap className="w-4 h-4 shrink-0" /> },
+    ],
   },
   {
     title: 'Commercial',

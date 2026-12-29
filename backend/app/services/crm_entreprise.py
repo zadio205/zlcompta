@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from typing import Dict, List
 
 from fastapi import HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..actor import current_actor_name
 from ..database import take_write_lock
@@ -39,8 +39,10 @@ from .crm_mzc import QUOTE_SENT_STAGE, _norm, convert_prospect_to_client, ensure
 
 
 # --- Clients ---
+SANDBOX_NUMBER = "315143296"  # début des adresses d'essai de Super PDP
 CLIENT_FIELDS = (
     "name", "siren", "tva_intracom", "address", "postal_code", "city", "country", "email", "phone", "payment_terms_days", "status", "notes",
+    "consumer", "electronic_address",
 )
 
 
@@ -74,6 +76,19 @@ def _checked_siren(db: Session, company_id: int, siren: str, client_id: int = 0)
     return siren
 
 
+def _checked_address(fields: dict) -> str:
+    """Adresse donnée par un client professionnel : son SIREN, suivi au besoin d'un suffixe. Vide, elle vaut son SIREN."""
+    address = fields["electronic_address"]
+    if fields["consumer"] and (address or fields["siren"]):
+        raise HTTPException(status_code=400, detail="Un particulier n'a ni SIREN ni adresse de facturation électronique : son e-mail suffit.")
+    if address == fields["siren"]:
+        return ""
+    # Au bac à sable, toutes les adresses commencent par le même numéro d'essai
+    if address and fields["siren"] and address[:9] not in (fields["siren"], SANDBOX_NUMBER):
+        raise HTTPException(status_code=400, detail=f"L'adresse de facturation électronique de ce client commence par son SIREN, {fields['siren']}.")
+    return address
+
+
 def next_party_code(db: Session, company_id: int, name: str, prefix: str = "C") -> str:
     """Code auxiliaire tiré du nom, jamais partagé : il distingue les clients et les fournisseurs en comptabilité."""
     base = f"{prefix}-" + (re.sub(r"[^A-Z0-9]", "", _norm(name).upper())[:8] or "TIERS")
@@ -86,6 +101,7 @@ def next_party_code(db: Session, company_id: int, name: str, prefix: str = "C") 
 def create_client(db: Session, company_id: int, fields: dict) -> ThirdParty:
     take_write_lock(db, company_id)
     fields["siren"] = _checked_siren(db, company_id, fields["siren"])
+    fields["electronic_address"] = _checked_address(fields)
     fields["tva_intracom"] = fields["tva_intracom"] or _compute_tva_intracom(fields["siren"])
     party = ThirdParty(company_id=company_id, party_type="CLIENT", code_aux=next_party_code(db, company_id, fields["name"]), **fields)
     db.add(party)
@@ -96,6 +112,7 @@ def create_client(db: Session, company_id: int, fields: dict) -> ThirdParty:
 def update_client(db: Session, company_id: int, client_id: int, fields: dict) -> ThirdParty:
     party = find_client(db, company_id, client_id)
     fields["siren"] = _checked_siren(db, company_id, fields["siren"], client_id)
+    fields["electronic_address"] = _checked_address(fields)
     for key, value in fields.items():
         setattr(party, key, value)
     db.commit()
@@ -103,7 +120,7 @@ def update_client(db: Session, company_id: int, client_id: int, fields: dict) ->
 
 
 def list_clients(db: Session, company_id: int, search: str = "") -> List[dict]:
-    parties = db.query(ThirdParty).filter(ThirdParty.company_id == company_id, ThirdParty.party_type == "CLIENT").all()
+    parties = db.query(ThirdParty).options(selectinload(ThirdParty.e_billing)).filter(ThirdParty.company_id == company_id, ThirdParty.party_type == "CLIENT").all()
     wanted = _norm(search)
     if wanted:
         parties = [p for p in parties if wanted in _norm(" ".join([p.name, p.city or "", p.siren or "", p.email or "", p.code_aux]))]

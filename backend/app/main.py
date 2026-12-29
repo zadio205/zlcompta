@@ -26,9 +26,9 @@ from .migrations import SCHEMA_VERSION, open_database
 from .outbound import refuse_private_addresses
 from .page_policy import PAGE_POLICY
 from .routers import accounting, ai_agent, annual_legal, assets_tax_pdf, auth, banking, client_space, companies, crm_entreprise, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, payments, statements, subscriptions, system, third_party_returns, time_tracking, usage, v3_suite, veille
-from .routers import client_codes, comptable, invitations
+from .routers import client_codes, comptable, facture_electronique, invitations
 from .seed import seed_database
-from .services import cabinet_sending
+from .services import cabinet_sending, e_invoicing
 from .services.auto_backup import start_auto_backup
 from .services.dossier_lifecycle import archived_refusal
 from .services.ged_ocr import relink_moved_documents
@@ -86,7 +86,9 @@ async def lifespan(app: FastAPI):
     else:
         client_door.open_if_enabled(app)
         cabinet_sending.start()
+        e_invoicing.start()
     yield
+    e_invoicing.stop()
     cabinet_sending.stop()
     client_door.close_door()
     stop_scheduler()
@@ -192,6 +194,7 @@ app.include_router(crm_mzc.router)
 app.include_router(usage.router)
 app.include_router(crm_entreprise.router)
 app.include_router(comptable.router)
+app.include_router(facture_electronique.router)
 app.include_router(time_tracking.router)
 app.include_router(third_party_returns.router)
 app.include_router(subscriptions.router)

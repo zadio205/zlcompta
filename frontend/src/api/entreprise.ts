@@ -19,6 +19,10 @@ export interface Client {
   payment_terms_days: number
   status: 'ACTIF' | 'BLOQUE' | 'ARCHIVE'
   notes: string
+  /** Particulier : ni SIREN, ni adresse de facturation électronique. */
+  consumer: boolean
+  /** Adresse de facturation électronique ; vide, elle vaut le SIREN. */
+  electronic_address: string
 }
 
 export interface Contact {
@@ -138,6 +142,58 @@ export interface SalesDashboard {
   best_clients: { id: number; name: string; ht: number }[]
   /** Envoi au comptable : factures refusées ou non parties, et accès retiré par le cabinet. */
   accountant: { to_fix: number; stopped: boolean }
+  /** Facture électronique : ventes refusées ou non parties, achats reçus à traiter, identifiants refusés. */
+  e_invoicing: { to_fix: number; to_handle: number; stopped: boolean }
+}
+
+export type EInvoiceStatus =
+  | 'ENVOI' | 'ERREUR' | 'DEPOSEE' | 'RECUE' | 'REJETEE' | 'PRISE_EN_CHARGE' | 'APPROUVEE' | 'APPROUVEE_EN_PARTIE' | 'LITIGE' | 'SUSPENDUE' | 'COMPLETEE' | 'REFUSEE' | 'PAIEMENT_ANNONCE' | 'ENCAISSEE'
+/** Vente à envoyer. `blocker` dit ce qui l'en empêche ; vide, elle peut partir. */
+export interface WaitingInvoice {
+  invoice_id: number
+  number: string
+  party: string
+  client_id: number | null
+  issue_date: string
+  amount_ttc: number
+  blocker: string
+}
+export interface ReceivedInvoice {
+  id: number
+  number: string
+  party: string
+  issue_date: string | null
+  /** Négatif pour un avoir. `null` tant que la plateforme n'a pas lu la facture. */
+  amount_ttc: number | null
+  credit_note: boolean
+  status: EInvoiceStatus
+  reason: string
+  at: string
+  to_handle: boolean
+  document_id: number | null
+  purchase_id: number | null
+}
+export interface SentEInvoice extends ReceivedInvoice {
+  can_resend: boolean
+  facturx_id: number | null
+}
+export interface EInvoicing {
+  linked: boolean
+  access_removed: boolean
+  env: '' | 'sandbox' | 'production'
+  account_name: string
+  address: string
+  reception_open: boolean
+  vat_regime_missing: boolean
+  auto: boolean
+  since: string
+  last_success_at: string | null
+  problem: string
+  waiting: WaitingInvoice[]
+  sent: SentEInvoice[]
+  received: ReceivedInvoice[]
+  refusal_reasons: Record<string, string>
+  dispute_reasons: Record<string, string>
 }
 
 /** Réponse du cabinet à une facture reçue ; `ERREUR` : elle n'est pas partie. */
@@ -316,6 +372,20 @@ export const crm = {
   disconnectAccountant: (id: number) => send<AccountantLink>(at(id, 'comptable'), 'DELETE'),
   sendToAccountant: (id: number) => send<AccountantLink>(at(id, 'comptable/envoi'), 'POST'),
   resendToAccountant: (id: number, sendingId: number) => send<AccountantLink>(at(id, `comptable/documents/${sendingId}/renvoi`), 'POST'),
+
+  eInvoicing: (id: number) => request<EInvoicing>(at(id, 'facture-electronique')),
+  connectEInvoicing: (id: number, client_id: string, client_secret: string) => send<EInvoicing>(at(id, 'facture-electronique/connexion'), 'POST', { client_id, client_secret }),
+  saveEInvoicing: (id: number, data: { auto: boolean; since: string }) => send<EInvoicing>(at(id, 'facture-electronique'), 'PUT', data),
+  disconnectEInvoicing: (id: number) => send<EInvoicing>(at(id, 'facture-electronique'), 'DELETE'),
+  refreshEInvoicing: (id: number) => send<EInvoicing>(at(id, 'facture-electronique/actualisation'), 'POST'),
+  sendEInvoices: (id: number, invoice_ids: number[]) => send<EInvoicing>(at(id, 'facture-electronique/envoi'), 'POST', { invoice_ids }),
+  resendEInvoice: (id: number, rowId: number) => send<EInvoicing>(at(id, `facture-electronique/factures/${rowId}/renvoi`), 'POST'),
+  fileEInvoice: (id: number, rowId: number) => send<EInvoicing>(at(id, `facture-electronique/factures/${rowId}/classement`), 'POST'),
+  answerEInvoice: (id: number, rowId: number, answer: 'refus' | 'litige', reason: string, comment: string) =>
+    send<EInvoicing>(at(id, `facture-electronique/factures/${rowId}/${answer}`), 'POST', { reason, comment }),
+  readReceived: (id: number, rowId: number) => request<PurchaseReading>(at(id, `facture-electronique/factures/${rowId}/lecture`)),
+  bookReceived: (id: number, rowId: number, data: PurchaseInput) => send<Purchase>(at(id, `facture-electronique/factures/${rowId}/achat`), 'POST', data),
+  facturxPdfUrl: (id: number, facturxId: number) => `${API}/companies/${id}/facturx/${facturxId}/pdf`,
 
   reminders: (id: number) => request<Reminder[]>(at(id, 'relances')),
   noteReminder: (id: number, docId: number, message: string) => send(at(id, `relances/${docId}`), 'POST', { message }),

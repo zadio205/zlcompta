@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from ..actor import current_actor_name
 from ..database import take_write_lock
 from ..models import CommercialDoc, Company, CrmActivity, CrmProspect, CrmReclamation, CrmTask, ThirdParty
-from . import achats, cabinet_sending
+from . import achats, cabinet_sending, e_invoicing
 from .crm_billing import _credit_marker
 from .crm_entreprise import client_out, deal_board, find_client, list_contacts
 from .pdf_engine import _printed_number
@@ -210,6 +210,7 @@ def dashboard(db: Session, company_id: int) -> dict:
         "unpaid": {"count": len(owed), "ttc": _sum(d.amount_ttc for d in owed), "late_count": len(late), "late_ttc": _sum(d.amount_ttc for d in late)},
         "purchases": achats.summary(db, company_id),
         "accountant": cabinet_sending.summary(db, company_id),
+        "e_invoicing": e_invoicing.summary(db, company_id),
         "deals": board["totals"],
         "forecast": [{"month": m or None, "weighted_ht": round(v, 2)} for m, v in sorted(forecast.items(), key=lambda row: row[0] or "9999")],
         "tasks": {"late": todo.filter(CrmTask.echeance < today).count(), "today": todo.filter(CrmTask.echeance == today).count()},
