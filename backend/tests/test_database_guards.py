@@ -228,7 +228,7 @@ def test_booking_a_bank_move_twice_at_once_creates_one_entry(client, dossier):
 
 def test_booking_an_invoice_twice_at_once_creates_one_entry(client, dossier):
     cid, fy = dossier
-    doc = add_row(GedDocument(company_id=cid, filename="f.pdf", file_path="/x/f.pdf", ocr_summary='{"amount_ht": 100, "amount_ttc": 120}'))
+    doc = add_row(GedDocument(company_id=cid, filename="f.pdf", file_path="/x/f.pdf", ocr_summary='{"issue_date": "2025-03-03", "amount_ht": 100, "amount_ttc": 120}'))
     body = {"fiscal_year_id": fy, "items": [{"doc_id": doc}]}
     url = f"/api/companies/{cid}/v3/ged/book-batch"
     responses = together(*[lambda: client.post(url, json=body)] * 2)

@@ -2433,6 +2433,8 @@ def refine_invoice_ocr_with_ai(db: Session, raw_text: str, base_parsed: dict) ->
     # un modèle local (Ollama, LM Studio…) met souvent 20 à 60 s sur un ordinateur grand public
     ocr_timeout = 15.0 if pinfo["requires_api_key"] else 90.0
 
+    from .ocr_engine import _parse_french_date_from_text
+
     prompt = (
         "Extrait uniquement un objet JSON strict (sans markdown) avec les clés : "
         "supplier_name, siren (9 chiffres), invoice_number, issue_date (YYYY-MM-DD), "
@@ -2451,6 +2453,10 @@ def refine_invoice_ocr_with_ai(db: Session, raw_text: str, base_parsed: dict) ->
         for k in ("supplier_name", "invoice_number", "issue_date", "suggested_account"):
             if parsed.get(k):
                 cleaned[k] = str(parsed[k]).strip()
+        if "issue_date" in cleaned:  # « non trouvée » n'est pas une date : garder celle déjà lue, ou rien
+            cleaned["issue_date"] = _parse_french_date_from_text(cleaned["issue_date"])
+            if not cleaned["issue_date"]:
+                del cleaned["issue_date"]
         # compte PCG abrégé (ex. « 6063 ») complété à 6 chiffres comme dans le plan comptable du dossier
         acc = cleaned.get("suggested_account", "")
         if acc.isdigit() and 3 <= len(acc) < 6:

@@ -25,9 +25,10 @@ from .limits import BodyLimitMiddleware
 from .migrations import SCHEMA_VERSION, open_database
 from .outbound import refuse_private_addresses
 from .page_policy import PAGE_POLICY
-from .routers import accounting, ai_agent, annual_legal, assets_tax_pdf, auth, banking, client_space, companies, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, payments, statements, subscriptions, system, third_party_returns, time_tracking, v3_suite, veille
-from .routers import client_codes, invitations
+from .routers import accounting, ai_agent, annual_legal, assets_tax_pdf, auth, banking, client_space, companies, crm_entreprise, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, payments, statements, subscriptions, system, third_party_returns, time_tracking, usage, v3_suite, veille
+from .routers import client_codes, comptable, invitations
 from .seed import seed_database
+from .services import cabinet_sending
 from .services.auto_backup import start_auto_backup
 from .services.dossier_lifecycle import archived_refusal
 from .services.ged_ocr import relink_moved_documents
@@ -84,7 +85,9 @@ async def lifespan(app: FastAPI):
         start_reports()
     else:
         client_door.open_if_enabled(app)
+        cabinet_sending.start()
     yield
+    cabinet_sending.stop()
     client_door.close_door()
     stop_scheduler()
 
@@ -186,6 +189,9 @@ app.include_router(assets_tax_pdf.router)
 app.include_router(annual_legal.router)
 app.include_router(v3_suite.router)
 app.include_router(crm_mzc.router)
+app.include_router(usage.router)
+app.include_router(crm_entreprise.router)
+app.include_router(comptable.router)
 app.include_router(time_tracking.router)
 app.include_router(third_party_returns.router)
 app.include_router(subscriptions.router)

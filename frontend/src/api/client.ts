@@ -21,7 +21,7 @@ export function setApiActor(name: string, role: string) {
 let writes = 0
 export const writesCount = () => writes
 
-async function request<T>(path: string, options?: RequestInit, base = API_BASE): Promise<T> {
+export async function request<T>(path: string, options?: RequestInit, base = API_BASE): Promise<T> {
   const isFormData = options?.body instanceof FormData
   const headers: Record<string, string> = {
     'X-ZL-Actor': currentActor.name,

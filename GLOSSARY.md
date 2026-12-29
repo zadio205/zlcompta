@@ -20,6 +20,36 @@ _Avoid_: Version, campagne, année
 L'année imprimée par la DGFiP sur un formulaire de la liasse, de la TVA ou du solde d'IS, celle de la campagne de dépôt : un exercice clos le 31 décembre 2025 (**Millésime** 2025) se déclare sur l'édition 2026. Les pages et les cases sont produites par `scripts/build_cerfa_forms.py` et `scripts/build_tax_payment_forms.py` à partir des PDF publiés ; une édition absente est remplacée par la plus proche, marquée provisoire.
 _Avoid_: Millésime, version
 
+## Vente (version entreprise)
+
+**Version entreprise**:
+Le mode d'une installation où une TPE ou une PME gère seule ses ventes et ses achats, sur un unique **Dossier** et avec un menu réduit. L'autre mode est la version cabinet.
+_Avoid_: Mode PME, édition, licence
+
+**Affaire**:
+Une vente possible, suivie d'étape en étape jusqu'à ce qu'elle soit gagnée ou perdue. Elle porte ses devis et le montant du dernier.
+_Avoid_: Opportunité, deal, projet
+
+**Contact**:
+Une personne à joindre chez un client. Le client peut en avoir plusieurs, dont un principal.
+_Avoid_: Interlocuteur, utilisateur
+
+**Article**:
+Un produit ou une prestation du catalogue, repris dans une ligne de devis ou de facture. Le document garde le prix du jour où il a été fait.
+_Avoid_: Référence, SKU
+
+**Relance**:
+Un message de rappel pour une facture échue et non réglée, préparé par ZLCompta et envoyé par l'utilisateur lui-même.
+_Avoid_: Notification, envoi automatique
+
+**Facture d'achat**:
+Une facture reçue d'un fournisseur, à payer, en retard ou payée. Noter son paiement ne passe pas d'écriture : le règlement vient du relevé bancaire.
+_Avoid_: Dépense, facture fournisseur, achat à régler
+
+**Envoi au comptable**:
+Le départ automatique des **Factures d'achat** et des factures de vente vers l'espace client du cabinet, une fois l'entreprise reliée par un code et d'accord. Le cabinet accepte ou refuse chaque facture.
+_Avoid_: Synchronisation, export, partage
+
 ## Saisie & Intangibilité
 
 **Pièce Justificative**:

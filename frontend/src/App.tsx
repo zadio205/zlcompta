@@ -1,7 +1,8 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react'
-import { Building2, Database, KeyRound, Plus, ShieldCheck, Sparkles, Upload } from 'lucide-react'
+import { Building2, Database, KeyRound, Plus, ShieldCheck, Sparkles, Store, Upload } from 'lucide-react'
 import { defaultFiscalYear } from './utils/fiscalYear'
 import { api, setApiActor, writesCount } from './api/client'
+import { crm, Usage } from './api/entreprise'
 import { AnomaliesReport, AnomalyItem, Company, FiscalYear, LocalUser, PageId, RevisionDeepLink } from './types'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
@@ -19,6 +20,8 @@ import { isHosted } from './utils/rights'
 import type { ServerSession } from './components/AuthGate'
 import { ZlLogo } from './components/ZlLogo'
 import { DataCheckupBanner } from './components/DataCheckupBanner'
+import { ExerciceNotice } from './components/entreprise/ExerciceNotice'
+import { NewBusinessModal } from './components/entreprise/NewBusinessModal'
 
 // Chaque écran est chargé à sa première ouverture : la connexion depuis un téléphone reste rapide.
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })))
@@ -46,6 +49,17 @@ const ContinuousClosePage = lazy(() => import('./pages/ContinuousClosePage').the
 const CarbonCarePage = lazy(() => import('./pages/CarbonCarePage').then((m) => ({ default: m.CarbonCarePage })))
 const FacturXPage = lazy(() => import('./pages/FacturXPage').then((m) => ({ default: m.FacturXPage })))
 const VeillePage = lazy(() => import('./pages/VeillePage').then((m) => ({ default: m.VeillePage })))
+const AccueilPage = lazy(() => import('./pages/entreprise/AccueilPage').then((m) => ({ default: m.AccueilPage })))
+const AffairesPage = lazy(() => import('./pages/entreprise/AffairesPage').then((m) => ({ default: m.AffairesPage })))
+const ClientsPage = lazy(() => import('./pages/entreprise/ClientsPage').then((m) => ({ default: m.ClientsPage })))
+const AgendaPage = lazy(() => import('./pages/entreprise/AgendaPage').then((m) => ({ default: m.AgendaPage })))
+const SavPage = lazy(() => import('./pages/entreprise/SavPage').then((m) => ({ default: m.SavPage })))
+const VentesPage = lazy(() => import('./pages/entreprise/VentesPage').then((m) => ({ default: m.VentesPage })))
+const CataloguePage = lazy(() => import('./pages/entreprise/CataloguePage').then((m) => ({ default: m.CataloguePage })))
+const RelancesPage = lazy(() => import('./pages/entreprise/RelancesPage').then((m) => ({ default: m.RelancesPage })))
+const AchatsPage = lazy(() => import('./pages/entreprise/AchatsPage').then((m) => ({ default: m.AchatsPage })))
+const ComptablePage = lazy(() => import('./pages/entreprise/ComptablePage').then((m) => ({ default: m.ComptablePage })))
+const MonEntreprisePage = lazy(() => import('./pages/entreprise/MonEntreprisePage').then((m) => ({ default: m.MonEntreprisePage })))
 
 export function App({ session }: { session: ServerSession | null }) {
   // Sur le serveur du cabinet, sauvegardes, connecteur IA et comptes sont réservés à l'expert-comptable.
@@ -59,7 +73,12 @@ export function App({ session }: { session: ServerSession | null }) {
   const [selectedUser, setSelectedUser] = useState<LocalUser | null>(session?.user ?? null)
   const [selectedCompany, setSelectedCompany] = useState<Company | null>(null)
   const [selectedFy, setSelectedFy] = useState<FiscalYear | null>(null)
-  const [activePage, setActivePage] = useState<PageId>('dashboard')
+  const [usage, setUsage] = useState<Usage | null>(null) // inconnue tant que l'installation n'a pas répondu
+  const business = usage === 'ENTREPRISE'
+  const [requestedPage, setActivePage] = useState<PageId>('dashboard')
+  // Chaque version a ses écrans : en changer ramène à son accueil
+  const activePage: PageId = requestedPage.startsWith('e_') === business ? requestedPage : business ? 'e_accueil' : 'dashboard'
+  const [showNewBusiness, setShowNewBusiness] = useState(false)
   const [showNewCompany, setShowNewCompany] = useState(false)
   const [newCompanyMode, setNewCompanyMode] = useState<'MANUAL' | 'FEC'>('MANUAL')
   const [menuOpen, setMenuOpen] = useState(false)
@@ -84,8 +103,10 @@ export function App({ session }: { session: ServerSession | null }) {
 
   const loadCompanies = (selectId?: number) => {
     setError('')
-    Promise.all([api.listCompanies(), api.listUsers()])
-      .then(([list, uList]: [Company[], LocalUser[]]) => {
+    // La version entreprise n'existe que dans l'application installée, jamais sur le serveur d'un cabinet
+    Promise.all([api.listCompanies(), api.listUsers(), session ? Promise.resolve<Usage>('CABINET') : crm.getUsage()])
+      .then(([list, uList, installed]: [Company[], LocalUser[], Usage]) => {
+        setUsage(installed)
         setCompanies(list)
         setUsers(uList)
         if (uList.length > 0 && !selectedUser) {
@@ -105,6 +126,23 @@ export function App({ session }: { session: ServerSession | null }) {
       })
       .catch((err) => setError(`Impossible de joindre le backend Python ZLCompta : ${err.message}`))
       .finally(() => setLoading(false))
+  }
+
+  const switchUsage = async () => {
+    const active = companies.filter((c) => !c.archived_at).length
+    if (!business && active > 1) {
+      window.alert(
+        `La version entreprise (CRM pour TPE et PME) tient une seule entreprise, et cette installation a ${active} dossiers actifs.\n\n` +
+          'Archivez les autres dans « Portefeuille Cabinet », puis revenez ici. Un dossier archivé reste consultable et se désarchive en version cabinet.'
+      )
+      return
+    }
+    try {
+      await crm.setUsage(business ? 'CABINET' : 'ENTREPRISE')
+      loadCompanies(selectedCompany?.id)
+    } catch (err: any) {
+      window.alert(err.message)
+    }
   }
 
   const handleQuickSeedDemo = async () => {
@@ -153,13 +191,14 @@ export function App({ session }: { session: ServerSession | null }) {
   // Le contrôle relit tout le dossier : on ne le refait en changeant de page que si quelque chose a été
   // enregistré, ou après cinq minutes (un collègue a pu travailler sur le dossier).
   useEffect(() => {
+    if (business) return
     const last = anomaliesFor.current
     const upToDate =
       last.key === `${selectedCompany?.id}-${selectedFy?.id}` &&
       last.writes === writesCount() &&
       Date.now() - last.at < 5 * 60_000
     if (!upToDate) loadAnomalies()
-  }, [selectedCompany?.id, selectedFy?.id, activePage])
+  }, [selectedCompany?.id, selectedFy?.id, activePage, business])
 
   const handleNavigateToAnomaly = (item: AnomalyItem) => {
     setShowAnomalies(false)
@@ -199,7 +238,9 @@ export function App({ session }: { session: ServerSession | null }) {
         logoutLabel={session?.byInvitation ? 'Verrouiller' : undefined}
         onOpenCabinets={session?.managesCabinets ? () => setShowCabinets(true) : undefined}
         onOpenAccounts={session && canAdminister ? () => setShowAccounts(true) : undefined}
-        onOpenClientCodes={session ? undefined : () => setShowClientCodes(true)}
+        usage={usage}
+        onSwitchUsage={!session && companies.length > 0 ? switchUsage : undefined}
+        onOpenClientCodes={session || business ? undefined : () => setShowClientCodes(true)}
         onJoinCabinet={session ? undefined : () => setShowJoin(true)}
         onLeaveCabinet={session?.throughApp ? backToMyFiles : undefined}
         selectedUser={selectedUser}
@@ -214,18 +255,18 @@ export function App({ session }: { session: ServerSession | null }) {
           selectedFy={selectedFy}
           anomalies={anomalies}
           onOpenMenu={() => setMenuOpen(true)}
-          onOpenAnomalies={() => {
+          onOpenAnomalies={business ? undefined : () => {
             setShowAnomalies(true)
             loadAnomalies()
           }}
           onSelectCompany={handleSelectCompany}
           onSelectFy={setSelectedFy}
-          onOpenNewCompany={() => {
+          onOpenNewCompany={business ? undefined : () => {
             setNewCompanyMode('MANUAL')
             setShowNewCompany(true)
           }}
           onOpenBackups={canAdminister ? () => setShowBackups(true) : undefined}
-          onOpenAiAgent={() => setShowAiAgent(true)}
+          onOpenAiAgent={business ? undefined : () => setShowAiAgent(true)}
           onOpenMcp={canAdminister && !isHosted() ? () => setShowMcp(true) : undefined}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
@@ -240,7 +281,8 @@ export function App({ session }: { session: ServerSession | null }) {
         >
           <DataCheckupBanner
             user={selectedUser}
-            canClean={canAdminister}
+            canClean={canAdminister && usage === 'CABINET'}
+            nameUsage={business ? 'il apparaît à côté de ce que vous notez dans ZLCompta' : undefined}
             companies={companies}
             onNameUser={() => setShowProfileSettings(true)}
             onCleaned={() => loadCompanies(selectedCompany?.id)}
@@ -249,6 +291,15 @@ export function App({ session }: { session: ServerSession | null }) {
             <p className="mb-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
               <strong>{selectedCompany.name}</strong> est archivé : consultation seule. Il se désarchive depuis le Portefeuille.
             </p>
+          )}
+          {business && selectedCompany && (
+            <ExerciceNotice
+              company={selectedCompany}
+              onOpened={() => {
+                setSelectedFy(null)
+                loadCompanies(selectedCompany.id)
+              }}
+            />
           )}
           <Suspense fallback={<div className="p-6 text-sm text-[#5c7361]">Ouverture de l'écran...</div>}>
             {error ? (
@@ -358,6 +409,17 @@ export function App({ session }: { session: ServerSession | null }) {
                 {activePage === 'continuous' && <ContinuousClosePage company={selectedCompany} fy={selectedFy} />}
                 {activePage === 'carbon' && <CarbonCarePage company={selectedCompany} fy={selectedFy} />}
                 {activePage === 'veille' && <VeillePage />}
+                {activePage === 'e_accueil' && <AccueilPage company={selectedCompany} onNavigate={setActivePage} />}
+                {activePage === 'e_affaires' && <AffairesPage company={selectedCompany} />}
+                {activePage === 'e_clients' && <ClientsPage company={selectedCompany} />}
+                {activePage === 'e_agenda' && <AgendaPage company={selectedCompany} />}
+                {activePage === 'e_sav' && <SavPage company={selectedCompany} />}
+                {activePage === 'e_ventes' && <VentesPage company={selectedCompany} fy={selectedFy} onRemind={() => setActivePage('e_relances')} />}
+                {activePage === 'e_catalogue' && <CataloguePage company={selectedCompany} />}
+                {activePage === 'e_relances' && <RelancesPage company={selectedCompany} />}
+                {activePage === 'e_achats' && <AchatsPage company={selectedCompany} />}
+                {activePage === 'e_comptable' && <ComptablePage company={selectedCompany} onNavigate={setActivePage} />}
+                {activePage === 'e_fiche' && <MonEntreprisePage company={selectedCompany} onSaved={() => loadCompanies(selectedCompany.id)} />}
                 {activePage === 'facturx' && <FacturXPage key={selectedCompany.id} company={selectedCompany} fy={selectedFy} />}
               </>
             ) : loading ? (
@@ -385,6 +447,25 @@ export function App({ session }: { session: ServerSession | null }) {
                       </p>
                     </div>
                   </div>
+
+                  {!session && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setShowNewBusiness(true)}
+                        className="w-full text-left rounded-2xl p-5 border-2 border-pistache-500 bg-pistache-50 dark:bg-pistache-500/10 hover:bg-pistache-100 dark:hover:bg-pistache-500/20 transition cursor-pointer flex items-center gap-4"
+                      >
+                        <span className="w-10 h-10 rounded-xl bg-pistache-200 dark:bg-pistache-500/20 text-pistache-800 dark:text-pistache-300 flex items-center justify-center shrink-0">
+                          <Store className="w-5 h-5" />
+                        </span>
+                        <span>
+                          <span className="block font-bold text-base text-[#14291a] dark:text-white">Je gère mon entreprise</span>
+                          <span className="block text-xs text-[#445949] dark:text-slate-300 mt-0.5">CRM pour TPE et PME : clients, affaires, devis, factures, agenda et relances.</span>
+                        </span>
+                      </button>
+                      <h2 className="font-bold text-sm text-[#14291a] dark:text-white">Je suis un cabinet comptable</h2>
+                    </>
+                  )}
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <button
@@ -485,12 +566,24 @@ export function App({ session }: { session: ServerSession | null }) {
           onClose={() => setShowNewCompany(false)}
           onCreated={(c) => {
             setShowNewCompany(false)
+            // Seul l'accueil d'une installation vide mène ici en version entreprise : ce choix-ci est celui du cabinet
+            const ready = business ? crm.setUsage('CABINET') : Promise.resolve()
+            ready.then(() => loadCompanies(c.id)).catch((err) => setError(err.message))
+          }}
+        />
+      )}
+
+      {showNewBusiness && (
+        <NewBusinessModal
+          onClose={() => setShowNewBusiness(false)}
+          onCreated={(c) => {
+            setShowNewBusiness(false)
             loadCompanies(c.id)
           }}
         />
       )}
 
-      {showMcp && <McpConnectorModal companies={companies} onClose={() => setShowMcp(false)} />}
+      {showMcp && <McpConnectorModal companies={companies} business={business ? selectedCompany : null} onClose={() => setShowMcp(false)} />}
 
       {showBackups && (
         <BackupRestoreModal
@@ -535,7 +628,7 @@ export function App({ session }: { session: ServerSession | null }) {
         }}
       />
       <AiAgentDrawer
-        open={showAiAgent}
+        open={showAiAgent && !business}
         company={selectedCompany}
         fy={selectedFy}
         activePage={activePage}

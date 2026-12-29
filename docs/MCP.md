@@ -128,6 +128,20 @@ Deux *prompts* sont fournis : `reviser_compte` et `apurer_471`.
 
 Des modes d'emploi par mission (lettrage, pointage bancaire, suspens 471, TVA, révision, clôture…) sont fournis dans [`skills/`](https://github.com/zadio205/zlcompta/tree/main/skills).
 
+## Version entreprise
+
+En [version entreprise](https://github.com/zadio205/zlcompta/blob/main/website/src/content/docs/entreprise/version-entreprise.md), l'assistant reçoit
+d'autres outils : ceux de la vente et des achats, plus les outils de consultation comptable utiles à une entreprise. La clé
+propose deux choix : **Lire**, ou **Lire et écrire**.
+
+- **Lire** : tableau de bord, clients, catalogue, affaires, devis et factures, factures à relancer, agenda, achats, fournisseurs,
+  écritures, états financiers, TVA, trésorerie.
+- **Écrire** : clients, contacts, articles, affaires, devis et leur réponse, tâches, relances, facture réglée, facture d'achat et son
+  paiement. `simulation=true` contrôle un devis ou un achat sans l'enregistrer.
+- **Jamais** : émettre une facture, valider une écriture, supprimer, envoyer un message ou payer.
+
+La liste des outils est choisie au démarrage du serveur MCP : après un changement de version, relancez l'assistant.
+
 ## 5. Connecter chaque assistant
 
 Les menus des assistants évoluent souvent : les chemins ci-dessous sont ceux constatés en décembre 2026.

@@ -9,6 +9,8 @@ import hashlib
 import hmac
 import os
 import secrets
+from pathlib import Path
+
 from .database import DATA_DIR
 
 KEY_FILE = DATA_DIR / ".edi_master.key"
@@ -45,6 +47,15 @@ def _create_key_file() -> None:
             os.replace(draft, KEY_FILE)
     finally:
         draft.unlink(missing_ok=True)
+
+
+def write_private(path: Path, text: str) -> None:
+    """Fichier lisible par ce compte seulement, remplacé d'un bloc : une coupure n'en laisse jamais une moitié."""
+    draft = path.with_suffix(".tmp")
+    fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        out.write(text)
+    os.replace(draft, path)
 
 
 def sign(purpose: str, message: str) -> str:

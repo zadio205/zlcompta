@@ -150,6 +150,14 @@ _TRIGGERS = (
     UPDATE document_requests SET linked_entry_id = NULL WHERE linked_entry_id = OLD.id; END""",
     """CREATE TRIGGER IF NOT EXISTS trg_entry_deleted_payments AFTER DELETE ON journal_entries BEGIN
     UPDATE payment_orders SET linked_entry_id = NULL WHERE linked_entry_id = OLD.id; END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_entry_deleted_purchases AFTER DELETE ON journal_entries BEGIN
+    UPDATE purchase_invoices SET linked_entry_id = NULL WHERE linked_entry_id = OLD.id; END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_ged_deleted_purchases AFTER DELETE ON ged_documents BEGIN
+    UPDATE purchase_invoices SET ged_document_id = NULL WHERE ged_document_id = OLD.id; END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_ged_deleted_sendings AFTER DELETE ON ged_documents BEGIN
+    UPDATE cabinet_sendings SET ged_document_id = NULL WHERE ged_document_id = OLD.id; END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_facturx_deleted_sendings AFTER DELETE ON facturx_invoices BEGIN
+    UPDATE cabinet_sendings SET facturx_invoice_id = NULL WHERE facturx_invoice_id = OLD.id; END""",
     """CREATE TRIGGER IF NOT EXISTS trg_ged_deleted_client_links AFTER DELETE ON ged_documents BEGIN
     UPDATE client_deposits SET ged_document_id = NULL WHERE ged_document_id = OLD.id;
     DELETE FROM shared_documents WHERE ged_document_id = OLD.id; END""",

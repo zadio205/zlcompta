@@ -33,6 +33,7 @@ from .closing import check_pre_closing
 from .continuous import run_auto_depreciation
 from .documents_ia import _section, enregistrer_document, enregistrer_octets_document
 from .ged_ocr import (
+    DATE_NOT_READ,
     book_ged_documents_batch,
     compute_company_ged_duplicates_map,
     extract_invoice_ocr_from_bytes,
@@ -66,16 +67,13 @@ def _safe_json_loads(raw: Optional[str], default: Any) -> Any:
         return default
 
 
-def _parse_iso_date_or_default(raw: Optional[str], fy: FiscalYear) -> date:
-    if raw:
-        try:
-            d = date.fromisoformat(str(raw)[:10])
-            if d < fy.start_date or d > fy.end_date:
-                return fy.end_date
-            return d
-        except ValueError:
-            pass
-    return fy.end_date
+def _date_in_year(raw: Optional[str], fy: FiscalYear) -> Optional[date]:
+    """Date lue sur la pièce, ramenée à la fin de l'exercice si elle en sort ; None si elle n'a pas été lue."""
+    try:
+        d = date.fromisoformat(str(raw or "")[:10])
+    except ValueError:
+        return None
+    return d if fy.start_date <= d <= fy.end_date else fy.end_date
 
 
 def _count_unreconciled_bank(db: Session, company_id: int) -> tuple[int, float, List[BankTransaction]]:
@@ -206,7 +204,7 @@ def simulate_ged_batch_proposal(
         is_sale = suggested_jrn == "VE" or suggested_acc.startswith("7")
         journal_code = "VE" if is_sale else (suggested_jrn if suggested_jrn in ("AC", "VE", "OD") else "AC")
         direction = "VENTE" if is_sale else "ACHAT"
-        issue_date = _parse_iso_date_or_default(ocr.get("issue_date"), fy).isoformat()
+        issue_date = _date_in_year(ocr.get("issue_date"), fy)
         supplier_name = str(ocr.get("supplier_name") or doc.filename).strip()[:120]
         invoice_number = str(ocr.get("invoice_number") or f"OCR-{doc.id}").strip()[:40]
         siren = normalize_siren(ocr.get("siren") or "")
@@ -224,7 +222,7 @@ def simulate_ged_batch_proposal(
             "supplier_name": supplier_name,
             "invoice_number": invoice_number,
             "siren": siren,
-            "issue_date": issue_date,
+            "issue_date": issue_date.isoformat() if issue_date else "",
             "amount_ht": amount_ht,
             "amount_tva": amount_tva,
             "amount_ttc": amount_ttc,
@@ -248,6 +246,8 @@ def simulate_ged_batch_proposal(
                 "category": doc.category,
                 "reason": "Montant HT/TTC non détecté ou nul — pièce à vérifier manuellement.",
             })
+        elif not issue_date:
+            incomplete_items.append({"doc_id": doc.id, "filename": doc.filename, "category": doc.category, "reason": DATE_NOT_READ})
         else:
             ready_items.append(entry_item)
 

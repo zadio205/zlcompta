@@ -13,9 +13,12 @@ from starlette.responses import JSONResponse
 
 from ..database import SessionLocal
 from ..migrations import open_database
+from ..services.usage import ENTREPRISE, get_usage
 from .oauth import ZlcOAuthProvider
 from .security import ALL_SCOPES, Principal, find_active_token, parse_company_ids, set_stdio_principal
 from .tools import register_prompts, register_tools
+from .tools_entreprise import INSTRUCTIONS as BUSINESS_INSTRUCTIONS
+from .tools_entreprise import KeptTools, register_business_prompts, register_business_tools
 
 DEFAULT_PORT = 8765
 
@@ -47,14 +50,31 @@ def _init_db() -> None:
     open_database()
 
 
+def _is_business() -> bool:
+    """Lu au démarrage : après un changement de version, l'assistant doit être relancé."""
+    with SessionLocal() as db:
+        return get_usage(db) == ENTREPRISE
+
+
+def _register(mcp: MCPServer, business: bool) -> None:
+    if business:
+        register_tools(KeptTools(mcp))
+        register_business_tools(mcp)
+        register_business_prompts(mcp)
+    else:
+        register_tools(mcp)
+        register_prompts(mcp)
+
+
 def build_http_server(url: Optional[str] = None) -> tuple[MCPServer, ZlcOAuthProvider]:
     url = (url or public_url()).rstrip("/")
     provider = ZlcOAuthProvider(url)
+    business = _is_business()
     mcp = MCPServer(
         name="zlcompta",
         title="ZLCompta",
         description="Comptabilité, révision, lettrage et rapprochement bancaire ZLCompta.",
-        instructions=INSTRUCTIONS,
+        instructions=BUSINESS_INSTRUCTIONS if business else INSTRUCTIONS,
         version="1.0.0",
         auth_server_provider=provider,
         auth=AuthSettings(
@@ -67,8 +87,7 @@ def build_http_server(url: Optional[str] = None) -> tuple[MCPServer, ZlcOAuthPro
             validate_token_resource=False,  # les clés PAT ne sont pas liées à une ressource
         ),
     )
-    register_tools(mcp)
-    register_prompts(mcp)
+    _register(mcp, business)
     mcp.custom_route("/oauth/consent", methods=["GET", "POST"], include_in_schema=False)(provider.consent_page)
 
     @mcp.custom_route("/health", methods=["GET"], include_in_schema=False)
@@ -101,7 +120,7 @@ def build_stdio_server(token: str) -> MCPServer:
                 client_id="stdio",
             )
         )
-    mcp = MCPServer(name="zlcompta", title="ZLCompta", instructions=INSTRUCTIONS, version="1.0.0")
-    register_tools(mcp)
-    register_prompts(mcp)
+    business = _is_business()
+    mcp = MCPServer(name="zlcompta", title="ZLCompta", instructions=BUSINESS_INSTRUCTIONS if business else INSTRUCTIONS, version="1.0.0")
+    _register(mcp, business)
     return mcp

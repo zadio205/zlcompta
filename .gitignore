@@ -37,6 +37,9 @@ backend/data/ged/
 backend/data/dossiers/
 backend/data/documents_ia/
 backend/data/tls/
+backend/data/acces-clients.json
+backend/data/acces-cabinet.json
+backend/data/envoi-comptable.json
 backend/data/code-premier-demarrage.txt
 .claude/
 

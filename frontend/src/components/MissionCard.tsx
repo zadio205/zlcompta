@@ -173,7 +173,9 @@ export const MissionCard: React.FC<CardProps> = ({ action, state, onApply, onRej
   const groups = action.groupes || []
   const sure = groups.filter((g) => g.categorie === 'CERTAIN')
   const doubtful = groups.filter((g) => g.categorie === 'A_CONFIRMER')
-  const [selected, setSelected] = useState<string[]>(() => sure.map((g) => g.key))
+  // Saisie des factures : l'utilisateur a demandé de tout saisir, il décoche ce qui est faux
+  const allChecked = action.mission === 'MISSION_SAISIE'
+  const [selected, setSelected] = useState<string[]>(() => (allChecked ? groups : sure).map((g) => g.key))
   const button = action.bouton || (action.mission === 'MISSION_POINTAGE' ? 'Pointer la sélection' : 'Lettrer la sélection')
   const pending = state.status === 'PENDING' && Boolean(action.proposal_id)
   const locked = !pending || state.busy
@@ -284,7 +286,7 @@ export const MissionCard: React.FC<CardProps> = ({ action, state, onApply, onRej
         </label>
         {sure.map(row)}
       </Section>
-      <Section title="À confirmer : cochez ceux qui sont justes" count={doubtful.length} open>
+      <Section title={allChecked ? 'À confirmer : décochez ceux qui sont faux' : 'À confirmer : cochez ceux qui sont justes'} count={doubtful.length} open>
         {doubtful.map(row)}
       </Section>
       <Section title="À vérifier" count={(action.signalements || []).length} open>

@@ -47,6 +47,7 @@ from ..schemas import JournalEntryCreate
 from .company_rules import check_siren
 from .accounting import infer_account_meta, PCG_2025_START, create_journal_entry, release_lettrage, validate_entry
 from .crm_billing import lookup_siren_insee
+from .usage import refuse_second_company
 from .paf import append_audit_block
 from .storage import get_dossier_ged_dir
 
@@ -1106,6 +1107,7 @@ def reprise_dossier_from_fec(
     if existing:
         company = existing
     else:
+        refuse_second_company(db)
         check_siren(clean_siren)
         insee = lookup_siren_insee(clean_siren)
         final_name = (name or insee.get("name") or f"Dossier SIREN {clean_siren}").strip()

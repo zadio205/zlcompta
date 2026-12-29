@@ -192,8 +192,8 @@ export const SaisieGuideeModal: React.FC<Props> = ({
   const [newTiers, setNewTiers] = useState<{ code: string; nom: string } | null>(null)
   const [tOpen, setTOpen] = useState(false)
   const [numero, setNumero] = useState('')
-  const [date, setDate] = useState(defaultDate)
-  const [ech, setEch] = useState(addDays(defaultDate, 30))
+  const [date, setDate] = useState(initialDoc ? '' : defaultDate)
+  const [ech, setEch] = useState(initialDoc ? '' : addDays(defaultDate, 30))
   const [echTouched, setEchTouched] = useState(false)
   const [total, setTotal] = useState('')
   const [lines, setLines] = useState<LigneVentilation[]>(() => [newVentLine({ c: '607000', taux: 20 })])
@@ -318,8 +318,12 @@ export const SaisieGuideeModal: React.FC<Props> = ({
     } else {
       setNumero('')
     }
-    const effectiveDate =
-      o.issue_date && o.issue_date >= fy.start_date && o.issue_date <= fy.end_date ? o.issue_date : defaultDate
+    // date non lue : le champ reste vide, à saisir d'après la pièce
+    const effectiveDate = !o.issue_date
+      ? ''
+      : o.issue_date >= fy.start_date && o.issue_date <= fy.end_date
+      ? o.issue_date
+      : defaultDate
     setDate(effectiveDate)
     let resolvedTerms = 30
 
@@ -537,7 +541,9 @@ export const SaisieGuideeModal: React.FC<Props> = ({
 
   const errors: string[] = []
   if (!nomTiers) errors.push(`Choisissez ou créez un ${T.partyType === 'FOURNISSEUR' ? 'fournisseur' : 'client'}.`)
-  if (!date || date < fy.start_date || date > fy.end_date) {
+  if (!date) {
+    errors.push('Saisissez la date de la facture.')
+  } else if (date < fy.start_date || date > fy.end_date) {
     errors.push(`La date de la facture doit être dans l’exercice (${fy.start_date} → ${fy.end_date}).`)
   }
   if (!ttc || ttc <= 0) errors.push('Saisissez le montant TTC positif de la facture.')
@@ -899,6 +905,12 @@ export const SaisieGuideeModal: React.FC<Props> = ({
                 </span>
               </div>
             )}
+            {doc?.ocr_data?.ocr_warning && !doc.linked_entry_id && (
+              <div role="status" className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 text-amber-950 dark:text-amber-200 font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>{doc.ocr_data.ocr_warning}</span>
+              </div>
+            )}
             {doc?.linked_entry_id && (
               <div className="p-3.5 rounded-xl bg-pistache-100/80 dark:bg-pistache-500/15 border border-pistache-300 text-pistache-950 dark:text-pistache-200 flex flex-wrap items-center justify-between gap-2">
                 <span className="font-bold">
@@ -970,7 +982,7 @@ export const SaisieGuideeModal: React.FC<Props> = ({
             {ocrAutofilled && doc && (
               <div className="p-2.5 rounded-xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-300 text-pistache-950 dark:text-pistache-200 font-semibold flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-pistache-600 shrink-0" />
-                <span>Pré-rempli automatiquement par OCR (tiers, date, n° pièce, montants, compte et TVA).</span>
+                <span>Pré-rempli automatiquement par OCR (tiers, {date ? 'date, ' : ''}n° pièce, montants, compte et TVA).</span>
               </div>
             )}
             {errMsg && (
@@ -1087,16 +1099,25 @@ export const SaisieGuideeModal: React.FC<Props> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-semibold text-[#5c7361] mb-1">Date</label>
+                  <label htmlFor="guidee-date" className="block text-[10px] font-semibold text-[#5c7361] mb-1">Date</label>
                   <input
+                    id="guidee-date"
                     type="date"
+                    aria-describedby={doc && !date ? 'guidee-date-aide' : undefined}
                     value={date}
                     onChange={(e) => {
                       setDate(e.target.value)
                       if (!echTouched && e.target.value) setEch(addDays(e.target.value, 30))
                     }}
-                    className="w-full num px-2.5 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
+                    className={`w-full num px-2.5 py-2 rounded-xl border bg-[#fafbf8] dark:bg-forest-950 ${
+                      doc && !date ? 'border-amber-500' : 'border-[#dce6d2] dark:border-forest-700'
+                    }`}
                   />
+                  {doc && !date && (
+                    <p id="guidee-date-aide" className="mt-1 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                      Saisissez la date écrite sur la pièce.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-[10px] font-semibold text-[#5c7361] mb-1">Échéance</label>

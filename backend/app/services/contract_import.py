@@ -14,7 +14,7 @@ from typing import Any, Optional
 import openpyxl
 from openpyxl.styles import Font, PatternFill
 
-from .ocr_engine import extract_raw_text_hybrid
+from .ocr_engine import extract_raw_text_hybrid, reading_warnings
 
 
 def _norm(text: Any) -> str:
@@ -617,6 +617,7 @@ def parse_loan_document(file_bytes: bytes, filename: str, default_year: int = 20
 
     text, conf, engine = extract_raw_text_hybrid(file_bytes, filename)
     rows, contract, warns = _extract_loan_rows_from_pdf_text(text, default_year)
+    warns += reading_warnings(engine)
     if not text.strip():
         warns.insert(0, "Texte illisible ou PDF protégé : vérifiez les valeurs saisies.")
     return {
@@ -889,6 +890,7 @@ def parse_leasing_document(file_bytes: bytes, filename: str, default_year: int =
 
     text, conf, engine = extract_raw_text_hybrid(file_bytes, filename)
     rows, contract, warns = _extract_leasing_rows_from_pdf_text(text, default_year)
+    warns += reading_warnings(engine)
     if not text.strip():
         warns.insert(0, "Texte illisible ou PDF protégé : vérifiez les champs contractuels.")
     return {

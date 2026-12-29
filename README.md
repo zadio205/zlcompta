@@ -75,6 +75,12 @@ Installation sans Docker, comptes et droits : [guide du serveur du cabinet](webs
 cd backend && .venv/bin/python -m pytest -q
 ```
 
+Parcours d'écran, dans un vrai navigateur (`npm install --no-save playwright && npx playwright install chromium` une première fois) :
+
+```bash
+cd frontend && npm run build && npm run test:interface && npm run test:entreprise
+```
+
 ## Build macOS (`.app` + `.dmg`)
 
 ```bash

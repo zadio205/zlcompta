@@ -23,12 +23,13 @@ interface TopBarProps {
   anomalies: AnomaliesReport | null
   /** Ouvre le menu sur petit écran, où la barre latérale est masquée. */
   onOpenMenu: () => void
-  onOpenAnomalies: () => void
+  /** Absents en version entreprise : le contrôle comptable, l'agent et la création de dossiers sont des outils de cabinet. */
+  onOpenAnomalies?: () => void
   onSelectCompany: (company: Company) => void
   onSelectFy: (fy: FiscalYear) => void
-  onOpenNewCompany: () => void
+  onOpenNewCompany?: () => void
   onOpenBackups?: () => void
-  onOpenAiAgent: () => void
+  onOpenAiAgent?: () => void
   onOpenMcp?: () => void
   darkMode: boolean
   onToggleDarkMode: () => void
@@ -63,7 +64,9 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
 
         {/* Company selector */}
-        {companies.length > 0 ? (
+        {selectedCompany && !onOpenNewCompany ? (
+          <span className="text-xs font-bold truncate max-w-[140px] md:max-w-[320px]">{selectedCompany.name}</span>
+        ) : companies.length > 0 ? (
           <div className="flex items-center gap-1.5 bg-[#f5f8f1] dark:bg-forest-800 border border-[#dfe8d5] dark:border-forest-700 rounded-lg px-2.5 py-1">
             <Building2 className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
             <select
@@ -112,7 +115,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
 
         {/* Live Blocking Anomalies & Warnings Center Pill */}
-        {selectedCompany && selectedFy && (() => {
+        {selectedCompany && selectedFy && onOpenAnomalies && (() => {
           const blocking = anomalies?.blocking_count ?? 0
           const warnings = anomalies?.warning_count ?? 0
           const cls =
@@ -147,7 +150,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         })()}
 
         {/* Active norm pill */}
-        {selectedFy && (
+        {selectedFy && onOpenAnomalies && (
           <div className="hidden 2xl:flex items-center gap-1 px-2 py-0.5 rounded-full bg-pistache-100 dark:bg-pistache-500/15 text-[11px] font-semibold text-pistache-800 dark:text-pistache-300 shrink-0">
             <ShieldCheck className="w-3 h-3" />
             {selectedFy.millesime >= 2025 ? 'PCG 2025' : 'PCG 2014'}
@@ -156,6 +159,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
+        {onOpenAiAgent && (
         <button
           type="button"
           onClick={onOpenAiAgent}
@@ -165,6 +169,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Bot className="w-3.5 h-3.5 text-pistache-400 dark:text-forest-950" />
           Agent IA
         </button>
+        )}
 
         {onOpenMcp && (
         <button
@@ -190,6 +195,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
         )}
 
+        {onOpenNewCompany && (
         <button
           onClick={onOpenNewCompany}
           className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#14291a] dark:bg-pistache-500 text-white dark:text-forest-950 hover:opacity-90 transition cursor-pointer whitespace-nowrap"
@@ -197,6 +203,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Plus className="w-3.5 h-3.5" />
           Nouveau dossier
         </button>
+        )}
 
         <button
           onClick={onToggleDarkMode}

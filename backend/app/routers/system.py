@@ -34,7 +34,8 @@ from ..database import get_db, upkeep
 from ..migrations import SCHEMA_VERSION, open_database
 from ..models import Company, GedDocument, JournalEntry
 from ..seed import ensure_default_users, seed_demo_companies
-from ..services import backup_vault
+from ..services.usage import refuse_demo_dossiers
+from ..services import backup_vault, cabinet_sending
 from ..services.auto_backup import AUTO_BACKUP_PREFIX
 from ..services.paf import adopt_foreign_chains
 from ..services.data_checkup import run_checkup
@@ -405,6 +406,7 @@ def clean_data_checkup(db: Session = Depends(get_db)):
 
 @router.post("/seed-demo")
 def trigger_seed_demo(db: Session = Depends(get_db)):
+    refuse_demo_dossiers(db)
     created = seed_demo_companies(db)
     if not created:
         return {
@@ -614,7 +616,7 @@ async def restore_backup(file: UploadFile = File(...), passphrase: str = Form(de
     data_dir = _data_dir()
     db_path = _db_path()
 
-    with client_door.paused(), tempfile.TemporaryDirectory(prefix="zlcompta_restore_") as tmpdir:
+    with client_door.paused(), cabinet_sending.paused(), tempfile.TemporaryDirectory(prefix="zlcompta_restore_") as tmpdir:
         tmp_root = Path(tmpdir)
         extracted_db = tmp_root / "zlcompta.db"
         extracted_dossiers: Path | None = None

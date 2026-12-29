@@ -23,6 +23,7 @@ import {
   Clock,
   Gavel,
   Receipt,
+  ShoppingCart,
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
@@ -32,7 +33,15 @@ import {
   Inbox,
   KeyRound,
   Link2,
+  ArrowLeftRight,
+  BellRing,
+  CalendarDays,
+  Handshake,
+  LifeBuoy,
+  Send,
+  Package,
 } from 'lucide-react'
+import type { Usage } from '../api/entreprise'
 import { LocalUser, PageId } from '../types'
 import { getCleanDisplayName, getUserInitials } from './ProfileSettingsModal'
 import { ZlLogo } from './ZlLogo'
@@ -57,6 +66,10 @@ interface SidebarProps {
   /** Petit écran : le menu s'ouvre par-dessus la page. */
   mobileOpen: boolean
   onCloseMobile: () => void
+  /** Nul le temps de la lire : le menu attend, plutôt que de montrer celui de l'autre version. */
+  usage: Usage | null
+  /** Passe à l'autre version ; absent quand l'installation ne peut pas changer. */
+  onSwitchUsage?: () => void
 }
 
 const ROLE_LABELS: Record<string, string> = {
@@ -65,7 +78,48 @@ const ROLE_LABELS: Record<string, string> = {
   DIRIGEANT: 'Dirigeant',
 }
 
-const SECTIONS: { title: string; items: { id: PageId; label: string; icon: React.ReactNode }[] }[] = [
+interface Section {
+  title: string
+  items: { id: PageId; label: string; icon: React.ReactNode }[]
+}
+
+/** TPE/PME sans cabinet : seulement vendre, facturer et se faire payer. */
+const BUSINESS_SECTIONS: Section[] = [
+  {
+    title: 'Pilotage',
+    items: [{ id: 'e_accueil', label: 'Tableau de bord', icon: <LayoutDashboard className="w-4 h-4 shrink-0" /> }],
+  },
+  {
+    title: 'Commercial',
+    items: [
+      { id: 'e_affaires', label: 'Affaires', icon: <Handshake className="w-4 h-4 shrink-0" /> },
+      { id: 'e_clients', label: 'Clients', icon: <Users className="w-4 h-4 shrink-0" /> },
+      { id: 'e_agenda', label: 'Agenda et tâches', icon: <CalendarDays className="w-4 h-4 shrink-0" /> },
+      { id: 'e_sav', label: 'Service après-vente', icon: <LifeBuoy className="w-4 h-4 shrink-0" /> },
+    ],
+  },
+  {
+    title: 'Ventes',
+    items: [
+      { id: 'e_ventes', label: 'Devis et factures', icon: <Receipt className="w-4 h-4 shrink-0" /> },
+      { id: 'e_catalogue', label: 'Catalogue', icon: <Package className="w-4 h-4 shrink-0" /> },
+      { id: 'e_relances', label: 'Relances', icon: <BellRing className="w-4 h-4 shrink-0" /> },
+    ],
+  },
+  {
+    title: 'Achats',
+    items: [{ id: 'e_achats', label: 'Factures d’achat', icon: <ShoppingCart className="w-4 h-4 shrink-0" /> }],
+  },
+  {
+    title: 'Réglages',
+    items: [
+      { id: 'e_comptable', label: 'Mon comptable', icon: <Send className="w-4 h-4 shrink-0" /> },
+      { id: 'e_fiche', label: 'Mon entreprise', icon: <Building2 className="w-4 h-4 shrink-0" /> },
+    ],
+  },
+]
+
+const SECTIONS: Section[] = [
   {
     title: 'Cabinet & Relation Client',
     items: [
@@ -149,6 +203,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLeaveCabinet,
   mobileOpen,
   onCloseMobile,
+  usage,
+  onSwitchUsage,
 }) => {
   const [collapsedPref, setCollapsed] = useState<boolean>(() => {
     try {
@@ -160,6 +216,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Ouvert sur un téléphone, le menu affiche toujours les libellés
   const collapsed = collapsedPref && !mobileOpen
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
+  // Sans cabinet, « Expert-Comptable » ne veut rien dire pour le dirigeant
+  const roleLabel = (role: string) => (usage === 'ENTREPRISE' ? 'Version entreprise' : ROLE_LABELS[role] || role)
   const profileBoxRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -215,7 +273,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
               <div className="text-[10px] font-medium text-[#5c7361] dark:text-pistache-200/60 mt-1 flex items-center gap-1 truncate">
                 <Sparkles className="w-3 h-3 text-pistache-500 shrink-0" />
-                <span className="truncate">Suite Cabinet & ERP Beta</span>
+                <span className="truncate">{usage === 'ENTREPRISE' ? 'Ventes et facturation' : 'Suite Cabinet & ERP Beta'}</span>
               </div>
             </div>
           )}
@@ -236,7 +294,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Navigation */}
       <div className={`flex-1 overflow-y-auto ${collapsed ? 'px-2 py-3' : 'p-3.5'}`}>
         <nav className={collapsed ? 'space-y-2' : 'space-y-4'}>
-          {SECTIONS.map((sec, idx) => (
+          {(usage === 'ENTREPRISE' ? BUSINESS_SECTIONS : usage ? SECTIONS : []).map((sec, idx) => (
             <div key={sec.title}>
               {collapsed ? (
                 idx > 0 && <div className="border-t border-[#e6ece0] dark:border-forest-800 mx-2 my-2" />
@@ -365,6 +423,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <span>J&apos;ai un code d&apos;accès</span>
                   </button>
                 )}
+                {onSwitchUsage && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false)
+                      onSwitchUsage()
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-50 dark:hover:bg-forest-800 cursor-pointer transition"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
+                    <span>{usage === 'ENTREPRISE' ? 'Passer à la version cabinet' : 'Passer à la version entreprise (CRM)'}</span>
+                  </button>
+                )}
                 {onLeaveCabinet && (
                   <button
                     type="button"
@@ -415,7 +486,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <div className="min-w-0 flex-1">
                           <div className="truncate leading-tight">{getCleanDisplayName(u.full_name)}</div>
                           <div className="text-[10px] text-[#7a8f7e] truncate">
-                            {ROLE_LABELS[u.role] || u.role}
+                            {roleLabel(u.role)}
                           </div>
                         </div>
                         {isCurrent && <Check className="w-3.5 h-3.5 text-pistache-600 shrink-0" />}
@@ -432,7 +503,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => setProfileMenuOpen((o) => !o)}
-              title={`${getCleanDisplayName(selectedUser.full_name)} (${ROLE_LABELS[selectedUser.role] || selectedUser.role}) — Cliquer pour ouvrir le menu du profil`}
+              title={`${getCleanDisplayName(selectedUser.full_name)} (${roleLabel(selectedUser.role)}) — Cliquer pour ouvrir le menu du profil`}
               className={`flex-1 min-w-0 flex items-center ${
                 collapsed ? 'justify-center p-1' : 'gap-2.5 p-2'
               } rounded-xl hover:bg-[#eef3e8] dark:hover:bg-forest-800 transition cursor-pointer text-left`}
@@ -445,7 +516,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {getCleanDisplayName(selectedUser.full_name)}
                     </div>
                     <div className="text-[10px] font-medium text-[#5c7361] dark:text-pistache-200/70 truncate mt-0.5">
-                      {ROLE_LABELS[selectedUser.role] || selectedUser.role}
+                      {roleLabel(selectedUser.role)}
                     </div>
                   </div>
                   <ChevronsUpDown className="w-3.5 h-3.5 text-[#7a8f7e] shrink-0" />

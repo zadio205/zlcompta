@@ -39,6 +39,7 @@ export default defineConfig({
         { label: 'Démarrer', items: [{ autogenerate: { directory: 'demarrer' } }] },
         { label: 'Concepts', items: [{ autogenerate: { directory: 'concepts' } }] },
         { label: 'Cabinet & relation client', items: [{ autogenerate: { directory: 'cabinet' } }] },
+        { label: 'Version entreprise', items: [{ autogenerate: { directory: 'entreprise' } }] },
         { label: 'Production comptable', items: [{ autogenerate: { directory: 'production' } }] },
         { label: 'Révision, TVA & fiscalité', items: [{ autogenerate: { directory: 'revision' } }] },
         { label: 'Groupe & gouvernance', items: [{ autogenerate: { directory: 'gouvernance' } }] },

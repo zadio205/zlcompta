@@ -10,7 +10,7 @@ Génère des PDF haute fidélité aux couleurs Vert Pistache / Forêt ZLCompta p
 import io
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 from xml.sax.saxutils import escape
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
@@ -21,6 +21,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from .cii import parse_cii, read_sheet
+from .logo import printed_logo
 
 try:
     from facturx import generate_from_binary, get_facturx_xml_from_pdf
@@ -132,7 +133,7 @@ def _day(value) -> str:
     return value.strftime("%d/%m/%Y") if value else ""
 
 
-def build_invoice_pdf(xml_payload: str) -> bytes:
+def build_invoice_pdf(xml_payload: str, logo: Optional[bytes] = None) -> bytes:
     """Facture lisible, tirée du XML enregistré : les deux versions disent exactement la même chose."""
     inv, sheet = parse_cii(xml_payload), read_sheet(xml_payload)
     regular, bold = _embed_fonts()
@@ -184,7 +185,7 @@ def build_invoice_pdf(xml_payload: str) -> bytes:
     total_table = Table(totals, colWidths=[60 * mm, 34 * mm], hAlign="RIGHT")
     total_table.setStyle(TableStyle([font, ("LINEABOVE", (0, -1), (-1, -1), 1, PISTACHE), ("RIGHTPADDING", (0, 0), (-1, -1), 6)]))
 
-    story = [head, Spacer(1, 6 * mm), parties, Spacer(1, 8 * mm), lines, Spacer(1, 4 * mm), total_table, Spacer(1, 8 * mm)]
+    story = [*printed_logo(logo), head, Spacer(1, 6 * mm), parties, Spacer(1, 8 * mm), lines, Spacer(1, 4 * mm), total_table, Spacer(1, 8 * mm)]
     story += [p(note, small) for note in (*sheet.exemptions, *sheet.notes)]
     buf = io.BytesIO()
     margins = {"leftMargin": 18 * mm, "rightMargin": 18 * mm, "topMargin": 18 * mm, "bottomMargin": 16 * mm}
@@ -192,9 +193,9 @@ def build_invoice_pdf(xml_payload: str) -> bytes:
     return buf.getvalue()
 
 
-def build_facturx_hybrid_pdf(xml_payload: str) -> bytes:
+def build_facturx_hybrid_pdf(xml_payload: str, logo: Optional[bytes] = None) -> bytes:
     """Facture lisible, avec le fichier `factur-x.xml` d'origine joint à l'intérieur."""
-    visual_pdf = build_invoice_pdf(xml_payload)
+    visual_pdf = build_invoice_pdf(xml_payload, logo)
     inv = parse_cii(xml_payload)
     if generate_from_binary is None:
         return visual_pdf

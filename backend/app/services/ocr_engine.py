@@ -58,6 +58,16 @@ _FRENCH_MONTHS = {
 }
 
 
+# Nom rendu par vision_ocr.swift quand le mode précis d'Apple Vision a échoué et que la page a été relue en mode rapide
+FAST_VISION = "apple_vision_macos_fast"
+_LESS_SURE = "Lecture moins sûre que d'habitude : vérifiez les dates, le numéro et les montants sur le document."
+
+
+def reading_warnings(engine: str) -> list[str]:
+    """Ce que l'utilisateur doit savoir de la façon dont le document a été lu."""
+    return [_LESS_SURE] if engine == FAST_VISION else []
+
+
 def _find_vision_ocr_binary() -> Optional[Path]:
     if sys.platform != "darwin":
         return None  # le binaire du dépôt ne s'exécute que sur macOS
@@ -143,7 +153,7 @@ def _parse_facturx_xml_bytes(xml_bytes: bytes) -> Optional[dict]:
         "buyer_name": inv.buyer.name,
         "buyer_siren": inv.buyer.siren,
         "supplier_name": inv.seller.name or "Fournisseur à préciser",
-        "issue_date": str(inv.issue_date or date.today()),
+        "issue_date": str(inv.issue_date or ""),
         "amount_ht": float(ht),
         "amount_tva": float(tva),
         "amount_ttc": float(ttc),
@@ -192,14 +202,14 @@ def _run_apple_vision_ocr(file_bytes: bytes, filename: str) -> Optional[tuple[st
             [str(vision_bin), tmp_path, "5"],
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=90,  # au premier usage, macOS met plus de 20 s à charger son modèle ; ensuite, moins d'une seconde
         )
         if proc.returncode == 0 and proc.stdout.strip():
             data = json.loads(proc.stdout.strip().splitlines()[-1])
             txt = str(data.get("text") or "").strip()
             conf = float(data.get("confidence") or 0.0)
             if txt:
-                return txt, conf, "apple_vision_macos"
+                return txt, conf, FAST_VISION if data.get("engine") == FAST_VISION else "apple_vision_macos"
     except Exception:
         pass
     finally:
@@ -320,8 +330,15 @@ def extract_raw_text_hybrid(file_bytes: bytes, filename: str) -> tuple[str, floa
     return "", 0.0, "none"
 
 
+# Milliers séparés ou non : « 1 200,00 », « 1.200,00 », « 1200,00 ». Un pourcentage et un morceau de date n'en sont pas
+AMOUNT = r"(?<![\d.,])(-?(?:\d{1,3}(?:[ \u00a0\u202f.,]\d{3})+|\d+)[.,]\d{2})(?!\d|[.,]\d|[ \u00a0]*%)"
+
+
 def _parse_amount_fr(raw: str) -> Optional[float]:
-    s = re.sub(r"[\s\u00a0\u202f]", "", raw or "").replace(",", ".")
+    s = re.sub(r"[\s\u00a0\u202f]", "", raw or "")
+    if re.search(r"[.,]\d{2}$", s):  # le dernier signe est la décimale, les autres séparent les milliers
+        s = re.sub(r"[.,]", "", s[:-3]) + "." + s[-2:]
+    s = s.replace(",", ".")
     try:
         val = float(s)
         return round(abs(val), 2) if math.isfinite(val) else None
@@ -330,6 +347,7 @@ def _parse_amount_fr(raw: str) -> Optional[float]:
 
 
 def _parse_french_date_from_text(text: str) -> str:
+    """Première date écrite dans le texte, ou rien : une date inventée fausserait la période de la facture."""
     # DD/MM/YYYY ou DD-MM-YYYY
     for m1 in re.finditer(r"\b(\d{2})[/\-\.](\d{2})[/\-\.](20\d{2})\b", text):
         dd, mm, yy = int(m1.group(1)), int(m1.group(2)), int(m1.group(3))
@@ -356,7 +374,7 @@ def _parse_french_date_from_text(text: str) -> str:
             return date(yy, mm, dd).isoformat()
         except ValueError:
             continue
-    return str(date.today())
+    return ""
 
 
 _LEGAL_FORM_TOKENS = {
@@ -665,7 +683,7 @@ def parse_french_invoice_fields(
     invoice_number = extract_invoice_number_from_text(text, filename)
 
     # Montants étiquetés (HT / TVA / TTC — accepte aussi un signe négatif pour les avoirs)
-    amt_pat = r"(-?\d{1,3}(?:[\s\u00a0\u202f]\d{3})*[.,]\d{2})\s*(?:€|EUR)?"
+    amt_pat = AMOUNT + r"\s*(?:€|EUR)?"
     ttc_m = re.search(r"(?:NET\s*[ÀA]\s*PAYER|TOTAL\s*TTC|MONTANT\s*TTC|TTC)\s*[:=]?\s*" + amt_pat, text, re.IGNORECASE)
     ht_m = re.search(r"(?:TOTAL\s*HT|MONTANT\s*HT|SOUS[- ]TOTAL\s*HT|BASE\s*HT)\s*[:=]?\s*" + amt_pat, text, re.IGNORECASE)
     tva_m = re.search(
@@ -815,6 +833,8 @@ def extract_invoice_with_free_ocr(
         company_siren=company_siren,
         upload_category=upload_category,
     )
+    for warning in reading_warnings(engine):
+        parsed["ocr_warning"] = warning
 
     # Raffinement IA optionnel si un fournisseur IA (Cloud ou Local) est configuré avec use_ai_for_ocr=True
     if db is not None and text and len(text) >= 20:

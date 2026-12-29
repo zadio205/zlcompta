@@ -18,7 +18,8 @@ from sqlalchemy.orm import Session
 from ..actor import current_actor_name
 from ..database import take_write_lock
 from ..models import (
-    BankConnection, BankTransaction, Company, EntryLine, FacturXInvoice, FiscalYear, JournalEntry, PaymentBatch, PaymentOrder, ThirdParty,
+    BankConnection, BankTransaction, Company, EntryLine, FacturXInvoice, FiscalYear, JournalEntry, PaymentBatch, PaymentOrder,
+    PurchaseInvoice, ThirdParty,
 )
 from .missions.commun import centimes, euros, jour
 from .paf import append_audit_block
@@ -134,6 +135,8 @@ def list_payables(db: Session, company: Company) -> List[dict]:
         db.query(FacturXInvoice.linked_entry_id, FacturXInvoice.due_date).filter(
             FacturXInvoice.company_id == company.id, FacturXInvoice.linked_entry_id.is_not(None))
     )
+    purchases = {p.linked_entry_id: p for p in db.query(PurchaseInvoice).filter(PurchaseInvoice.company_id == company.id, PurchaseInvoice.linked_entry_id.is_not(None))}
+    due_dates.update({entry_id: p.due_date for entry_id, p in purchases.items()})
     pending = Counter(
         -cents for (cents,) in db.query(BankTransaction.amount_cents).filter(
             BankTransaction.company_id == company.id, BankTransaction.reconciled.is_(False), BankTransaction.amount_cents < 0)
@@ -216,6 +219,9 @@ def list_payables(db: Session, company: Company) -> List[dict]:
         warnings = []
         if debits[(account, code)]:
             warnings.append(f"{euros(debits[(account, code)])} au débit non lettrés chez ce fournisseur : règlement ou avoir à déduire ?")
+        noted = purchases.get(entry.id)
+        if noted is not None and noted.paid_on:
+            warnings.append(f"Notée payée le {noted.paid_on:%d/%m/%Y} dans les factures d'achat : ne la payez pas deux fois")
         if pending[row["cents"]] or pending[remaining]:
             warnings.append("Un débit du même montant attend d'être rapproché dans Banque : facture peut-être déjà payée")
         if opening:

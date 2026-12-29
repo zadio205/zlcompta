@@ -20,9 +20,13 @@ Glissez-déposez des PDF ou des images dans la GED. Chaque pièce est classée p
 | Rattachée | Liée à une écriture |
 | Archivée | Conservée, sans action attendue |
 
+À côté de chaque catégorie, le nombre indique les pièces **en attente** : une pièce rattachée ou archivée n'y compte plus. Vous la retrouvez avec le statut correspondant.
+
 ## Lecture OCR
 
 L'OCR relève le fournisseur, le SIREN, le montant TTC et la catégorie. Voir [OCR gratuit hybride](../../ia/ocr/) pour les moteurs utilisés.
+
+Si la date de la facture n'a pas pu être lue, elle reste vide et la pièce porte la mention **Date à saisir**. Ouvrez-la et saisissez la date écrite sur le document : la comptabilisation par lot met de côté les pièces sans date.
 
 ## Saisie guidée et règles SIREN
 

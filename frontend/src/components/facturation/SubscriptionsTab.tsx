@@ -184,7 +184,7 @@ export const SubscriptionsTab: React.FC<Props> = ({ company, parties, onDone, on
           </thead>
           <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
             {subs.length === 0 && (
-              <tr><td colSpan={8} className="px-4 py-6 text-center text-[#5c7361]">{clients.length ? 'Aucun abonnement. Créez-en un pour facturer un client à intervalle régulier.' : 'Créez d’abord un client dans l’onglet Fiches Tiers.'}</td></tr>
+              <tr><td colSpan={8} className="px-4 py-6 text-center text-[#5c7361]">{clients.length ? 'Aucun abonnement. Créez-en un pour facturer un client à intervalle régulier.' : 'Créez d’abord un client.'}</td></tr>
             )}
             {subs.map((s) => (
               <tr key={s.id}>

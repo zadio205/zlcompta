@@ -12,12 +12,14 @@ interface Props {
   /** Faux pour un collaborateur du serveur : le contrôle porte sur tous les dossiers. */
   canClean: boolean
   companies: Company[]
+  /** Ce que le nom signe, dans la version affichée. */
+  nameUsage?: string
   onNameUser: () => void
   onCleaned: () => void
 }
 
 /** Signale ce que l'application ne sait pas : le nom de l'utilisateur et les anciennes données supposées. */
-export const DataCheckupBanner: React.FC<Props> = ({ user, canClean, companies, onNameUser, onCleaned }) => {
+export const DataCheckupBanner: React.FC<Props> = ({ user, canClean, companies, nameUsage = "il signe vos validations dans la piste d'audit et la plaquette", onNameUser, onCleaned }) => {
   const [report, setReport] = useState<DataCheckupReport | null>(null)
   const [showDetail, setShowDetail] = useState(false)
   const [cleaning, setCleaning] = useState(false)
@@ -55,7 +57,7 @@ export const DataCheckupBanner: React.FC<Props> = ({ user, canClean, companies, 
         <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2">
           <span className="flex items-center gap-2">
             <UserRound className="w-4 h-4 text-amber-700 shrink-0" />
-            Indiquez votre nom : il signe vos validations dans la piste d'audit et la plaquette.
+            Indiquez votre nom : {nameUsage}.
           </span>
           <button
             type="button"

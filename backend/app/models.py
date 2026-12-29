@@ -702,7 +702,7 @@ class CommercialDoc(Base):
     doc_number = Column(String(50), nullable=False)
     issue_date = Column(Date, nullable=False)
     due_date = Column(Date, nullable=False)
-    status = Column(String(20), default="EMIS")  # EMIS, ACCEPTE, CONVERTI, PAYE, EN_RETARD
+    status = Column(String(20), default="EMIS")  # EMIS, ACCEPTE, REFUSE, CONVERTI, PAYE, EN_RETARD
     description = Column(String(250), default="")
     amount_ht = Column(FiniteFloat, nullable=False)
     tva_rate = Column(FiniteFloat, default=20.0)
@@ -1118,6 +1118,15 @@ class TimeSettings(Base):
     cabinet_dossier_id = Column(Integer, nullable=True)
 
 
+class InstallationSettings(Base):
+    """À qui sert cette installation (une seule ligne) : CABINET, ou ENTREPRISE pour une TPE ou PME sans cabinet."""
+
+    __tablename__ = "installation_settings"
+
+    id = Column(Integer, primary_key=True)
+    usage = Column(String(20), nullable=False, default="CABINET")
+
+
 class TimeUserRate(Base):
     """Taux horaire d'un membre du cabinet, à la place du taux par défaut."""
 
@@ -1125,6 +1134,103 @@ class TimeUserRate(Base):
 
     user_id = Column(Integer, ForeignKey("local_users.id"), primary_key=True)
     hourly_rate = Column(FiniteFloat, nullable=False)
+
+
+class CrmContact(Base):
+    """Interlocuteur chez un client. Un seul est le contact principal."""
+
+    __tablename__ = "crm_contacts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    third_party_id = Column(Integer, ForeignKey("third_parties.id"), nullable=False, index=True)
+    name = Column(String(150), nullable=False)
+    role = Column(String(100), nullable=False, default="")
+    email = Column(String(150), nullable=False, default="")
+    phone = Column(String(40), nullable=False, default="")
+    main = Column(Boolean, nullable=False, default=False)
+
+
+class CrmCatalogItem(Base):
+    """Produit ou prestation vendu, repris dans les lignes d'un devis ou d'une facture. La ligne garde sa propre copie."""
+
+    __tablename__ = "crm_catalog_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    reference = Column(String(40), nullable=False, default="")
+    designation = Column(String(200), nullable=False)
+    unit = Column(String(30), nullable=False, default="")
+    price_ht = Column(FiniteFloat, nullable=False)
+    tva_rate = Column(FiniteFloat, nullable=False, default=20.0)
+    account_num = Column(String(20), nullable=False, default="")  # vide : 706000
+    active = Column(Boolean, nullable=False, default=True)
+
+
+class CrmOpportunityQuote(Base):
+    """Devis remis pour une opportunité. Il peut y en avoir plusieurs : variantes, ou nouvelle offre après un refus."""
+
+    __tablename__ = "crm_opportunity_quotes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    opportunity_id = Column(Integer, ForeignKey("crm_opportunities.id"), nullable=False, index=True)
+    doc_id = Column(Integer, ForeignKey("commercial_docs.id"), nullable=False, unique=True)
+    refusal_reason = Column(String(250), nullable=False, default="")
+
+
+class PurchaseInvoice(Base):
+    """Facture reçue d'un fournisseur et suivie jusqu'à son paiement. `paid_on` vide : elle reste à payer."""
+
+    __tablename__ = "purchase_invoices"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    third_party_id = Column(Integer, ForeignKey("third_parties.id"), nullable=False, index=True)
+    number = Column(String(60), nullable=False)
+    issue_date = Column(Date, nullable=False)
+    due_date = Column(Date, nullable=False)
+    amount_ht = Column(FiniteFloat, nullable=False)
+    tva_rate = Column(FiniteFloat, nullable=False, default=20.0)
+    amount_tva = Column(FiniteFloat, nullable=False)
+    amount_ttc = Column(FiniteFloat, nullable=False)
+    nature = Column(String(30), nullable=False)  # voir `services/achats.NATURES`
+    description = Column(String(250), nullable=False, default="")
+    paid_on = Column(Date, nullable=True)
+    payment_method = Column(String(20), nullable=False, default="")
+    linked_entry_id = Column(Integer, nullable=True, index=True)  # vide : écriture supprimée en comptabilité
+    ged_document_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CabinetSending(Base):
+    """Facture envoyée au cabinet par la version entreprise. Pièce supprimée ou remplacée : le lien se vide, la trace reste."""
+
+    __tablename__ = "cabinet_sendings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
+    destination = Column(String(300), nullable=False)  # cabinet et dossier : un autre cabinet reçoit tout de nouveau
+    kind = Column(String(10), nullable=False)  # ACHAT, VENTE
+    ged_document_id = Column(Integer, nullable=True, index=True)  # facture d'achat
+    facturx_invoice_id = Column(Integer, nullable=True, index=True)  # facture de vente
+    label = Column(String(300), nullable=False)
+    issue_date = Column(Date, nullable=False)
+    amount_ttc = Column(FiniteFloat, nullable=False)
+    status = Column(String(20), nullable=False)  # RECUE, ACCEPTEE, REFUSEE : réponse du cabinet ; ERREUR : pas partie
+    reason = Column(Text, default="", nullable=False)
+    remote_id = Column(Integer, nullable=True)  # numéro de l'envoi chez le cabinet
+    sent_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class CompanyLogo(Base):
+    """Logo imprimé sur les devis et les factures de vente. Gardé dans la base : il suit la sauvegarde du dossier."""
+
+    __tablename__ = "company_logos"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, unique=True)
+    png_base64 = Column(Text, nullable=False)
 
 
 class CrmReclamation(Base):

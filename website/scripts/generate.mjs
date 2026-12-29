@@ -3,7 +3,7 @@
 //                                                  (repli : frontend/package.json)
 //   - src/content/docs/concepts/glossaire.md       depuis GLOSSARY.md
 //   - src/content/docs/ia/connecteur-mcp.md        depuis docs/MCP.md (une seule source à maintenir)
-//   - src/content/docs/ia/outils-mcp.md            depuis backend/app/mcp_server/tools.py
+//   - src/content/docs/ia/outils-mcp.md            depuis backend/app/mcp_server/tools.py et tools_entreprise.py
 //   - src/content/docs/reference/nouveautes.md     depuis les GitHub Releases
 //   - src/content/docs/reference/api.md            depuis le schéma OpenAPI (si le backend s'importe)
 // Les fichiers générés sont ignorés par git : ne les modifiez pas à la main.
@@ -83,29 +83,35 @@ write('src/generated/meta.json', JSON.stringify({ version, generatedAt: new Date
 
 // 3. Outils MCP -----------------------------------------------------------------------
 {
-  const out = execFileSync(python(), [
+  const read = (file) => JSON.parse(execFileSync(python(), [
     '-I', join(here, 'gen_mcp.py'),
-    join(root, 'backend/app/mcp_server/tools.py'),
+    join(root, 'backend/app/mcp_server', file),
     join(root, 'backend/app/mcp_server/security.py'),
-  ]).toString();
-  const { outils, perimetres } = JSON.parse(out);
+  ]).toString());
+  const { outils, perimetres } = read('tools.py');
+  const { outils: business } = read('tools_entreprise.py');
   const short = (s) => s.replace('zlcompta:', '');
   const effet = { READ: 'Lecture seule', WRITE: 'Écriture', WRITE_IDEMPOTENT: 'Écriture (rejouable)', WRITE_DESTRUCTIVE: 'Écriture (annule une action)' };
   const groups = Object.keys(perimetres).map((p) => ({ p, list: outils.filter((t) => t.perimetre === p) }));
   let md = `---\ntitle: Référence des ${outils.length} outils MCP\ndescription: Liste générée depuis le code des outils que le Connecteur IA met à disposition des assistants.\nsidebar:\n  order: 3\n  badge: { text: auto, variant: success }\n---\n${GEN}\n\n`;
-  md += `:::note\nCette page est produite à partir de \`backend/app/mcp_server/tools.py\` à chaque publication : un outil ajouté dans le code y apparaît sans rien écrire. Pour connecter un assistant, voir [Connecteur IA (MCP)](../connecteur-mcp/).\n:::\n\n`;
+  md += `:::note\nCette page est produite à partir de \`backend/app/mcp_server/tools.py\` à chaque publication : un outil ajouté dans le code y apparaît sans rien écrire. Les ${business.length} outils propres à la [version entreprise](../../entreprise/version-entreprise/) sont [en fin de page](#version-entreprise). Pour connecter un assistant, voir [Connecteur IA (MCP)](../connecteur-mcp/).\n:::\n\n`;
   md += `| Périmètre | Ce qu'il autorise | Outils |\n|---|---|---|\n`;
   for (const g of groups) md += `| \`${short(g.p)}\` | ${cell(perimetres[g.p])} | ${g.list.length} |\n`;
-  for (const g of groups) {
-    md += `\n## Périmètre ${short(g.p)}\n`;
-    for (const t of g.list) {
-      md += `\n### \`${t.nom}\`\n\n**${t.titre}** · ${effet[t.annotations] || t.annotations}\n\n${t.description}\n`;
+  const describe = (list, scope = () => '') => {
+    for (const t of list) {
+      md += `\n### \`${t.nom}\`\n\n**${t.titre}** · ${scope(t)}${effet[t.annotations] || t.annotations}\n\n${t.description}\n`;
       if (t.parametres.length) {
         md += `\n| Paramètre | Type | Obligatoire | Défaut |\n|---|---|---|---|\n`;
         for (const a of t.parametres) md += `| \`${a.nom}\` | \`${cell(a.type)}\` | ${a.obligatoire ? 'oui' : 'non'} | ${a.defaut == null ? '' : '`' + cell(a.defaut) + '`'} |\n`;
       }
     }
+  };
+  for (const g of groups) {
+    md += `\n## Périmètre ${short(g.p)}\n`;
+    describe(g.list);
   }
+  md += `\n## Version entreprise\n\nCes outils remplacent la plupart de ceux du cabinet quand ZLCompta est en version entreprise.\n`;
+  describe(business, (t) => `Périmètre ${short(t.perimetre)} · `);
   write('src/content/docs/ia/outils-mcp.md', md);
 }
 

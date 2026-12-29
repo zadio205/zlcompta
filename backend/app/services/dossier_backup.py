@@ -28,6 +28,7 @@ from ..database import Base, EncryptedText, guards_lifted
 from ..auth.context import ROLE_CLIENT
 from ..models import AuditChainBlock, AuditChainHead, Company, DossierAccess, LocalUser
 from .paf import EVENT_RESTORE, append_audit_block, rebase_restored_chain, sign_existing_chain
+from .usage import refuse_second_company
 from .storage import get_dossier_dir, get_dossier_ged_dir, resolve_ged_path
 
 ARCHIVE_FORMAT_VERSION = 2
@@ -109,6 +110,14 @@ DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
     ),
     TableSpec("commercial_doc_lines", fk_map={"doc_id": "commercial_docs"}),
     TableSpec("commercial_doc_links", fk_map={"doc_id": "commercial_docs", "quote_id": "commercial_docs"}),
+    TableSpec("company_logos"),
+    TableSpec(
+        "purchase_invoices",
+        fk_map={"third_party_id": "third_parties", "linked_entry_id": "journal_entries", "ged_document_id": "ged_documents"},
+    ),
+    TableSpec("cabinet_sendings", fk_map={"ged_document_id": "ged_documents", "facturx_invoice_id": "facturx_invoices"}),
+    TableSpec("crm_catalog_items"),
+    TableSpec("crm_contacts", fk_map={"third_party_id": "third_parties"}),
     TableSpec("billing_subscriptions", fk_map={"third_party_id": "third_parties"}),
     TableSpec("billing_subscription_periods", fk_map={"subscription_id": "billing_subscriptions", "doc_id": "commercial_docs"}),
     TableSpec(
@@ -131,6 +140,7 @@ DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
         fk_map={"prospect_id": "crm_prospects", "stage_id": "crm_pipeline_stages"},
         user_cols=("responsable_id",),
     ),
+    TableSpec("crm_opportunity_quotes", fk_map={"opportunity_id": "crm_opportunities", "doc_id": "commercial_docs"}),
     TableSpec(
         "crm_opportunity_history",
         scope="via_opportunity",
@@ -558,6 +568,7 @@ def restore_dossiers_backup_zip(
                             shutil.copytree(target_dir, disk_backup_dir)
                         _delete_company_rows(db, target_cid)
                     else:
+                        refuse_second_company(db)
                         src_id_occupied = db.query(Company).filter(Company.id == src_cid).first() is not None
                         target_cid = None if src_id_occupied else src_cid
 

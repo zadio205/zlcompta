@@ -46,11 +46,23 @@ from ..models import (
 )
 from .paf import append_audit_block
 from .time_tracking import cabinet_time, margin_pct
+from .usage import ENTREPRISE, get_usage
 
 DEFAULT_PIPELINE_STAGES = [
     {"nom": "Prospection", "ordre": 10, "probabilite": 10, "nature": "en_cours", "active": True},
     {"nom": "Qualification", "ordre": 20, "probabilite": 25, "nature": "en_cours", "active": True},
     {"nom": "Proposition envoyée", "ordre": 30, "probabilite": 55, "nature": "en_cours", "active": True},
+    {"nom": "Négociation", "ordre": 40, "probabilite": 80, "nature": "en_cours", "active": True},
+    {"nom": "Gagnée", "ordre": 50, "probabilite": 100, "nature": "gagnee", "active": True},
+    {"nom": "Perdue", "ordre": 60, "probabilite": 0, "nature": "perdue", "active": True},
+]
+
+# Celles d'une TPE ou PME, qui vend au devis
+QUOTE_SENT_STAGE = "Devis remis"
+SALE_PIPELINE_STAGES = [
+    {"nom": "Nouveau contact", "ordre": 10, "probabilite": 10, "nature": "en_cours", "active": True},
+    {"nom": "Besoin précisé", "ordre": 20, "probabilite": 30, "nature": "en_cours", "active": True},
+    {"nom": QUOTE_SENT_STAGE, "ordre": 30, "probabilite": 60, "nature": "en_cours", "active": True},
     {"nom": "Négociation", "ordre": 40, "probabilite": 80, "nature": "en_cours", "active": True},
     {"nom": "Gagnée", "ordre": 50, "probabilite": 100, "nature": "gagnee", "active": True},
     {"nom": "Perdue", "ordre": 60, "probabilite": 0, "nature": "perdue", "active": True},
@@ -104,7 +116,8 @@ def ensure_default_stages(db: Session, company_id: int) -> List[CrmPipelineStage
     )
     if stages:
         return stages
-    created = [CrmPipelineStage(company_id=company_id, **st) for st in DEFAULT_PIPELINE_STAGES]
+    defaults = SALE_PIPELINE_STAGES if get_usage(db) == ENTREPRISE else DEFAULT_PIPELINE_STAGES
+    created = [CrmPipelineStage(company_id=company_id, **st) for st in defaults]
     with upkeep(db):
         db.add_all(created)
     db.commit()

@@ -222,7 +222,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                 CATS[normalizeCat(uploaded.ocr_data.auto_reclassified_to)] || uploaded.ocr_data.auto_reclassified_to
               }`
             : ''
-          setMsg(`Pièce « ${uploaded.filename} » déposée & lue par OCR${reclassHint}${ruleHint} ✓`)
+          setMsg(`Pièce « ${uploaded.filename} » déposée & lue par OCR${reclassHint}${ruleHint} ✓${uploaded.ocr_data?.ocr_warning ? ` ${uploaded.ocr_data.ocr_warning}` : ''}`)
         }
       } else {
         const res = await api.uploadGedBatch(company.id, fy.id, 'ANNUEL', targetCat, files)
@@ -348,7 +348,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
           siren: o.siren || '',
           supplier_name: o.supplier_name || d.filename,
           invoice_number: o.invoice_number || `OCR-${id}`,
-          issue_date: o.issue_date || fy.end_date,
+          issue_date: o.issue_date || '',
           journal_code: o.suggested_journal || 'AC',
           account_num: o.suggested_account || '607000',
           tva_rate: o.tva_rate ?? 20.0,
@@ -363,7 +363,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
       const resultErrs: string[] = Array.isArray(res.results)
         ? res.results
             .filter((r: any) => String(r?.status || '').toUpperCase() === 'ERROR')
-            .map((r: any) => `Doc #${r.doc_id}: ${r.detail || r.error || 'erreur'}`)
+            .map((r: any) => `${r.filename || `Doc #${r.doc_id}`} : ${r.detail || r.error || 'erreur'}`)
         : []
       const legacyErrs: string[] = Array.isArray(res.errors)
         ? res.errors.map((er: any) => (typeof er === 'string' ? er : `${er.doc_id ? `Doc #${er.doc_id}: ` : ''}${er.error || er.detail || JSON.stringify(er)}`))
@@ -372,7 +372,7 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
       if (partialErrs.length > 0) {
         setErrMsg(`Erreurs partielles (${partialErrs.length}) : ${partialErrs.join(' | ')}`)
       }
-      setMsg(`${res.booked_count} facture(s) comptabilisée(s) par lot • ${res.rules_updated} règle(s) SIREN mémorisée(s) ✓`)
+      if (res.booked_count > 0) setMsg(`${res.booked_count} facture(s) comptabilisée(s) par lot • ${res.rules_updated} règle(s) SIREN mémorisée(s) ✓`)
       await loadAll()
     } catch (err: any) {
       setErrMsg(err.message)
@@ -506,8 +506,9 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
           {/* LEFT: Category & Status Tree (mzc-expert layout) */}
           <aside className="lg:col-span-3 bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-3.5 space-y-4 shadow-xs text-xs">
             <div className="space-y-1">
-              <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#7a8f7e]">
-                Catégories
+              <div className="px-2 pb-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#7a8f7e]">
+                <span>Catégories</span>
+                <span className="font-semibold normal-case tracking-normal">en attente</span>
               </div>
               <button
                 type="button"
@@ -519,10 +520,10 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                 }`}
               >
                 <span>Toutes</span>
-                <span className="num text-[11px] opacity-80">{docs.length}</span>
+                <span className="num text-[11px] opacity-80">{pendingDocs.length}</span>
               </button>
               {Object.entries(CATS).map(([key, label]) => {
-                const count = docs.filter((d) => normalizeCat(d.category) === key).length
+                const count = pendingDocs.filter((d) => normalizeCat(d.category) === key).length
                 return (
                   <button
                     key={key}
@@ -783,7 +784,10 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                         return (
                           <tr
                             key={d.id}
-                            onClick={() => setGuideeDoc(d)}
+                            onClick={() => {
+                              setErrMsg('')
+                              setGuideeDoc(d)
+                            }}
                             className="cursor-pointer hover:bg-[#f7faf3] dark:hover:bg-forest-800/50 transition-colors"
                           >
                             <td
@@ -817,6 +821,22 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                                     className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300 text-[9px] font-bold shrink-0"
                                   >
                                     Doublon
+                                  </span>
+                                )}
+                                {pending && o.ocr_warning && (
+                                  <span
+                                    title={o.ocr_warning}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300 text-[9px] font-bold shrink-0"
+                                  >
+                                    Lecture à vérifier
+                                  </span>
+                                )}
+                                {pending && Number(o.amount_ttc) > 0 && !o.issue_date && (
+                                  <span
+                                    title="La date de la facture n’a pas été lue : ouvrez la pièce et saisissez-la."
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300 text-[9px] font-bold shrink-0"
+                                  >
+                                    Date à saisir
                                   </span>
                                 )}
                                 {(d.direction_mismatch || directionMismatchById.has(d.id)) && (
