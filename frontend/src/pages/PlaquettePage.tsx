@@ -820,14 +820,15 @@ export const PlaquettePage: React.FC<Props> = ({ company, fy, onGoToEdi }) => {
                   ['dons_mecenat', 'Dons Mécénat 2069-M (€)'],
                   ['frais_reception', 'Frais réception 2067-SD (€)'],
                   ['cadeaux_clients', 'Cadeaux clients 2067-SD (€)'],
+                  ['effectif_moyen', 'Effectif moyen (annexe, liasse)'],
                 ].map(([key, label]) => (
                   <div key={key}>
                     <label className="block text-[10px] font-semibold text-[#5c7361] mb-1">{label}</label>
                     <input
                       type="number"
-                      step="0.01"
+                      step={key === 'effectif_moyen' ? '1' : '0.01'}
                       value={adjForm[key] ?? 0}
-                      onChange={(e) => setAdjForm({ ...adjForm, [key]: parseFloat(e.target.value) || 0 })}
+                      onChange={(e) => setAdjForm({ ...adjForm, [key]: (key === 'effectif_moyen' ? parseInt(e.target.value, 10) : parseFloat(e.target.value)) || 0 })}
                       className="w-full num px-2.5 py-1.5 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950"
                     />
                   </div>

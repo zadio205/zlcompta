@@ -57,7 +57,7 @@ class TaxAdjustmentUpdate(ApiModel):
     depenses_cii_pme: float = 0.0
     dons_mecenat: float = 0.0
     carry_back_rad: float = 0.0
-    effectif_moyen: int = 8
+    effectif_moyen: int = 0
     frais_reception: float = 0.0
     cadeaux_clients: float = 0.0
 

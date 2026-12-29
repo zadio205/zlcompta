@@ -1,6 +1,6 @@
 ---
 name: zlcompta-controle-tva
-description: Contrôler la TVA d'un dossier ZLCompta avant déclaration : cohérence des taux, cadrage du chiffre d'affaires, TVA déductible à risque. À utiliser pour « contrôle la TVA », « cadrage TVA », « prépare la CA3 ».
+description: Contrôler la TVA d'un dossier ZLCompta avant déclaration : cohérence des taux, cadrage du chiffre d'affaires, TVA déductible à risque. À utiliser pour « contrôle la TVA », « cadrage TVA », « prépare la CA3 ». Pour le seul montant à payer, utiliser zlcompta-tva-a-payer.
 ---
 
 # Contrôle de TVA

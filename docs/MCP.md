@@ -85,6 +85,7 @@ publique, servie **à la racine d'un sous-domaine** (ex. `https://mcp.moncabinet
 | lecture | `fiche_dossier` | Identité, régimes, mission, notes internes |
 | lecture | `plan_comptable`, `lister_journaux` | Référentiels du dossier |
 | lecture | `rechercher_ecritures`, `detail_ecriture` | Écritures filtrées (journal, période, compte, texte, montant) |
+| lecture | `rechercher_factures` | Factures par montant, tiers ou numéro, tous exercices ; lettrage, pièces, dépôts non saisis |
 | lecture | `balance_generale`, `balance_auxiliaire` | Balance N/N-1, anomalies, balance âgée |
 | lecture | `grand_livre` | Grand livre d'un compte, filtres non lettré / non pointé |
 | lecture | `etats_financiers` | Bilan, compte de résultat, SIG |
@@ -97,6 +98,8 @@ publique, servie **à la racine d'un sous-domaine** (ex. `https://mcp.moncabinet
 | lecture | `emprunts` | Échéances, capital restant dû, intérêts courus, écart avec le 164 |
 | lecture | `credits_bails` | Loyers, engagements restants, écart avec le 612 |
 | lecture | `controler_fec` | Rapport de contrôle du FEC (sans le fichier) |
+| lecture | `tva_a_payer` | TVA à payer ou crédit d'une période, et ce qui peut changer le montant |
+| lecture | `annexe_comptable` | Tableaux de l'annexe, concordance avec les comptes, phrases à confirmer |
 | lecture | `liasse_fiscale`, `detail_case_liasse` | Contrôles, résultat fiscal, impôt, points à régler ; origine d'une case |
 | lecture | `revue_crm` | Pipeline, relances, propositions, tâches en retard (sans coordonnées) |
 | lecture | `verifier_piste_audit` | Intégrité PAF + derniers événements |
@@ -115,7 +118,7 @@ publique, servie **à la racine d'un sous-domaine** (ex. `https://mcp.moncabinet
 | saisie | `comptabiliser_dotations` | Dotations manquantes de l'exercice, en brouillard, une seule fois |
 | saisie | `comptabiliser_echeances_emprunt`, `comptabiliser_icne` | Échéances et intérêts courus d'un emprunt, en brouillard |
 | saisie | `comptabiliser_loyers_credit_bail` | Loyers de crédit-bail, en brouillard |
-| saisie | `enregistrer_retraitements_fiscaux` | Totaux des retraitements de la liasse, avec justification |
+| saisie | `enregistrer_retraitements_fiscaux` | Totaux des retraitements de la liasse et effectif moyen, avec justification |
 
 Deux *prompts* sont fournis : `reviser_compte` et `apurer_471`.
 

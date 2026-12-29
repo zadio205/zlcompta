@@ -74,6 +74,7 @@ def _compute_form_data_map(
     company: Company,
     fy: FiscalYear,
     millesime_override: Optional[int] = None,
+    read_only: bool = False,
 ) -> tuple[Dict[str, dict], dict]:
     """
     Calcule les lignes et vraies cases DGFiP pour l'ensemble des formulaires du dossier.
@@ -90,7 +91,7 @@ def _compute_form_data_map(
         .first()
     )
     stmts_n1 = compute_financial_statements(db, company.id, prev_fy.id) if prev_fy else None
-    tax_bundle = compute_all_tax_forms(db, company.id, fy.id)
+    tax_bundle = compute_all_tax_forms(db, company.id, fy.id, read_only=read_only)
     assets = db.query(FixedAsset).filter(FixedAsset.company_id == company.id).all()
     bal = compute_liasse_balance(db, company.id, fy.id)
     bal_n1 = compute_liasse_balance(db, company.id, prev_fy.id) if prev_fy else None
@@ -131,6 +132,7 @@ def _compute_form_data_map(
         is_calc=is_calc,
         res_fisc=res_fisc,
         eff_millesime=eff_millesime,
+        passage=tax_bundle["passage"],
     )
 
     forms_data: Dict[str, dict] = {

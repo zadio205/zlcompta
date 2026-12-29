@@ -51,6 +51,7 @@ from ..models import (
     ThirdParty,
 )
 from ..schemas import ApiModel, EntryLineCreate, JournalEntryCreate
+from ..services.annexe_review import review_annex
 from ..services.accounting import (
     PCG_2025_START,
     apply_lettrage,
@@ -70,6 +71,7 @@ from ..services.crm_mzc import move_opportunity_stage
 from ..services.crm_review import review_crm
 from ..services.fec import generate_fec
 from ..services.file_import import FileOptions, refuse_problems
+from ..services.invoice_search import search_invoices
 from ..services.liasse_review import liasse_cell, liasse_form, review_liasse
 from ..services.loans_analytics import (
     book_leasing_rent,
@@ -83,6 +85,7 @@ from ..services.paf import append_audit_block, verify_audit_chain
 from ..services.payroll_import import PayrollFileOptions, import_payroll_file, preview_payroll_file
 from ..services.tax_forms import get_or_create_adjustment
 from ..services.tva import find_vat_lock, is_vat_neutral
+from ..services.vat_due import vat_due
 from ..services.revision import (
     get_account_workpaper,
     get_revision_dossier,
@@ -471,6 +474,28 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
 
         return _run("rechercher_ecritures", SCOPE_LECTURE, company_id, args, fn)
 
+    @mcp.tool(title="Retrouver une facture", annotations=READ)
+    def rechercher_factures(
+        company_id: int,
+        montant: Optional[float] = None,
+        tiers: str = "",
+        numero: str = "",
+        sens: Optional[Literal["FOURNISSEUR", "CLIENT"]] = None,
+        date_debut: Optional[date] = None,
+        date_fin: Optional[date] = None,
+        limite: int = 20,
+    ) -> dict:
+        """Factures et avoirs, tous exercices confondus, par montant (TTC, HT ou TVA, au centime), nom ou code du tiers, numéro, période.
+        Rend le lettrage, les pièces jointes, les pièces déposées mais pas encore saisies, et des factures proches si rien ne correspond."""
+        args = {k: v for k, v in locals().items()}
+
+        def fn(db: Session, p: Principal):
+            if montant is None and not tiers.strip() and not numero.strip():
+                raise ToolError("Indiquez au moins un montant, un tiers ou un numéro de facture.")
+            return search_invoices(db, company_id, amount=montant, party=tiers, number=numero, side=sens, start=date_debut, end=date_fin, limit=_lim(limite, 20))
+
+        return _run("rechercher_factures", SCOPE_LECTURE, company_id, args, fn)
+
     @mcp.tool(title="Détail d'une écriture", annotations=READ)
     def detail_ecriture(company_id: int, ecriture_id: int) -> dict:
         """Détail complet d'une écriture : lignes (ligne_id, lettrage, pointage), statut, empreinte PAF, pièce GED liée."""
@@ -796,6 +821,18 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
 
         return _run("controler_fec", SCOPE_LECTURE, company_id, {"company_id": company_id, "fiscal_year_id": fiscal_year_id}, fn)
 
+    @mcp.tool(title="TVA à payer", annotations=READ)
+    def tva_a_payer(company_id: int, fiscal_year_id: int, periode: Optional[str] = None, exigibilite: Optional[Literal["DEBITS", "ENCAISSEMENTS"]] = None) -> dict:
+        """TVA à payer ou crédit à reporter d'une période, comme sur la déclaration (CA3 ou CA12), et ce qui peut encore changer le montant.
+        periode : AAAA-MM, T1 à T4 ou ANNUEL selon le régime ; sans elle, la dernière période terminée. Ne déclare rien."""
+        args = {"company_id": company_id, "fiscal_year_id": fiscal_year_id, "periode": periode, "exigibilite": exigibilite}
+
+        def fn(db: Session, p: Principal):
+            _fy(db, company_id, fiscal_year_id)
+            return vat_due(db, company_id, fiscal_year_id, periode, exigibilite)
+
+        return _run("tva_a_payer", SCOPE_LECTURE, company_id, args, fn)
+
     @mcp.tool(title="Liasse fiscale", annotations=READ)
     def liasse_fiscale(company_id: int, fiscal_year_id: int, formulaire: Optional[str] = None) -> dict:
         """Liasse calculée depuis la balance : formulaires, contrôles DGFiP, résultat fiscal, impôt, retraitements, cases modifiées à la main et
@@ -807,6 +844,17 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
             return liasse_form(db, company_id, fiscal_year_id, formulaire) if formulaire else review_liasse(db, company_id, fiscal_year_id)
 
         return _run("liasse_fiscale", SCOPE_LECTURE, company_id, args, fn)
+
+    @mcp.tool(title="Annexe des comptes annuels", annotations=READ)
+    def annexe_comptable(company_id: int, fiscal_year_id: int) -> dict:
+        """Annexe que ZLCompta imprime dans la plaquette : notes, tableaux chiffrés, concordance avec le bilan et le compte de résultat, points à
+        régler, et phrases types que le cabinet doit confirmer. Dit aussi si la taille de l'entreprise la dispense d'annexe."""
+
+        def fn(db: Session, p: Principal):
+            _fy(db, company_id, fiscal_year_id)
+            return review_annex(db, company_id, fiscal_year_id)
+
+        return _run("annexe_comptable", SCOPE_LECTURE, company_id, {"company_id": company_id, "fiscal_year_id": fiscal_year_id}, fn)
 
     @mcp.tool(title="Origine d'une case de la liasse", annotations=READ)
     def detail_case_liasse(company_id: int, fiscal_year_id: int, formulaire: str, case: str) -> dict:
@@ -1375,8 +1423,9 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
         deductions: Optional[float] = None,
         deficits_anterieurs: Optional[float] = None,
         acomptes_is: Optional[float] = None,
+        effectif_moyen: Optional[int] = None,
     ) -> dict:
-        """Remplace les totaux de retraitements extracomptables de la liasse (les montants omis ne changent pas). justification : le détail,
+        """Remplace les totaux de retraitements extracomptables de la liasse et l'effectif moyen de l'annexe (les valeurs omises ne changent pas). justification : le détail,
         compte par compte, conservé dans la piste d'audit. Retourne les valeurs avant et après, le résultat fiscal et l'impôt."""
         args = {k: v for k, v in locals().items()}
 
@@ -1386,7 +1435,7 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
             if not justification.strip():
                 raise ToolError("Indiquez le détail des retraitements dans justification.")
             wanted = {"reintegrations_fiscales": reintegrations, "deductions_fiscales": deductions,
-                      "deficits_anterieurs": deficits_anterieurs, "acomptes_is_verses": acomptes_is}
+                      "deficits_anterieurs": deficits_anterieurs, "acomptes_is_verses": acomptes_is, "effectif_moyen": effectif_moyen}
             wanted = {k: round(v, 2) for k, v in wanted.items() if v is not None}
             if not wanted:
                 raise ToolError("Indiquez au moins un montant.")
