@@ -74,9 +74,32 @@ def ca3_line(rate: float, territory: str) -> Tuple[str, str]:
     return _CA3_LINES.get(rate, _CA3_LINE_OTHER)
 
 
-def vat_is_annual(company: Company) -> bool:
+# Plus de CA12 pour les exercices ouverts à compter de cette date (LF 2025, art. 38 ; service-public A19171)
+SIMPLIFIED_VAT_END = date(2027, 1, 1)
+# CA3 trimestrielle : chiffre d'affaires, acquisitions taxables comprises, de l'année précédente et de l'année en cours
+QUARTERLY_LIMIT_PREVIOUS, QUARTERLY_LIMIT_CURRENT = 1_000_000, 1_100_000
+
+
+def vat_regime_from(company: Company, opening: date) -> str:
+    """
+    Régime de TVA d'un exercice d'après sa date d'ouverture. Un dossier en CA12 la garde pour ses exercices ouverts avant
+    2027, même déclarés en retard, puis passe en CA3 : trimestrielle, ou mensuelle s'il est réglé sur CA12_MENSUEL.
+    """
+    regime = (company.tva_regime or "").upper()
+    if not regime.startswith("CA12"):
+        return regime
+    if opening < SIMPLIFIED_VAT_END:
+        return "CA12"
+    return "CA3_MENSUEL" if "MENS" in regime else "CA3_TRIMESTRIEL"
+
+
+def vat_regime(company: Company, fy: FiscalYear) -> str:
+    return vat_regime_from(company, fy.start_date)
+
+
+def vat_is_annual(company: Company, fy: FiscalYear) -> bool:
     """Régime simplifié : une déclaration CA12 par exercice."""
-    return (company.tva_regime or "").upper().startswith("CA12")
+    return vat_regime(company, fy) == "CA12"
 
 
 def _instalment(paid: date) -> Tuple[int, int]:
@@ -87,15 +110,19 @@ def _instalment(paid: date) -> Tuple[int, int]:
 
 
 def resolve_tva_period_bounds(fy: FiscalYear, period_code: str) -> Tuple[date, date, str]:
-    """Bornes d'une période : ANNUEL, M01 à M12, T1 à T4 (trimestres civils) ou AAAA-MM."""
+    """Bornes d'une période : ANNUEL, M01 à M12, T1 à T4 (trimestres civils), AAAA-MM ou AAAA-T1.
+
+    AAAA-T1 désigne le second morceau d'un trimestre que l'exercice touche deux fois (exercice de février à janvier)."""
     code = (period_code or "ANNUEL").strip().upper()
     if code == "ANNUEL":
-        return fy.start_date, fy.end_date, f"Exercice {fy.millesime} (CA12 / Annuel)"
+        return fy.start_date, fy.end_date, f"Exercice {fy.millesime} ({'CA12 / Annuel' if fy.start_date < SIMPLIFIED_VAT_END else 'annuel'})"
     first_month, length, fixed_year = 0, 1, None
     if code.startswith("M") and code[1:].isdigit() and 1 <= int(code[1:]) <= 12:
         first_month = int(code[1:])
     elif code in ("T1", "T2", "T3", "T4"):
         first_month, length = int(code[1]) * 3 - 2, 3
+    elif len(code) == 7 and code[:4].isdigit() and code[4:6] == "-T" and code[6] in "1234":
+        first_month, length, fixed_year = int(code[6]) * 3 - 2, 3, int(code[:4])
     elif len(code) == 7 and code[4] == "-" and code[:4].isdigit() and code[5:].isdigit() and 1 <= int(code[5:]) <= 12:
         first_month, fixed_year = int(code[5:]), int(code[:4])
     else:
@@ -108,19 +135,30 @@ def resolve_tva_period_bounds(fy: FiscalYear, period_code: str) -> Tuple[date, d
         start = date(year, first_month, 1)
         end = date(year, last_month, calendar.monthrange(year, last_month)[1])
         if start <= fy.end_date and end >= fy.start_date:
-            label = f"Trimestre {code[1]} {year} (CA3)" if length == 3 else f"Mois {first_month:02d}/{year} (CA3)"
+            label = f"Trimestre {code[-1]} {year} (CA3)" if length == 3 else f"Mois {first_month:02d}/{year} (CA3)"
             return max(start, fy.start_date), min(end, fy.end_date), label
     raise HTTPException(status_code=400, detail=f"La période {period_code} n'est pas dans l'exercice {fy.label}.")
 
 
+def quarter_codes(fy: FiscalYear) -> List[str]:
+    """Trimestres civils d'un exercice, dans l'ordre. Le trimestre touché une seconde fois porte son année."""
+    codes: List[str] = []
+    for year in range(fy.start_date.year, fy.end_date.year + 1):
+        for q in range(1, 5):
+            start, end = date(year, q * 3 - 2, 1), date(year, q * 3, calendar.monthrange(year, q * 3)[1])
+            if start <= fy.end_date and end >= fy.start_date:
+                codes.append(f"{year}-T{q}" if f"T{q}" in codes else f"T{q}")
+    return codes
+
+
 def default_period_code(company: Company, fy: FiscalYear, today: Optional[date] = None) -> str:
     """Dernière période terminée de l'exercice, selon le régime de TVA du dossier."""
-    regime = (company.tva_regime or "").upper()
+    regime = vat_regime(company, fy)
     if not regime.startswith("CA3"):
         return "ANNUEL"
     ref = min(today or date.today(), fy.end_date)
     is_quarter = "TRIM" in regime
-    codes = [f"T{q}" for q in range(1, 5)] if is_quarter else [f"M{m:02d}" for m in range(1, 13)]
+    codes = quarter_codes(fy) if is_quarter else [f"M{m:02d}" for m in range(1, 13)]
     bounds = []
     for code in codes:
         try:
@@ -516,7 +554,7 @@ def compute_vat(
         warnings.append(
             f"{format_eur(cash_info['receipts_on_opening'])} d'encaissements soldent des à-nouveaux : ajoutez à la main la TVA de ces factures de l'exercice précédent."
         )
-    if abs(previous_instalment) >= 0.01 and vat_is_annual(company):
+    if abs(previous_instalment) >= 0.01 and vat_is_annual(company, fy):
         warnings.append(
             f"{format_eur(previous_instalment)} passés au compte 44581 avant juin ne sont pas déduits : ils semblent concerner l'acompte de décembre "
             f"{start.year - 1}, à déduire de la déclaration précédente. S'ils concernent bien cet exercice, corrigez la déclaration à la main."

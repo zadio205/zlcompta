@@ -105,9 +105,10 @@ def test_simplified_vat_regime_no_longer_exists_in_2027(mcp, base):
     db.commit()
     before = _deadlines(mcp, "2026-07-01", 30)
     assert [(e["code"], e["date"], e["montant"]) for e in before["echeances"]] == [("TVA_ACOMPTE", "2026-07-15", None)]
-    after = _deadlines(mcp, "2027-05-01", 250)
-    assert [(e["code"], e["date"]) for e in after["echeances"] if e["code"].startswith("TVA")] == [("TVA", "2027-05-04")]  # dernière CA12
-    assert "REGIME_SIMPLIFIE_SUPPRIME" in _codes(after)
+    after = _deadlines(mcp, "2027-03-01", 250)
+    assert [(e["formulaire"], e["date"]) for e in after["echeances"] if e["code"].startswith("TVA")] == [
+        ("3310-CA3-SD", "2027-04-15"), ("3517-S-SD (CA12)", "2027-05-04"), ("3310-CA3-SD", "2027-07-15"), ("3310-CA3-SD", "2027-10-15")]
+    assert "trimestrielle à compter de l'exercice ouvert le 01/01/2027" in _point(after, "PASSAGE_CA3")["libelle"]
 
 
 def test_deadlines_refuse_absurd_window(mcp):
@@ -325,21 +326,6 @@ def test_dividend_rules_by_legal_form(fresh, base):
     company.legal_form = "EI"
     db.commit()
     _refused(fresh.call("dividendes_possibles", **_ids(fresh)), "sociétés")
-
-
-def test_vat_due_refuses_the_simplified_regime_from_2027(base, fresh):
-    """Un exercice 2027 encore en CA12 : l'outil dit de changer de régime au lieu de donner un montant annuel."""
-    from app.models import FiscalYear
-    db, company = base
-    company.tva_regime = "CA12"
-    year = FiscalYear(company_id=company.id, label="Exercice 2027", millesime=2027, start_date=date(2027, 1, 1), end_date=date(2027, 12, 31))
-    db.add(year)
-    db.commit()
-    try:
-        _refused(fresh.call("tva_a_payer", company_id=company.id, fiscal_year_id=year.id), "supprimé")
-    finally:
-        db.delete(year)
-        db.commit()
 
 
 def test_old_or_incomplete_books_are_said(fresh):

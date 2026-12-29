@@ -43,6 +43,7 @@ from .accounting import compute_financial_statements, compute_trial_balance
 from .continuous import compute_asset_schedule
 from .plaquette_legal_docs import _resolve_cabinet_and_ec
 from .revision import get_revision_dossier
+from .tva import vat_regime
 
 FOREST = colors.HexColor("#14291a")
 FOREST_MED = colors.HexColor("#24472d")
@@ -274,7 +275,7 @@ def build_complete_revision_dossier_pdf(db: Session, company_id: int, fiscal_yea
         [Paragraph("<b>Raison sociale</b>", cell_st), Paragraph(_esc(company.name), cell_bold_st), Paragraph("<b>SIREN / SIRET</b>", cell_st), Paragraph(f"{_esc(company.siren)} / {_esc(company.siret or '—')}", cell_st)],
         [Paragraph("<b>Forme juridique</b>", cell_st), Paragraph(_esc(company.legal_form), cell_st), Paragraph("<b>Code APE / TVA UE</b>", cell_st), Paragraph(f"{_esc(company.ape_code or '—')} / {_esc(company.tva_intracom or '—')}", cell_st)],
         [Paragraph("<b>Adresse siège</b>", cell_st), Paragraph(_esc(f"{company.address or ''}, {company.postal_code or ''} {company.city or ''}".strip(" ,")), cell_st), Paragraph("<b>Dirigeant</b>", cell_st), Paragraph(_esc(company.director_name or "—"), cell_st)],
-        [Paragraph("<b>Régime fiscal / TVA</b>", cell_st), Paragraph(f"{_esc(company.tax_regime)} / {_esc(company.tva_regime)}", cell_st), Paragraph("<b>Type de mission</b>", cell_st), Paragraph(f"{_esc(company.mission_type or 'PRESENTATION')} (Hon. {_eur0(company.mission_fee_annual or 0)}/an)", cell_st)],
+        [Paragraph("<b>Régime fiscal / TVA</b>", cell_st), Paragraph(f"{_esc(company.tax_regime)} / {_esc(vat_regime(company, fy))}", cell_st), Paragraph("<b>Type de mission</b>", cell_st), Paragraph(f"{_esc(company.mission_type or 'PRESENTATION')} (Hon. {_eur0(company.mission_fee_annual or 0)}/an)", cell_st)],
         [Paragraph("<b>Expert-Comptable</b>", cell_st), Paragraph(f"{_esc(cab['ec_name'])} — {_esc(cab['ec_title'])}", cell_st), Paragraph("<b>Édité le</b>", cell_st), Paragraph(datetime.now().strftime("%d/%m/%Y à %H:%M"), cell_st)],
     ]
     id_tbl = Table(id_rows, colWidths=[30 * mm, 60 * mm, 30 * mm, 60 * mm])

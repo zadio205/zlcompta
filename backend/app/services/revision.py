@@ -779,7 +779,7 @@ def generate_tva_od(
     end_dt: Optional[date] = None
     resolved_period_label: Optional[str] = None
     if period_code and str(period_code).strip().upper() not in ("", "ANNUEL"):
-        from .revision_pro import resolve_tva_period_bounds
+        from .tva import resolve_tva_period_bounds
         start_dt, end_dt, resolved_period_label = resolve_tva_period_bounds(fy, period_code)
 
     target_date = od_date or end_dt or fy.end_date

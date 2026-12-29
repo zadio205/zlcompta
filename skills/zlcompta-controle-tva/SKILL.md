@@ -12,7 +12,7 @@ Outils nécessaires (connecteur MCP ZLCompta) : `lister_dossiers`, `fiche_dossie
 
 ## 1. Cadrer
 
-1. `lister_dossiers` et `fiche_dossier` : régime (`CA3_MENSUEL`, `CA12`, franchise), département. Taux de métropole : 20, 10, 5,5, 2,1 ; Guadeloupe, Martinique, Réunion : 8,5 et 2,1 ;
+1. `lister_dossiers` et `fiche_dossier` : régime de l'exercice (`CA3_MENSUEL`, `CA3_TRIMESTRIEL`, `CA12`, franchise), département. Taux de métropole : 20, 10, 5,5, 2,1 ; Guadeloupe, Martinique, Réunion : 8,5 et 2,1 ;
    Guyane et Mayotte : pas de TVA.
 2. Période à contrôler, et **exigibilité** : livraisons de biens à la livraison ; prestations de services à l'encaissement, sauf option pour les débits. Demande si l'option existe,
    le résultat en dépend.

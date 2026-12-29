@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ...models import Company, EdiConfiguration, FiscalYear
 from ..liasse import LiasseBuilderService
-from ..tva import compute_vat, default_period_code
+from ..tva import compute_vat, default_period_code, vat_regime
 from . import tdfc_format as tdfc
 
 
@@ -382,7 +382,7 @@ class EdiValidatorService:
             checks=checks,
             extra_summary={
                 "millesime": fy.millesime,
-                "tva_regime": company.tva_regime,
+                "tva_regime": vat_regime(company, fy),
                 "period_label": period_label or vat["period_label"],
                 "tva_collectee": tva_coll,
                 "tva_deductible": tva_ded,

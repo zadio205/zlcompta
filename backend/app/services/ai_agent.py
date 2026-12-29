@@ -60,6 +60,7 @@ from .revision_pro import (
     compute_periodic_tva_cadrage,
 )
 from .tax_forms import compute_all_tax_forms
+from .tva import vat_regime
 
 AI_PROVIDERS_CATALOG: List[dict] = [
     # --- LOCAUX (100 % gratuits, souverains & confidentiels) ---
@@ -1073,7 +1074,7 @@ def _execute_agent_tool(
             "capital_social": company.capital_social,
             "tax_regime": company.tax_regime,
             "tax_system": company.tax_system,
-            "tva_regime": company.tva_regime,
+            "tva_regime": vat_regime(company, fy),
             "director_name": company.director_name,
             "address": f"{company.address} {company.postal_code} {company.city}".strip(),
             "active_fy": {"id": fy.id, "millesime": fy.millesime, "start_date": str(fy.start_date), "end_date": str(fy.end_date), "is_closed": fy.is_closed},
@@ -1586,7 +1587,7 @@ def _execute_agent_tool(
 def _build_system_prompt(company: Optional[Company], fy: Optional[FiscalYear], active_page: str) -> str:
     ctx = (
         f"Dossier actif : {company.name} (SIREN {company.siren}, {company.legal_form}, "
-        f"Régime {company.tax_system}/{company.tax_regime}, TVA {company.tva_regime}) — "
+        f"Régime {company.tax_system}/{company.tax_regime}, TVA {vat_regime(company, fy)}) — "
         f"Exercice {fy.millesime} (du {fy.start_date} au {fy.end_date}, {fy.pcg_version})."
         if company and fy
         else "Aucun dossier actif sélectionné."

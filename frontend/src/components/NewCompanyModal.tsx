@@ -804,7 +804,8 @@ export const NewCompanyModal: React.FC<Props> = ({ initialMode = 'MANUAL', compa
               >
                 <option value="CA3_MENSUEL">CA3 Mensuelle</option>
                 <option value="CA3_TRIMESTRIEL">CA3 Trimestrielle</option>
-                <option value="CA12">CA12 Annuelle (Réel Simplifié)</option>
+                <option value="CA12">CA12, puis CA3 trimestrielle dès 2027</option>
+                <option value="CA12_MENSUEL">CA12, puis CA3 mensuelle dès 2027</option>
                 <option value="FRANCHISE">Franchise en base de TVA</option>
               </select>
             </div>

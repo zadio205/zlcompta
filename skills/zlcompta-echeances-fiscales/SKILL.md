@@ -25,7 +25,8 @@ Les dates tiennent déjà compte des week-ends et des jours fériés. Ne les rec
 
 ## 3. Lire les points à régler
 
-- `REGIME_SIMPLIFIE_SUPPRIME` : à dire en premier. La CA12 disparaît pour les exercices ouverts à compter du 1er janvier 2027, le dossier passe en CA3.
+- `PASSAGE_CA3` : à dire en premier. Le dossier passe seul de la CA12 à la CA3, à partir de l'exercice indiqué. Rien à changer dans ZLCompta.
+- `SEUIL_TRIMESTRIEL_DEPASSE` : la déclaration est mensuelle. Donne le réglage à choisir dans la fiche client.
 - `MONTANTS_A_PRECISER` : reprends la liste.
 
 ## 4. Répondre

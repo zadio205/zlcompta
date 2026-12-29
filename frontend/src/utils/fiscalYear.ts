@@ -47,7 +47,11 @@ export function tvaPeriods(fy: FiscalYear): TvaPeriod[] {
   while (y < endY || (y === endY && m <= endM)) {
     months.push({ code: `${y}-${String(m).padStart(2, '0')}`, label: `${MONTHS[m - 1]} ${y}` })
     const q = Math.ceil(m / 3)
-    if (!quarters.has(`T${q}`)) quarters.set(`T${q}`, { code: `T${q}`, label: `Trimestre ${q} (${y})` })
+    // Un trimestre touché deux fois (exercice de février à janvier) porte son année la seconde fois
+    if (!quarters.has(`${y}-T${q}`)) {
+      const seen = [...quarters.values()].some((p) => p.code === `T${q}`)
+      quarters.set(`${y}-T${q}`, { code: seen ? `${y}-T${q}` : `T${q}`, label: `Trimestre ${q} (${y})` })
+    }
     m += 1
     if (m > 12) {
       m = 1

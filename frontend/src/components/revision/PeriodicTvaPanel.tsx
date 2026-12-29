@@ -11,6 +11,7 @@ import {
 import { api, fmtEur } from '../../api/client'
 import { Company, FiscalYear } from '../../types'
 import { formatTvaRate } from '../../utils/tvaRates'
+import { tvaPeriods } from '../../utils/fiscalYear'
 import { mayValidate } from '../../utils/rights'
 
 interface Props {
@@ -108,6 +109,11 @@ export const PeriodicTvaPanel: React.FC<Props> = ({ company, fy, onNotify }) => 
     }
   }
 
+  const periodGroups = PERIOD_GROUPS.map((g) =>
+    g.label === 'Trimestres'
+      ? { ...g, codes: [...g.codes, ...tvaPeriods(fy).map((p) => p.code).filter((c) => /^\d{4}-T/.test(c))] }
+      : g
+  )
   const totals = data?.totals || {}
   const locks: any[] = data?.locks || []
   const byRate: any[] = data?.by_rate || []
@@ -211,7 +217,7 @@ export const PeriodicTvaPanel: React.FC<Props> = ({ company, fy, onNotify }) => 
 
       {/* Period selector pills */}
       <div className="flex flex-wrap items-center gap-2 pt-1">
-        {PERIOD_GROUPS.map((grp) => (
+        {periodGroups.map((grp) => (
           <div key={grp.label} className="flex flex-wrap items-center gap-1">
             <span className="text-[10px] font-bold uppercase text-[#7a8f7e] mr-1">{grp.label}</span>
             {grp.codes.map((code) => {

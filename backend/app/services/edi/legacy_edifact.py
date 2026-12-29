@@ -21,7 +21,7 @@ from ..cabinet import company_legal_context
 from ..cerfa_officiel import render_official_forms
 from ..paf import append_audit_block
 from ..payment_forms import CA12, vat_form
-from ..tva import compute_vat, default_period_code, format_eur
+from ..tva import compute_vat, default_period_code, format_eur, vat_regime
 from .transmission_status import STATUS_GENERATED
 
 
@@ -249,7 +249,7 @@ def compute_tva_declaration(
         "form_code": form["code"],
         "cerfa": cerfa_label(form["code"], edition["edition"]),
         "form_edition": edition,
-        "tva_regime": company.tva_regime,
+        "tva_regime": vat_regime(company, fy),
         "millesime": fy.millesime,
         "siren": company.siren,
         "period_code": vat["period_code"],

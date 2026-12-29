@@ -537,9 +537,15 @@ export const FicheClientPage: React.FC<Props> = ({ company, fy, onReloadCompanie
                 >
                   <option value="CA3_MENSUEL">Réel Normal — CA3 Mensuelle</option>
                   <option value="CA3_TRIMESTRIEL">Réel Normal — CA3 Trimestrielle</option>
-                  <option value="CA12">Réel Simplifié — CA12 Annuelle</option>
+                  <option value="CA12">Réel Simplifié — CA12, puis CA3 trimestrielle dès 2027</option>
+                  <option value="CA12_MENSUEL">Réel Simplifié — CA12, puis CA3 mensuelle dès 2027</option>
                   <option value="FRANCHISE">Franchise en base de TVA</option>
                 </select>
+                {draft.tva_regime.startsWith('CA12') && (
+                  <p className="mt-1 text-[10px] text-[#5c7361]">
+                    La CA12 reste pour les exercices ouverts avant le 1er janvier 2027, même en retard. Les suivants passent seuls en CA3.
+                  </p>
+                )}
               </div>
               <div>
                 <label htmlFor="tax-file-number" className="block text-[10px] font-semibold text-[#5c7361] mb-1">
