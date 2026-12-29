@@ -20,7 +20,7 @@ En janvier, le mois dernier est dans l'exercice précédent : prends son `fiscal
 |---|---|
 | CA3 mensuelle | `2026-11` |
 | CA3 trimestrielle | `T1` à `T4` |
-| CA12 | `ANNUEL` ; en cours d'année, seuls les acomptes de juillet et de décembre se paient |
+| CA12 | `ANNUEL` ; en cours d'année, seuls les acomptes de juillet et de décembre se paient. Régime supprimé pour les exercices ouverts à compter du 1er janvier 2027 : le dossier passe en CA3 |
 | Franchise, Guyane, Mayotte | rien à payer, l'outil le dit |
 
 ## 2. Demander le montant
@@ -43,7 +43,7 @@ Collectée <…> €, déductible <…> €, crédit reporté <…> €
 Avant de payer : <points qui changent le montant, avec leur effet>
 ```
 
-La date limite dépend du dossier : elle est indiquée dans son espace professionnel sur impots.gouv.fr. Ne l'invente pas.
+La date limite dépend du dossier : elle est indiquée dans son espace professionnel sur impots.gouv.fr. Ne l'invente pas. Pour les autres impôts à venir, propose `zlcompta-echeances-fiscales`.
 
 Si l'utilisateur doute du montant, `rechercher_ecritures(compte_prefixe="4456", date_debut, date_fin)` ou `"4457"` en donne le détail ; pour un vrai contrôle, propose `zlcompta-controle-tva`.
 

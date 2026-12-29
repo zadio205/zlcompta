@@ -10,13 +10,17 @@ from .edi import compute_tva_declaration
 from .missions.etude import lire_pieces
 from .tva import compute_vat, default_period_code, is_vat_settlement, normal_vat_rate, resolve_tva_period_bounds, vat_is_annual, vat_territory
 
+SIMPLIFIED_VAT_END = date(2027, 1, 1)  # exercices ouverts à compter de cette date : plus de CA12 (LF 2025, art. 38)
 
-def _check_period(company: Company, code: str) -> None:
+
+def _check_period(company: Company, fy: FiscalYear, code: str) -> None:
     """La période demandée est celle que ce dossier déclare."""
     regime = (company.tva_regime or "").upper()
     if regime.startswith("FRANCHISE") or vat_territory(company) == "SANS_TVA" or normal_vat_rate(company) == 0.0:
         raise HTTPException(status_code=400, detail="Aucune TVA à payer : dossier en franchise, ou établi en Guyane ou à Mayotte.")
     if vat_is_annual(company):
+        if fy.start_date >= SIMPLIFIED_VAT_END:
+            raise HTTPException(status_code=400, detail="Le régime simplifié de TVA est supprimé pour les exercices ouverts à compter du 1er janvier 2027 : passez le dossier en CA3, trimestrielle ou mensuelle.")
         if code != "ANNUEL":
             raise HTTPException(status_code=400, detail="Régime simplifié : pas de déclaration au mois ni au trimestre. Demandez periode=ANNUEL (CA12) ; en cours d'année, seuls les acomptes de juillet et de décembre se paient.")
     elif "TRIM" in regime:
@@ -68,7 +72,7 @@ def vat_due(db: Session, company_id: int, fiscal_year_id: int, period: Optional[
         raise HTTPException(status_code=404, detail="Dossier ou exercice introuvable.")
     today = today or date.today()
     code = (period or default_period_code(company, fy, today)).strip().upper()
-    _check_period(company, code)
+    _check_period(company, fy, code)
     basis = exigibilite or "DEBITS"
     declaration = compute_tva_declaration(db, company_id, fiscal_year_id, code, basis)
     vat = compute_vat(db, company_id, fiscal_year_id, code, basis)

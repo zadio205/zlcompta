@@ -99,6 +99,10 @@ publique, servie **à la racine d'un sous-domaine** (ex. `https://mcp.moncabinet
 | lecture | `credits_bails` | Loyers, engagements restants, écart avec le 612 |
 | lecture | `controler_fec` | Rapport de contrôle du FEC (sans le fichier) |
 | lecture | `tva_a_payer` | TVA à payer ou crédit d'une période, et ce qui peut changer le montant |
+| lecture | `echeances_fiscales` | Prochaines échéances fiscales, dates et montants connus |
+| lecture | `prevision_tresorerie` | Solde, mouvements connus jour par jour, point bas |
+| lecture | `evolution_resultat` | Écart avec l'exercice précédent, par famille et par compte |
+| lecture | `dividendes_possibles` | Maximum distribuable, trésorerie, net par associé |
 | lecture | `annexe_comptable` | Tableaux de l'annexe, concordance avec les comptes, phrases à confirmer |
 | lecture | `liasse_fiscale`, `detail_case_liasse` | Contrôles, résultat fiscal, impôt, points à régler ; origine d'une case |
 | lecture | `revue_crm` | Pipeline, relances, propositions, tâches en retard (sans coordonnées) |

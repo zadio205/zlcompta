@@ -66,9 +66,11 @@ from ..services.asset_file import import_assets_file, preview_assets_file
 from ..services.assets import create_fixed_asset, depreciation_lines, get_assets_full_overview
 from ..services.bank_file import read_bank_file
 from ..services.banking import book_bank_transaction, get_bank_reconciliation_state, ingest_bank_transactions, preview_statement_file, statement_target
+from ..services.cash_forecast import cash_forecast
 from ..services.continuous import run_auto_depreciation
 from ..services.crm_mzc import move_opportunity_stage
 from ..services.crm_review import review_crm
+from ..services.dividend_capacity import dividend_capacity
 from ..services.fec import generate_fec
 from ..services.file_import import FileOptions, refuse_problems
 from ..services.invoice_search import search_invoices
@@ -83,6 +85,8 @@ from ..services.loans_analytics import (
 )
 from ..services.paf import append_audit_block, verify_audit_chain
 from ..services.payroll_import import PayrollFileOptions, import_payroll_file, preview_payroll_file
+from ..services.result_change import result_change
+from ..services.tax_calendar import tax_deadlines
 from ..services.tax_forms import get_or_create_adjustment
 from ..services.tva import find_vat_lock, is_vat_neutral
 from ..services.vat_due import vat_due
@@ -832,6 +836,48 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
             return vat_due(db, company_id, fiscal_year_id, periode, exigibilite)
 
         return _run("tva_a_payer", SCOPE_LECTURE, company_id, args, fn)
+
+    @mcp.tool(title="Échéances fiscales", annotations=READ)
+    def echeances_fiscales(company_id: int, a_partir_du: Optional[date] = None, jours: int = 90) -> dict:
+        """Prochaines échéances fiscales du dossier (IS, TVA, liasse, CFE, CVAE, dividendes) avec leur date légale et leur montant quand les
+        comptes le donnent ; montant nul (null) = à préciser, avec la base à consulter. a_partir_du : aujourd'hui par défaut. Ne déclare rien."""
+
+        def fn(db: Session, p: Principal):
+            return tax_deadlines(db, company_id, a_partir_du, jours)
+
+        return _run("echeances_fiscales", SCOPE_LECTURE, company_id, {"company_id": company_id, "a_partir_du": a_partir_du, "jours": jours}, fn)
+
+    @mcp.tool(title="Prévision de trésorerie", annotations=READ)
+    def prevision_tresorerie(company_id: int, date_depart: Optional[date] = None, jours: int = 30) -> dict:
+        """Solde de trésorerie, puis mouvements datés déjà connus jour par jour : factures ouvertes, emprunts, crédit-bail, impôts, banque saisie.
+        Donne le point bas et ce qui n'est pas compté (clients en retard, dettes sans date). date_depart : aujourd'hui par défaut."""
+
+        def fn(db: Session, p: Principal):
+            return cash_forecast(db, company_id, date_depart, jours)
+
+        return _run("prevision_tresorerie", SCOPE_LECTURE, company_id, {"company_id": company_id, "date_depart": date_depart, "jours": jours}, fn)
+
+    @mcp.tool(title="Évolution du résultat", annotations=READ)
+    def evolution_resultat(company_id: int, fiscal_year_id: int, jusqu_au: Optional[date] = None) -> dict:
+        """Écart de résultat avec l'exercice précédent, sur les mêmes mois : effet de chaque famille et de chaque compte (négatif = fait baisser le
+        résultat), et ce qui fausse la comparaison. jusqu_au : fin de l'exercice, ou dernière écriture s'il est en cours."""
+
+        def fn(db: Session, p: Principal):
+            _fy(db, company_id, fiscal_year_id)
+            return result_change(db, company_id, fiscal_year_id, jusqu_au)
+
+        return _run("evolution_resultat", SCOPE_LECTURE, company_id, {"company_id": company_id, "fiscal_year_id": fiscal_year_id, "jusqu_au": jusqu_au}, fn)
+
+    @mcp.tool(title="Dividendes possibles", annotations=READ)
+    def dividendes_possibles(company_id: int, fiscal_year_id: int, montant: Optional[float] = None) -> dict:
+        """Maximum distribuable d'un exercice (résultat après impôt, pertes, réserve légale, report à nouveau, capitaux propres) et trésorerie.
+        Avec montant : possible ou non, prélèvements et net par associé. Ne décide ni ne comptabilise rien."""
+
+        def fn(db: Session, p: Principal):
+            _fy(db, company_id, fiscal_year_id)
+            return dividend_capacity(db, company_id, fiscal_year_id, montant)
+
+        return _run("dividendes_possibles", SCOPE_LECTURE, company_id, {"company_id": company_id, "fiscal_year_id": fiscal_year_id, "montant": montant}, fn)
 
     @mcp.tool(title="Liasse fiscale", annotations=READ)
     def liasse_fiscale(company_id: int, fiscal_year_id: int, formulaire: Optional[str] = None) -> dict:

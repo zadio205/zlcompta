@@ -14,6 +14,10 @@ le [connecteur IA](../docs/MCP.md). Le skill décrit la méthode, ZLCompta fait 
 | [`zlcompta-relances`](zlcompta-relances/SKILL.md) | Balance âgée et relances clients | lecture (+ révision pour la note) |
 | [`zlcompta-controle-tva`](zlcompta-controle-tva/SKILL.md) | Taux, cadrage et TVA déductible à risque | lecture (+ révision pour la note) |
 | [`zlcompta-tva-a-payer`](zlcompta-tva-a-payer/SKILL.md) | « Combien de TVA dois-je payer ce mois-ci ? » | lecture |
+| [`zlcompta-echeances-fiscales`](zlcompta-echeances-fiscales/SKILL.md) | « Quelles échéances fiscales arrivent, et combien ? » | lecture |
+| [`zlcompta-tresorerie`](zlcompta-tresorerie/SKILL.md) | « Où en est ma trésorerie, et dans 30 jours ? » | lecture |
+| [`zlcompta-evolution-resultat`](zlcompta-evolution-resultat/SKILL.md) | « Pourquoi mon résultat a baissé ? » | lecture |
+| [`zlcompta-dividendes`](zlcompta-dividendes/SKILL.md) | « Combien puis-je verser en dividendes ? » | lecture |
 | [`zlcompta-revision-cycle`](zlcompta-revision-cycle/SKILL.md) | Réviser un cycle et documenter les conclusions | révision |
 | [`zlcompta-inventaire`](zlcompta-inventaire/SKILL.md) | CCA, FNP, FAE, PCA et extournes | saisie |
 | [`zlcompta-immobilisations`](zlcompta-immobilisations/SKILL.md) | Fiches manquantes, dotations, rapprochement avec les comptes 2 et 28 | saisie |
@@ -41,5 +45,5 @@ Ces skills sont distincts de `.agents/skills/`, qui sert au développement du lo
 
 ## Tester
 
-`cd backend && python -m pytest tests/test_skills.py tests/test_skills_questions.py` vérifie que chaque skill ne cite que des outils et des paramètres existants,
+`cd backend && python -m pytest tests/test_skills.py tests/test_skills_questions.py tests/test_skills_pilotage.py` vérifie que chaque skill ne cite que des outils et des paramètres existants,
 puis rejoue les missions sur le dossier de démonstration.
