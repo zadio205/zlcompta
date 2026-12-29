@@ -102,6 +102,7 @@ def review_liasse(db: Session, company_id: int, fiscal_year_id: int) -> dict:
             "bloquants_en_echec": [{"formulaire": c["form"], "code": c["code"], "libelle": c["label"], "detail": c["detail"]} for c in report["blocking_errors"]],
         },
         "resultat_fiscal": taxes["resultat_fiscal"],
+        "passage": taxes["passage"],
         "deficits_imputes": taxes["deficits_imputes"],
         "impot": tax,
         "retraitements": taxes["adjustments"],

@@ -323,6 +323,19 @@ def compute_all_tax_forms(db: Session, company_id: int, fiscal_year_id: int, *, 
         },
         "forms": forms,
         "resultat_fiscal": xn_resultat_fiscal,
+        "passage": [
+            {"code": code, "libelle": label, "montant": round(amount, 2)}
+            for code, label, amount in (
+                ("RESULTAT_COMPTABLE", "Résultat net comptable", benef_compta),
+                ("IMPOT_COMPTABILISE", "Impôt sur les bénéfices passé en charge", cr["impot_sur_benefices"]),
+                ("REMUNERATION_EXPLOITANT", "Rémunération de l'exploitant passée en charge (644)", owner_pay),
+                ("REINTEGRATIONS", "Réintégrations saisies", adj.reintegrations_fiscales),
+                ("DEDUCTIONS", "Déductions saisies", -adj.deductions_fiscales),
+                ("DEFICITS_IMPUTES", "Déficits antérieurs imputés", -xl_deficits_imputes),
+                ("RESULTAT_FISCAL", "Résultat fiscal", xn_resultat_fiscal),
+            )
+            if amount or code in ("RESULTAT_COMPTABLE", "RESULTAT_FISCAL")
+        ],
         "deficits_imputes": xl_deficits_imputes,
         "is_calc": is_calc,
         "credits_impot": total_credits_2069_rci,

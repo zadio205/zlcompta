@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from ..models import Company, EdiConfiguration, FiscalYear, FixedAsset, Loan
 from .cabinet import accountant_user
-from .loans_analytics import get_leasings_overview
+from .loans_analytics import get_leasings_overview, get_loans_overview, loan_maturities
 
 FOREST = colors.HexColor("#14291a")
 FOREST_MED = colors.HexColor("#24472d")
@@ -62,6 +62,26 @@ def _months_duration(start_d: date, end_d: date) -> int:
     if end_d.day >= start_d.day:
         months += 1
     return max(1, months)
+
+
+_TO_FILL = "À préciser"
+
+
+def _loan_due_dates(db: Session, company_id: int, fy: FiscalYear, financial_debt: float) -> tuple[dict, float]:
+    """Échéances des emprunts d'après leur tableau, et part des dettes financières qu'aucun tableau ne justifie.
+
+    Un tableau qui dépasse la dette comptabilisée ne la justifie pas : dans ce cas, rien n'est réparti.
+    """
+    due = {"moins_1_an": 0.0, "de_1_a_5_ans": 0.0, "plus_5_ans": 0.0}
+    overview = get_loans_overview(db, company_id, fy.id)
+    for loan in overview["loans"]:
+        if loan["crd_fin_exercice"] > 0:
+            for bucket, amount in loan_maturities(loan["schedule"], fy.end_date).items():
+                due[bucket] = round(due[bucket] + amount, 2)
+    left = round(financial_debt - sum(due.values()), 2)
+    if left < -1 or abs(overview["reconciliation_164"]["ecart"]) > 1:
+        return dict.fromkeys(due, 0.0), round(financial_debt, 2)
+    return due, left if left > 1 else 0.0
 
 
 def _sum_bal_debit(bal: Optional[List[dict]], prefixes: tuple[str, ...]) -> float:
@@ -138,6 +158,7 @@ def compute_plaquette_legal_bundle(
     is_calc: dict,
     res_fisc: float,
     eff_millesime: int,
+    passage: List[dict],
 ) -> Dict[str, dict]:
     """Construit les données structurées pour PLAQUETTE-COUV, PLAQUETTE-ATTEST et PLAQUETTE-ANNEXE."""
     actif = stmts["bilan"]["actif"]
@@ -345,14 +366,13 @@ def compute_plaquette_legal_bundle(
     tot_creances = round(cre_clients + cre_fisc_soc + cre_autres + cca, 2)
 
     det_fin = float(passif["dettes_financieres"])
-    det_fin_1y = round(det_fin * 0.25, 2) if det_fin > 0 else 0.0
-    det_fin_1_5 = round(det_fin * 0.65, 2) if det_fin > 0 else 0.0
-    det_fin_gt5 = round(max(0.0, det_fin - det_fin_1y - det_fin_1_5), 2)
+    loan_due, det_fin_open = _loan_due_dates(db, company.id, fy, det_fin)
+    det_fin_1y, det_fin_1_5, det_fin_gt5 = loan_due["moins_1_an"], loan_due["de_1_a_5_ans"], loan_due["plus_5_ans"]
     det_fourn = float(passif["dettes_fournisseurs"])
     det_fisc_soc = round(float(passif["dettes_sociales"]) + float(passif["dettes_fiscales"]), 2)
-    det_autres = float(passif.get("autres_dettes", 0.0))
+    det_banque = float(passif["concours_bancaires"])
     pca = max(float(passif.get("produits_constates_avance", 0.0)), max(0.0, _sum_bal_credit(bal, ("487",))))
-    tot_dettes_echeances = round(det_fin + det_fourn + det_fisc_soc + det_autres + pca, 2)
+    tot_dettes_echeances = round(det_fin + det_fourn + det_fisc_soc + det_banque + pca, 2)
 
     # 3.c Capitaux propres variation N-1 -> N
     cap_soc_n = float(passif["capital_social"])
@@ -363,8 +383,10 @@ def compute_plaquette_legal_bundle(
     ran_n1 = float(passif_n1["report_a_nouveau"]) if passif_n1 else ran_n
     res_ex_n = float(passif["resultat_exercice"])
     res_ex_n1 = float(passif_n1["resultat_exercice"]) if passif_n1 else 0.0
-    tot_cp_n1 = round(cap_soc_n1 + reserves_n1 + ran_n1 + res_ex_n1, 2)
-    tot_cp_n = round(cap_soc_n + reserves_n + ran_n + res_ex_n, 2)
+    regl_n = round(float(passif["subventions_investissement"]) + float(passif["provisions_reglementees"]), 2)
+    regl_n1 = round(float(passif_n1["subventions_investissement"]) + float(passif_n1["provisions_reglementees"]), 2) if passif_n1 else regl_n
+    tot_cp_n1 = round(cap_soc_n1 + reserves_n1 + ran_n1 + res_ex_n1 + regl_n1, 2)
+    tot_cp_n = round(cap_soc_n + reserves_n + ran_n + res_ex_n + regl_n, 2)
 
     # 3.d Provisions, Dépréciations & Régularisations (CCA, PCA, FAE, FNP)
     prov_rc = float(passif["provisions_risques_charges"])
@@ -394,9 +416,7 @@ def compute_plaquette_legal_bundle(
 
     salaires_bruts = round(max(0.0, _sum_bal_debit(bal, ("641", "644"))), 2)
     charges_soc = round(max(0.0, _sum_bal_debit(bal, ("645", "646", "647", "648"))), 2)
-    if salaires_bruts == 0.0 and charges_soc == 0.0 and float(cr["charges_personnel"]) > 0:
-        salaires_bruts = round(float(cr["charges_personnel"]) * 0.70, 2)
-        charges_soc = round(float(cr["charges_personnel"]) - salaires_bruts, 2)
+    autres_personnel = round(float(cr["charges_personnel"]) - salaires_bruts - charges_soc, 2)
     effectif = int(adj.get("effectif_moyen", 0) or 0)
     credit_bail_compta = round(max(0.0, _sum_bal_debit(bal, ("612",))), 2)
     leasings_ov = get_leasings_overview(db, company.id, fy.id)
@@ -466,12 +486,15 @@ def compute_plaquette_legal_bundle(
             ["TOTAL DES CRÉANCES", _eur2(tot_creances), _eur2(tot_creances), _eur2(0.0)],
         ],
         "dettes_rows": [
-            ["Emprunts et dettes auprès des étab. de crédit (16x)", _eur2(det_fin), _eur2(det_fin_1y), _eur2(det_fin_1_5), _eur2(det_fin_gt5)],
+            *([["Emprunts, d'après leur tableau (16x)", _eur2(sum(loan_due.values())), _eur2(det_fin_1y), _eur2(det_fin_1_5), _eur2(det_fin_gt5)]] if any(loan_due.values()) else []),
+            *([["Emprunts et dettes financières, échéance à préciser", _eur2(det_fin_open), _TO_FILL, _TO_FILL, _TO_FILL]] if det_fin_open else []),
             ["Dettes fournisseurs et comptes rattachés (401)", _eur2(det_fourn), _eur2(det_fourn), _eur2(0.0), _eur2(0.0)],
             ["Dettes fiscales et sociales (42x / 43x / 44x)", _eur2(det_fisc_soc), _eur2(det_fisc_soc), _eur2(0.0), _eur2(0.0)],
-            ["Autres dettes & comptes courants associés (45x / 46x)", _eur2(det_autres), _eur2(det_autres), _eur2(0.0), _eur2(0.0)],
+            ["Découverts et concours bancaires", _eur2(det_banque), _eur2(det_banque), _eur2(0.0), _eur2(0.0)],
             ["Produits constatés d'avance (487)", _eur2(pca), _eur2(pca), _eur2(0.0), _eur2(0.0)],
-            ["TOTAL DES DETTES", _eur2(tot_dettes_echeances), _eur2(round(tot_dettes_echeances - det_fin_1_5 - det_fin_gt5, 2)), _eur2(det_fin_1_5), _eur2(det_fin_gt5)],
+            ["TOTAL DES DETTES", _eur2(tot_dettes_echeances), *(
+                [_TO_FILL] * 3 if det_fin_open else [_eur2(round(tot_dettes_echeances - det_fin_1_5 - det_fin_gt5, 2)), _eur2(det_fin_1_5), _eur2(det_fin_gt5)]
+            )],
         ],
         "loans_detail": [
             [
@@ -488,6 +511,7 @@ def compute_plaquette_legal_bundle(
             ["Réserve légale & Autres réserves (106)", _eur2(reserves_n1), _eur2(round(reserves_n - reserves_n1, 2)), _eur2(reserves_n)],
             ["Report à nouveau (110 / 119)", _eur2(ran_n1), _eur2(round(ran_n - ran_n1, 2)), _eur2(ran_n)],
             ["Résultat de l'exercice (120 / 129)", _eur2(res_ex_n1), _eur2(round(res_ex_n - res_ex_n1, 2)), _eur2(res_ex_n)],
+            *([["Subventions d'investissement et provisions réglementées (13 / 14)", _eur2(regl_n1), _eur2(round(regl_n - regl_n1, 2)), _eur2(regl_n)]] if regl_n or regl_n1 else []),
             ["TOTAL CAPITAUX PROPRES", _eur2(tot_cp_n1), _eur2(round(tot_cp_n - tot_cp_n1, 2)), _eur2(tot_cp_n)],
         ],
         "associates": associates,
@@ -515,14 +539,11 @@ def compute_plaquette_legal_bundle(
             ["Effectif moyen salarié de l'exercice", f"{effectif} ETP"],
             ["Salaires et traitements bruts (641 / 644)", _eur2(salaires_bruts)],
             ["Charges sociales et organismes sociaux (645 / 647)", _eur2(charges_soc)],
-            ["TOTAL CHARGES DE PERSONNEL", _eur2(round(salaires_bruts + charges_soc, 2))],
+            *([["Autres charges de personnel (64)", _eur2(autres_personnel)]] if autres_personnel else []),
+            ["TOTAL CHARGES DE PERSONNEL", _eur2(float(cr["charges_personnel"]))],
         ],
         "is_rows": [
-            ["Résultat net comptable de l'exercice", _eur2(res_net)],
-            ["Réintégrations fiscales extracomptables (2058-A)", _eur2(float(adj.get("reintegrations_fiscales", 0.0)))],
-            ["Déductions fiscales extracomptables (2058-A)", _eur2(float(adj.get("deductions_fiscales", 0.0)))],
-            ["Déficits fiscaux antérieurs imputés", _eur2(float(adj.get("deficits_anterieurs", 0.0)))],
-            ["Résultat fiscal imposable", _eur2(res_fisc)],
+            *([step["libelle"], _eur2(step["montant"])] for step in passage),
             ["Impôt sur les sociétés au taux réduit PME (15 %)", _eur2(is_calc["is_15"])],
             ["Impôt sur les sociétés au taux normal (25 %)", _eur2(is_calc["is_25"])],
             ["TOTAL IMPÔT SUR LES SOCIÉTÉS DÛ", _eur2(is_calc["is_total"])],
@@ -531,6 +552,11 @@ def compute_plaquette_legal_bundle(
         "leasing_summary": leasing_summary,
         "leasing_contracts": leasing_contracts,
         "effectif": effectif,
+        # Totaux des tableaux, en nombres : la relecture les compare au bilan et au compte de résultat
+        "totaux": {
+            "immobilisations": immo_tot_b, "variation_amortissements": round(amort_tot - amort_inc_n1 - amort_cor_n1, 2), "capitaux_propres": tot_cp_n, "dettes": tot_dettes_echeances,
+            "chiffre_affaires": round(ca_march + ca_biens + ca_serv + ca_annex, 2), "dettes_echeance_a_preciser": det_fin_open,
+        },
     }
 
     plaquette_annexe = {
@@ -541,10 +567,10 @@ def compute_plaquette_legal_bundle(
             {"code": "N1", "label": "Note 1 — Faits caractéristiques & Événements postérieurs", "cols": [f"Chiffre d'affaires {_eur2(ca_ht)} ({ca_var_txt}). {annexe_meta['anc_2022_06_note']} Aucun événement post-clôture ne remet en cause la continuité d'exploitation."]},
             {"code": "N2", "label": "Note 2 — Règles et méthodes comptables (art. 831-1 PCG)", "cols": ["Conventions générales (continuité d'exploitation, permanence des méthodes, indépendance des exercices, prudence, coût historique). Immobilisations au coût d'acquisition amorties en linéaire (3 à 10 ans). Créances/dettes à la valeur nominale. Résultat exceptionnel conforme ANC 2022-06."]},
             {"code": "N3", "label": "Note 3 — Immobilisations, Amortissements & VNC", "cols": [f"Brut clôture {_eur2(immo_tot_b)} (Incorp. {_eur2(immo_inc_b)}, Corp. {_eur2(immo_cor_b)}, Fin. {_eur2(immo_fin_b)}) • Amort. cumulés {_eur2(amort_tot)} (Dotations {_eur2(dot_amort)}) • VNC {_eur2(max(0.0, round(immo_tot_b - amort_tot, 2)))} ({len(assets)} bien(s) suivis)."], "is_total": True},
-            {"code": "N4", "label": "Note 4 — Échéances des Créances & Dettes (art. R.123-196)", "cols": [f"Créances brutes {_eur2(tot_creances)} (Clients {_eur2(cre_clients)}, Fisc./Soc. {_eur2(cre_fisc_soc)}, CCA {_eur2(cca)}) — 100 % ≤ 1 an. Dettes {_eur2(tot_dettes_echeances)} (Emprunts {_eur2(det_fin)}, Fournisseurs {_eur2(det_fourn)}, Fisc./Soc. {_eur2(det_fisc_soc)}, PCA {_eur2(pca)}) dont {_eur2(round(det_fin_1_5 + det_fin_gt5, 2))} > 1 an ({len(loans)} emprunt(s))."], "is_total": True},
+            {"code": "N4", "label": "Note 4 — Échéances des Créances & Dettes (art. R.123-196)", "cols": [f"Créances brutes {_eur2(tot_creances)} (Clients {_eur2(cre_clients)}, Fisc./Soc. {_eur2(cre_fisc_soc)}, CCA {_eur2(cca)}) — 100 % ≤ 1 an. Dettes {_eur2(tot_dettes_echeances)} (Emprunts {_eur2(det_fin)}, Fournisseurs {_eur2(det_fourn)}, Fisc./Soc. {_eur2(det_fisc_soc)}, PCA {_eur2(pca)}) dont {_eur2(round(det_fin_1_5 + det_fin_gt5, 2))} > 1 an{f" et {_eur2(det_fin_open)} d'échéance à préciser" if det_fin_open else ""} ({len(loans)} emprunt(s))."], "is_total": True},
             {"code": "N5", "label": "Note 5 — Capital Social & Variation des Capitaux Propres", "cols": [f"Capitaux propres : {_eur2(tot_cp_n1)} (N-1) → {_eur2(tot_cp_n)} (N) — Capital {_eur2(cap_soc_n)}, Réserves {_eur2(reserves_n)}, RAN {_eur2(ran_n)}, Résultat {_eur2(res_ex_n)}."]},
             {"code": "N6", "label": "Note 6 — Provisions, Dépréciations & Régularisations", "cols": [f"Provisions risques/charges {_eur2(prov_rc)}, Dépréciations {_eur2(deprec_act)} • FAE (418) {_eur2(fae)}, CCA (486) {_eur2(cca)}, FNP (408) {_eur2(fnp)}, CAP sociales/fiscales {_eur2(cap_soc_fisc)}, PCA (487) {_eur2(pca)}."]},
-            {"code": "N7", "label": "Note 7 — Ventilation CA HT, Effectif Moyen & Personnel", "cols": [f"CA HT {_eur2(ca_ht)} (Marchandises {_eur2(ca_march)}, Biens {_eur2(ca_biens)}, Services {_eur2(ca_serv)}, Annexes {_eur2(ca_annex)}) • Effectif moyen : {effectif} ETP • Charges de personnel : {_eur2(round(salaires_bruts + charges_soc, 2))}."]},
+            {"code": "N7", "label": "Note 7 — Ventilation CA HT, Effectif Moyen & Personnel", "cols": [f"CA HT {_eur2(ca_ht)} (Marchandises {_eur2(ca_march)}, Biens {_eur2(ca_biens)}, Services {_eur2(ca_serv)}, Annexes {_eur2(ca_annex)}) • Effectif moyen : {effectif} ETP • Charges de personnel : {_eur2(float(cr["charges_personnel"]))}."]},
             {"code": "N8", "label": "Note 8 — Fiscalité (IS), Engagements Hors Bilan & IDR", "cols": [f"Résultat fiscal {_eur2(res_fisc)} → IS dû {_eur2(is_calc['is_total'])} (15 % : {_eur2(is_calc['is_15'])} ; 25 % : {_eur2(is_calc['is_25'])}) • Crédit-bail : {_eur2(credit_bail)} (engagements restants {_eur2(leasing_summary.get('total_off_balance_commitment', 0.0))} sur {leasing_summary.get('contracts_count', 0)} contrat(s)) • IDR : engagement non significatif au regard de l'ancienneté et de l'effectif ({effectif} ETP)."], "is_total": True},
         ],
         "meta": annexe_meta,
