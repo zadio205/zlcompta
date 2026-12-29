@@ -11,7 +11,8 @@ Outils nécessaires (connecteur MCP ZLCompta) : `lister_dossiers`, `tva_a_payer`
 
 ## 1. Choisir la période
 
-`lister_dossiers` donne `regime_tva` et les exercices.
+`lister_dossiers` donne les exercices, chacun avec son `regime_tva`. Prends celui de l'**exercice**, pas celui du dossier : un dossier en CA12 passe seul en CA3 pour les exercices ouverts à compter du 1er janvier 2027,
+et garde la CA12 pour les précédents, même déclarés en retard.
 
 « Ce mois-ci » a deux sens. En CA3 mensuelle, la TVA **payée** ce mois-ci est celle du **mois dernier**. Donne ce montant en premier, puis celui du mois en cours comme provisoire si l'utilisateur peut l'attendre.
 En janvier, le mois dernier est dans l'exercice précédent : prends son `fiscal_year_id`.
@@ -19,8 +20,8 @@ En janvier, le mois dernier est dans l'exercice précédent : prends son `fiscal
 | Régime | `periode` |
 |---|---|
 | CA3 mensuelle | `2026-11` |
-| CA3 trimestrielle | `T1` à `T4` |
-| CA12 | `ANNUEL` ; en cours d'année, seuls les acomptes de juillet et de décembre se paient. Régime supprimé pour les exercices ouverts à compter du 1er janvier 2027 : le dossier passe en CA3 |
+| CA3 trimestrielle | `T1` à `T4` ; `2028-T1` pour un trimestre que l'exercice touche une seconde fois |
+| CA12 | `ANNUEL` ; en cours d'année, seuls les acomptes de juillet et de décembre se paient. |
 | Franchise, Guyane, Mayotte | rien à payer, l'outil le dit |
 
 ## 2. Demander le montant
@@ -31,6 +32,9 @@ En janvier, le mois dernier est dans l'exercice précédent : prends son `fiscal
   `exigibilite`.
 - `deja_declaree` : la période est verrouillée. Donne le montant déclaré. Un `ecart` différent de zéro veut dire que des écritures ont changé depuis : à régulariser sur la prochaine déclaration.
 - `CREDIT_PRECEDENT_NON_REPORTE` ou `CREDIT_PRECEDENT_DEJA_UTILISE` : le montant annoncé est faux de ce crédit tant que l'OD de TVA précédente n'est pas passée. Dis-le à côté du montant, pas en bas de page.
+- `CREDIT_CA12_NON_REPORTE` : premier trimestre en CA3, le crédit de la dernière CA12 manque au calcul. Même règle.
+- `SEUIL_TRIMESTRIEL_DEPASSE` : ce dossier doit déclarer au mois. Dis-le en premier, avec le réglage à choisir dans la fiche client.
+- `TRIMESTRE_SUR_DEUX_EXERCICES` : le montant ne couvre qu'une partie du trimestre. Rappelle l'outil sur l'autre exercice et donne les deux parts.
 - `FACTURES_NON_SAISIES` : la TVA de ces factures manque au calcul. Ne la déduis pas toi-même.
 - `avertissements` : encaissements non lettrés, écart de cadrage. Reprends-les avec leur montant.
 

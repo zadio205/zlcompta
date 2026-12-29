@@ -17,7 +17,7 @@ Raison sociale, forme juridique, SIREN, SIRET, TVA intracommunautaire, code APE,
 
 - **Régime fiscal (liasse)** : BIC/IS Réel Normal (2050–2059), BIC/IS Réel Simplifié (2033-A à G), BNC déclaration contrôlée (2035), SCI revenus fonciers (2072-S / 2072-C).
 - **Système d'imposition** : IS (2065-SD) ou IR (BIC, BNC, SCI).
-- **Régime de TVA** : CA3 mensuelle, CA3 trimestrielle ou CA12 annuelle.
+- **Régime de TVA** : CA3 mensuelle, CA3 trimestrielle ou CA12 annuelle. La CA12 est supprimée pour les exercices ouverts à compter du 1er janvier 2027 : un dossier en CA12 passe seul en CA3 trimestrielle à partir de cet exercice, et ses exercices plus anciens restent en CA12, même déclarés en retard. Au-delà de 1 M€ de chiffre d'affaires l'année précédente ou de 1,1 M€ dans l'année, ou sur option, choisissez **CA12, puis CA3 mensuelle dès 2027**.
 - **Service des impôts des entreprises (SIE)** : choisissez-le dans l'annuaire de la DGFiP. ZLCompta propose d'abord le service compétent pour le code postal du siège ; vous pouvez aussi chercher par ville, nom ou numéro.
 - **N° de dossier au SIE et clé** : ils figurent sur les déclarations préidentifiées et les courriers du SIE.
 - **Références ROF** (résultat, TVA, CVAE) pour la télétransmission.

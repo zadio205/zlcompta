@@ -88,7 +88,7 @@ from ..services.payroll_import import PayrollFileOptions, import_payroll_file, p
 from ..services.result_change import result_change
 from ..services.tax_calendar import tax_deadlines
 from ..services.tax_forms import get_or_create_adjustment
-from ..services.tva import find_vat_lock, is_vat_neutral
+from ..services.tva import SIMPLIFIED_VAT_END, find_vat_lock, is_vat_neutral, vat_regime, vat_regime_from
 from ..services.vat_due import vat_due
 from ..services.revision import (
     get_account_workpaper,
@@ -380,7 +380,7 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
                     "regime_tva": c.tva_regime,
                     "mission": c.mission_type,
                     "exercices": [
-                        {"fiscal_year_id": f.id, "libelle": f.label, "millesime": f.millesime, "debut": str(f.start_date), "fin": str(f.end_date), "cloture": bool(f.is_closed)}
+                        {"fiscal_year_id": f.id, "libelle": f.label, "millesime": f.millesime, "debut": str(f.start_date), "fin": str(f.end_date), "cloture": bool(f.is_closed), "regime_tva": vat_regime(c, f)}
                         for f in fys
                     ],
                 })
@@ -398,6 +398,7 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
                 "company_id": c.id, "nom": c.name, "siren": c.siren, "siret": c.siret, "tva_intracom": c.tva_intracom,
                 "ape": c.ape_code, "forme": c.legal_form, "capital": c.capital_social, "adresse": f"{c.address} {c.postal_code} {c.city}".strip(),
                 "regime_fiscal": c.tax_regime, "imposition": c.tax_system, "regime_tva": c.tva_regime,
+                "regime_tva_exercices_ouverts_des_2027": vat_regime_from(c, SIMPLIFIED_VAT_END),
                 "dirigeant": c.director_name, "activite": c.activity_description, "mission": c.mission_type,
                 "honoraires_annuels": c.mission_fee_annual, "kyc": c.kyc_status, "sie": c.sie_name,
                 "notes_internes": c.internal_notes or "",
@@ -828,7 +829,7 @@ def register_tools(mcp: MCPServer) -> None:  # noqa: C901 — liste d'outils dé
     @mcp.tool(title="TVA à payer", annotations=READ)
     def tva_a_payer(company_id: int, fiscal_year_id: int, periode: Optional[str] = None, exigibilite: Optional[Literal["DEBITS", "ENCAISSEMENTS"]] = None) -> dict:
         """TVA à payer ou crédit à reporter d'une période, comme sur la déclaration (CA3 ou CA12), et ce qui peut encore changer le montant.
-        periode : AAAA-MM, T1 à T4 ou ANNUEL selon le régime ; sans elle, la dernière période terminée. Ne déclare rien."""
+        periode : AAAA-MM, T1 à T4 ou ANNUEL selon le régime de l'exercice (AAAA-T1 pour un trimestre touché deux fois) ; sans elle, la dernière période terminée. Ne déclare rien."""
         args = {"company_id": company_id, "fiscal_year_id": fiscal_year_id, "periode": periode, "exigibilite": exigibilite}
 
         def fn(db: Session, p: Principal):

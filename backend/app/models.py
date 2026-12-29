@@ -134,7 +134,7 @@ class Company(Base):
     legal_form = Column(String(40), default="SAS")
     tax_regime = Column(String(30), default="REEL_NORMAL")  # REEL_NORMAL, REEL_SIMPLIFIE
     tax_system = Column(String(15), default="IS")  # IS, IR_BIC
-    tva_regime = Column(String(20), default="CA3_MENSUEL")  # CA3_MENSUEL, CA3_TRIMESTRIEL, CA12
+    tva_regime = Column(String(20), default="CA3_MENSUEL")  # CA3_MENSUEL, CA3_TRIMESTRIEL, CA12, CA12_MENSUEL, FRANCHISE ; par exercice : services/tva.vat_regime
     address = Column(String(300), default="")
     city = Column(String(100), default="")
     postal_code = Column(String(10), default="")
@@ -1184,7 +1184,7 @@ class TvaPeriodLock(Base):
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
     fiscal_year_id = Column(Integer, ForeignKey("fiscal_years.id"), nullable=False, index=True)
-    period_code = Column(String(20), nullable=False)  # M01..M12, T1..T4, ANNUEL
+    period_code = Column(String(20), nullable=False)  # M01..M12, T1..T4, AAAA-T1, ANNUEL
     start_date = Column(Date, nullable=False)
     end_date = Column(Date, nullable=False)
     exigibilite = Column(String(20), default="DEBITS")  # DEBITS | ENCAISSEMENTS

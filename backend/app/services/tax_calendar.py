@@ -16,8 +16,8 @@ from .annual_legal import add_months
 from .sepa import _easter
 from .tax_forms import compute_all_tax_forms
 from .tax_rules import year_share
-from .tva import normal_vat_rate, vat_is_annual, vat_territory
-from .vat_due import SIMPLIFIED_VAT_END, vat_due
+from .tva import SIMPLIFIED_VAT_END, normal_vat_rate, vat_is_annual, vat_regime, vat_territory
+from .vat_due import vat_due
 
 MAX_DAYS = 400
 NOT_COVERED = [
@@ -214,13 +214,15 @@ class _Calendar:
         regime = (self.company.tva_regime or "").upper()
         if regime.startswith("FRANCHISE") or vat_territory(self.company) == "SANS_TVA" or normal_vat_rate(self.company) == 0.0:
             return
-        if vat_is_annual(self.company):
+        if regime.startswith("CA12"):
             self.simplified_vat()
-            return
-        quarterly = "TRIM" in regime
         month = add_months(self.start.replace(day=1), -1)
         while add_months(month, 1).replace(day=15) <= self.end:
-            if not quarterly or month.month % 3 == 0:
+            closing = add_months(month, 1) - timedelta(days=1)
+            # Sans exercice à cette date, l'année civile
+            fy = next((y for y in self.all_years if y.start_date <= closing <= y.end_date), SimpleNamespace(start_date=date(closing.year, 1, 1)))
+            quarterly = "TRIM" in vat_regime(self.company, fy)
+            if not vat_is_annual(self.company, fy) and (not quarterly or month.month % 3 == 0):
                 self.vat_period(month, f"T{month.month // 3}" if quarterly else f"{month:%Y-%m}")
             month = add_months(month, 1)
 
@@ -242,16 +244,22 @@ class _Calendar:
             self.add("TVA", "3310-CA3-SD", label, first, None, basis + " ; aucune écriture sur la période", until=last)
             return
         vat = vat_due(self.db, self.company.id, fy.id, code, today=self.start)
+        self.points += [p for p in vat["points_a_regler"] if p["code"] == "SEUIL_TRIMESTRIEL_DEPASSE" and not any(q["code"] == p["code"] for q in self.points)]
+        if any(p["code"] == "TRIMESTRE_SUR_DEUX_EXERCICES" for p in vat["points_a_regler"]):
+            self.add("TVA", "3310-CA3-SD", label, first, None, basis + " ; trimestre à cheval sur deux exercices, à additionner", until=last)
+            return
         other = vat["autre_exigibilite"]
         self.add("TVA", "3310-CA3-SD", label, first, vat["a_payer"], basis, until=last, provisional=closing >= self.start,
                  credit_a_reporter=vat["credit_a_reporter"], autre_montant=other["a_payer"] if other else None)
 
     def simplified_vat(self) -> None:
-        if self.end >= SIMPLIFIED_VAT_END:
-            self.points.append({"code": "REGIME_SIMPLIFIE_SUPPRIME", "libelle": "Le régime simplifié de TVA n'existe plus pour les exercices ouverts à compter du 1er janvier 2027 : "
-                                "CA3 trimestrielle, ou mensuelle au-delà de 1 M€ de chiffre d'affaires. Le régime du dossier est à changer dans ZLCompta."})
+        switch = next((after for before, after in zip(self.all_years, self.all_years[1:]) if before.start_date < SIMPLIFIED_VAT_END <= after.start_date), None)
+        if switch and switch.start_date <= self.end and self.start <= switch.end_date:
+            rhythm = "trimestrielle" if "TRIM" in vat_regime(self.company, switch) else "mensuelle"
+            self.points.append({"code": "PASSAGE_CA3", "libelle": f"La CA12 est supprimée : le dossier passe automatiquement en CA3 {rhythm} à compter de l'exercice ouvert le "
+                                f"{switch.start_date:%d/%m/%Y}. Les exercices ouverts avant 2027 restent en CA12, même déclarés en retard."})
         for fy in self.all_years:
-            if fy.start_date >= SIMPLIFIED_VAT_END:
+            if not vat_is_annual(self.company, fy):
                 continue
             day = _early_may(fy.end_date.year + 1) if _is_calendar(fy.end_date) else _filing_day(fy.end_date)
             if self.in_window(day):
@@ -261,6 +269,8 @@ class _Calendar:
             for year in (fy.start_date.year, fy.end_date.year):
                 for month, share in ((7, 55), (12, 40)):
                     first = date(year, month, 15)
+                    if first >= date(2027, 12, 1):
+                        continue  # aucun acompte en décembre 2027, quel que soit l'exercice (A19171)
                     if fy.start_date <= first <= fy.end_date and not any(r["code"] == "TVA_ACOMPTE" and r["date"] == str(first) for r in self.rows):
                         self.add("TVA_ACOMPTE", "3514-SD", f"Acompte de TVA de {'juillet' if month == 7 else 'décembre'} {year}", first, None,
                                  f"{share} % de la TVA de l'exercice précédent avant déduction de la TVA sur immobilisations ; aucun acompte sous 1 000 €", until=date(year, month, 24))

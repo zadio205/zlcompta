@@ -44,7 +44,7 @@ from .revision import (
     compute_detailed_tva_cadrage,
     get_revision_dossier,
 )
-from .tva import compute_vat, normal_vat_rate
+from .tva import compute_vat, normal_vat_rate, resolve_tva_period_bounds  # noqa: F401 (réexportée)
 
 
 def _ensure_acc(db: Session, company_id: int, number: str, label: str, category: str = "TIERS") -> None:
@@ -54,45 +54,6 @@ def _ensure_acc(db: Session, company_id: int, number: str, label: str, category:
         db.flush()
 
 
-def resolve_tva_period_bounds(fy: FiscalYear, period_code: str) -> Tuple[date, date, str]:
-    code = (period_code or "ANNUEL").strip().upper()
-    fy_start = fy.start_date
-    fy_end = fy.end_date
-    year = fy.millesime
-    if code == "ANNUEL":
-        return fy_start, fy_end, f"Exercice {year} (CA12 / Annuel)"
-    if code.startswith("M") and len(code) == 3 and code[1:].isdigit():
-        m = int(code[1:])
-        if 1 <= m <= 12:
-            if fy_start and fy_end and fy_start.month != 1:
-                target_year = fy_start.year if m >= fy_start.month else fy_end.year
-            else:
-                target_year = fy_start.year if fy_start else year
-            last_day = calendar.monthrange(target_year, m)[1]
-            d_start = date(target_year, m, 1)
-            d_end = date(target_year, m, last_day)
-            if fy_start and d_start < fy_start:
-                d_start = fy_start
-            if fy_end and d_end > fy_end:
-                d_end = fy_end
-            return d_start, d_end, f"Mois {m:02d}/{target_year} (CA3)"
-    if code in ("T1", "T2", "T3", "T4"):
-        q = int(code[1])
-        m_start = (q - 1) * 3 + 1
-        m_end = m_start + 2
-        if fy_start and fy_end and fy_start.month != 1:
-            target_year = fy_start.year if m_start >= fy_start.month else fy_end.year
-        else:
-            target_year = fy_start.year if fy_start else year
-        last_day = calendar.monthrange(target_year, m_end)[1]
-        d_start = date(target_year, m_start, 1)
-        d_end = date(target_year, m_end, last_day)
-        if fy_start and d_start < fy_start:
-            d_start = fy_start
-        if fy_end and d_end > fy_end:
-            d_end = fy_end
-        return d_start, d_end, f"Trimestre {q} {target_year} (CA3)"
-    raise HTTPException(status_code=400, detail=f"Code période TVA invalide : {period_code}")
 def compute_periodic_tva_cadrage(
     db: Session,
     company_id: int,

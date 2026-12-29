@@ -32,6 +32,7 @@ from ..services.edi.transmission_status import transmission_kind, transmission_l
 from ..services.imports_mass import preview_fec_bytes, reprise_dossier_from_fec
 from ..services.paf import append_audit_block
 from ..services.sie import list_tax_offices, tax_office
+from ..services.tva import vat_regime
 
 router = APIRouter(prefix="/api/companies", tags=["Dossiers & Millésimes"])
 
@@ -235,7 +236,7 @@ def get_cabinet_portfolio(db: Session = Depends(get_db)):
                 "legal_form": c.legal_form,
                 "tax_regime": c.tax_regime,
                 "tax_system": c.tax_system,
-                "tva_regime": c.tva_regime,
+                "tva_regime": vat_regime(c, active_fy) if active_fy else c.tva_regime,
                 "active_fy_id": active_fy.id if active_fy else None,
                 "active_millesime": active_fy.millesime if active_fy else None,
                 "fy_closed": bool(active_fy.is_closed) if active_fy else False,

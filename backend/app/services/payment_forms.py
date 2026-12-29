@@ -164,7 +164,7 @@ def ca12_form(vat: dict) -> dict:
 
 def vat_form(vat: dict) -> dict:
     """Cases et lignes de la déclaration du dossier, à partir du résultat de `compute_vat`."""
-    return (ca12_form if vat_is_annual(vat["company"]) else ca3_form)(vat)
+    return (ca12_form if vat_is_annual(vat["company"], vat["fiscal_year"]) else ca3_form)(vat)
 
 
 # Lignes du 2572 renumérotées d'une édition à l'autre, mêmes noms que dans `scripts/build_tax_payment_forms.py`

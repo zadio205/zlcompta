@@ -14,7 +14,7 @@ Saisissez le **SIREN (9 chiffres)** : dès le 9e chiffre, ZLCompta interroge l'A
 Complétez ensuite :
 
 - le **régime fiscal** (Réel Normal ou Réel Simplifié) et l'**imposition** (IS ou IR) ;
-- le **régime de TVA** (CA3 mensuelle, CA3 trimestrielle ou CA12 annuelle) ;
+- le **régime de TVA** (CA3 mensuelle, CA3 trimestrielle, ou CA12 pour les exercices ouverts avant 2027) ;
 - l'**exercice** (dates d'ouverture et de clôture).
 
 Le dossier est créé avec son plan comptable PCG, ses journaux et son premier exercice. Toutes les informations restent modifiables dans la [Fiche client](../../cabinet/fiche-client/).
