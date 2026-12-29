@@ -35,10 +35,13 @@ export const AccueilPage: React.FC<{ company: Company; onNavigate: (p: PageId) =
   }, [company.id])
   if (!data) return <>{notices}<Empty>Calcul du tableau de bord…</Empty></>
 
-  const { sales, quotes, unpaid, purchases, deals, tasks, claims_open, accountant } = data
+  const { sales, quotes, unpaid, purchases, deals, tasks, claims_open, accountant, e_invoicing } = data
   const todo: [string, PageId][] = []
   if (unpaid.late_count) todo.push([`${plural(unpaid.late_count, 'facture')} à relancer (${fmtEur(unpaid.late_ttc)})`, 'e_relances'])
   if (purchases.late_count) todo.push([`${plural(purchases.late_count, 'facture')} d’achat à payer en retard (${fmtEur(purchases.late_ttc)})`, 'e_achats'])
+  if (e_invoicing.stopped) todo.push(['Facture électronique arrêtée : reliez de nouveau votre compte Super PDP', 'e_facture_electronique'])
+  if (e_invoicing.to_fix) todo.push([`${plural(e_invoicing.to_fix, 'facture')} de vente refusée${e_invoicing.to_fix > 1 ? 's' : ''} ou non envoyée${e_invoicing.to_fix > 1 ? 's' : ''}`, 'e_facture_electronique'])
+  if (e_invoicing.to_handle) todo.push([`${plural(e_invoicing.to_handle, 'facture')} reçue${e_invoicing.to_handle > 1 ? 's' : ''} à traiter`, 'e_facture_electronique'])
   if (accountant.stopped) todo.push(['Envoi au comptable arrêté : demandez un nouveau code à votre cabinet', 'e_comptable'])
   if (accountant.to_fix) todo.push([`${plural(accountant.to_fix, 'facture')} à revoir pour votre comptable`, 'e_comptable'])
   if (quotes.expired_count) todo.push([`${plural(quotes.expired_count, 'devis', 'devis')} sans réponse, validité dépassée`, 'e_ventes'])

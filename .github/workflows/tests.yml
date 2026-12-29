@@ -73,6 +73,9 @@ jobs:
       # Envoi au comptable : l'application de l'entreprise et celle de son cabinet
       - run: npm run test:comptable
         working-directory: frontend
+      # Facture électronique : envoi, réception et statuts, face à une fausse plateforme
+      - run: npm run test:facture-electronique
+        working-directory: frontend
 
   dependances:
     name: Failles connues des dépendances

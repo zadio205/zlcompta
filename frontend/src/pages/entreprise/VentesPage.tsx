@@ -22,7 +22,7 @@ export const VentesPage: React.FC<{ company: Company; fy: FiscalYear; onRemind: 
 
   return (
     <div className="space-y-4">
-      <PageTitle title="Devis et factures" text={`Vos documents de l’exercice ${fy.millesime}. Une facture émise porte son numéro définitif et son Factur-X ; ZLCompta ne l’envoie pas au client.`}>
+      <PageTitle title="Devis et factures" text={`Vos documents de l’exercice ${fy.millesime}. Une facture émise porte son numéro définitif et son Factur-X. Pour l’envoyer au client, ouvrez « Facture électronique ».`}>
         <div role="tablist" className="inline-flex p-1 rounded-xl bg-[#eef3e8] dark:bg-forest-800 text-xs">
           {TABS.map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${tab === id ? 'bg-white dark:bg-forest-950 shadow-2xs' : 'text-[#5c7361] dark:text-slate-400'}`}>{label}</button>

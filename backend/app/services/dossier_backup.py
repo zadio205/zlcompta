@@ -116,6 +116,12 @@ DOSSIER_TABLES_SPEC: tuple[TableSpec, ...] = (
         fk_map={"third_party_id": "third_parties", "linked_entry_id": "journal_entries", "ged_document_id": "ged_documents"},
     ),
     TableSpec("cabinet_sendings", fk_map={"ged_document_id": "ged_documents", "facturx_invoice_id": "facturx_invoices"}),
+    TableSpec("electronic_addresses", fk_map={"third_party_id": "third_parties"}),
+    TableSpec(
+        "electronic_invoices",
+        fk_map={"facturx_invoice_id": "facturx_invoices", "purchase_invoice_id": "purchase_invoices", "ged_document_id": "ged_documents"},
+    ),
+    TableSpec("electronic_invoice_events", fk_map={"electronic_invoice_id": "electronic_invoices"}),
     TableSpec("crm_catalog_items"),
     TableSpec("crm_contacts", fk_map={"third_party_id": "third_parties"}),
     TableSpec("billing_subscriptions", fk_map={"third_party_id": "third_parties"}),

@@ -158,6 +158,12 @@ _TRIGGERS = (
     UPDATE cabinet_sendings SET ged_document_id = NULL WHERE ged_document_id = OLD.id; END""",
     """CREATE TRIGGER IF NOT EXISTS trg_facturx_deleted_sendings AFTER DELETE ON facturx_invoices BEGIN
     UPDATE cabinet_sendings SET facturx_invoice_id = NULL WHERE facturx_invoice_id = OLD.id; END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_ged_deleted_e_invoices AFTER DELETE ON ged_documents BEGIN
+    UPDATE electronic_invoices SET ged_document_id = NULL WHERE ged_document_id = OLD.id; END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_facturx_deleted_e_invoices AFTER DELETE ON facturx_invoices BEGIN
+    UPDATE electronic_invoices SET facturx_invoice_id = NULL WHERE facturx_invoice_id = OLD.id; END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_purchase_deleted_e_invoices AFTER DELETE ON purchase_invoices BEGIN
+    UPDATE electronic_invoices SET purchase_invoice_id = NULL, handled = 0 WHERE purchase_invoice_id = OLD.id; END""",
     """CREATE TRIGGER IF NOT EXISTS trg_ged_deleted_client_links AFTER DELETE ON ged_documents BEGIN
     UPDATE client_deposits SET ged_document_id = NULL WHERE ged_document_id = OLD.id;
     DELETE FROM shared_documents WHERE ged_document_id = OLD.id; END""",

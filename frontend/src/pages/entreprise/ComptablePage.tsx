@@ -165,7 +165,7 @@ export const ComptablePage: React.FC<{ company: Company; onNavigate: (p: PageId)
                 <button type="button" onClick={() => onNavigate('e_achats')} className={secondary}>Voir les factures d’achat</button>
               </p>
             )}
-            {state.credit_notes > 0 && <p>{plural(state.credit_notes, 'avoir')} de vente sur la période : ZLCompta n’en fait pas encore de PDF. Prévenez votre cabinet vous-même.</p>}
+            {state.credit_notes > 0 && <p>{plural(state.credit_notes, 'avoir')} de vente sans PDF sur la période : prévenez votre cabinet vous-même.</p>}
           </section>
 
           <section className={`${card} p-4 min-w-0`}>

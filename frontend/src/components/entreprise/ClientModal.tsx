@@ -6,6 +6,7 @@ import { Actions, Field, field, Modal, secondary, TextField, useAction } from '.
 
 const EMPTY: ClientInput = {
   name: '', siren: '', tva_intracom: '', address: '', postal_code: '', city: '', country: 'France', email: '', phone: '', payment_terms_days: 30, status: 'ACTIF', notes: '',
+  consumer: false, electronic_address: '',
 }
 
 export const ClientModal: React.FC<{ companyId: number; client?: Client; onClose: () => void; onSaved: (c: Client) => void }> = ({ companyId, client, onClose, onSaved }) => {
@@ -35,10 +36,17 @@ export const ClientModal: React.FC<{ companyId: number; client?: Client; onClose
         {notices}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <TextField label="Nom ou raison sociale" required maxLength={150} value={f.name} onChange={(name) => set({ name })} className="sm:col-span-2" />
-          <TextField label="SIREN (vide pour un particulier)" inputMode="numeric" value={f.siren} onChange={(siren) => set({ siren })} />
-          <div className="flex items-end">
-            <button type="button" disabled={busy || !(f.siren.trim() || f.name.trim())} onClick={complete} className={secondary}><Search className="w-3.5 h-3.5" /> Compléter avec l’annuaire</button>
-          </div>
+          <label className="sm:col-span-2 inline-flex items-center gap-2">
+            <input type="checkbox" checked={f.consumer} onChange={(e) => set(e.target.checked ? { consumer: true, siren: '', tva_intracom: '', electronic_address: '' } : { consumer: false })} /> Particulier
+          </label>
+          {!f.consumer && (
+            <>
+              <TextField label="SIREN" inputMode="numeric" value={f.siren} onChange={(siren) => set({ siren })} />
+              <div className="flex items-end">
+                <button type="button" disabled={busy || !(f.siren.trim() || f.name.trim())} onClick={complete} className={secondary}><Search className="w-3.5 h-3.5" /> Compléter avec l’annuaire</button>
+              </div>
+            </>
+          )}
           <TextField label="E-mail" type="email" value={f.email} onChange={(email) => set({ email })} />
           <TextField label="Téléphone" type="tel" value={f.phone} onChange={(phone) => set({ phone })} />
           <TextField label="Adresse" value={f.address} onChange={(address) => set({ address })} className="sm:col-span-2" />
@@ -46,6 +54,9 @@ export const ClientModal: React.FC<{ companyId: number; client?: Client; onClose
           <TextField label="Ville" value={f.city} onChange={(city) => set({ city })} />
           <TextField label="Pays (France, ou deux lettres : BE, DE…)" value={f.country} onChange={(country) => set({ country })} />
           <TextField label="Délai de règlement (jours)" type="number" min={0} max={120} value={String(f.payment_terms_days)} onChange={(v) => set({ payment_terms_days: Number(v) })} />
+          {!f.consumer && (
+            <TextField label="Adresse de facturation électronique (vide : son SIREN)" value={f.electronic_address} onChange={(v) => set({ electronic_address: v.trim() })} pattern="[0-9]{9}(_[A-Za-z0-9_]+)?" title="Le SIREN, suivi au besoin de _ et d’un code" maxLength={110} className="sm:col-span-2" />
+          )}
           {client && (
             <Field label="État de la fiche" className="sm:col-span-2">
               {(id) => (

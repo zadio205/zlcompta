@@ -369,8 +369,8 @@ class FacturXCreateRequest(ApiModel):
     amount_ht: float = 0.0
     tva_rate: float = 20.0
     lines: List[InvoiceLineIn] = Field(default_factory=list, max_length=500)
-    kind: Literal["FACTURE", "ACOMPTE", "SOLDE"] = "FACTURE"
-    previous_invoices: List[PreviousInvoice] = Field(default_factory=list)  # acomptes déduits d'une facture de solde
+    kind: Literal["FACTURE", "ACOMPTE", "SOLDE", "AVOIR", "AVOIR_ACOMPTE"] = "FACTURE"
+    previous_invoices: List[PreviousInvoice] = Field(default_factory=list)  # acomptes déduits d'un solde, ou facture qu'annule un avoir
     period_start: Optional[date] = None  # période couverte par une facture d'abonnement
     period_end: Optional[date] = None
     tva_exemption_reason: str = ""  # obligatoire sans TVA : article du CGI ou motif

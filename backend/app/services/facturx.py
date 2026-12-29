@@ -2,7 +2,7 @@
 Moteur Factur-X (EN 16931 / Cross Industry Invoice UN/CEFACT XML) & Réforme 2026 :
 - Génération XML CII conforme EN 16931
 - Import XML Factur-X entrant : écriture en brouillard, à vérifier avant validation (lecture dans cii.py)
-- Suivi du cycle de vie, saisi à la main : aucune plateforme agréée n'est raccordée, rien n'est transmis d'ici
+- Suivi du cycle de vie, saisi à la main. Rien n'est transmis d'ici : la version entreprise envoie par `e_invoicing.py`
 """
 import logging
 import re
@@ -11,6 +11,7 @@ from typing import List, Optional
 from xml.sax.saxutils import escape
 from facturx import xml_check_xsd
 from fastapi import HTTPException
+from lxml import etree
 from sqlalchemy.orm import Session
 from ..database import take_write_lock
 from ..models import Company, FacturXInvoice, FiscalYear, JournalEntry, SupplierOcrRule, ThirdParty
@@ -25,7 +26,8 @@ logger = logging.getLogger("zlcompta.facturx")
 
 
 _GUIDELINE = "urn:cen.eu:en16931:2017"
-_TYPE_CODES = {"FACTURE": "380", "ACOMPTE": "386", "SOLDE": "380"}
+_TYPE_CODES = {"FACTURE": "380", "ACOMPTE": "386", "SOLDE": "380", "AVOIR": "381", "AVOIR_ACOMPTE": "503"}
+_CREDIT_NOTES = ("AVOIR", "AVOIR_ACOMPTE")
 # Cadre de facturation français (BT-23) : biens, services ou mixte, puis 1 pour une facture, 4 après acompte
 _PROCESS = {"BIENS": "B", "SERVICES": "S", "MIXTE": "M"}
 _VAT_POINT = {"SERVICES": "72", "BIENS": "29"}  # exigibilité : encaissement, livraison
@@ -198,7 +200,7 @@ def build_facturx_cii_xml(company: Company, req: FacturXCreateRequest, lines: Li
     reason = _exemption_reason(company, req, breakdown)
     amount_ht, amount_tva, amount_ttc = totals(breakdown)
     vat_point = "5" if req.tva_on_debits else _VAT_POINT.get(req.operation_category, "")
-    if req.kind == "ACOMPTE" and not req.tva_on_debits:
+    if req.kind in ("ACOMPTE", "AVOIR_ACOMPTE") and not req.tva_on_debits:
         vat_point = _VAT_POINT["SERVICES"]  # depuis 2023, la TVA d'un acompte est due à son encaissement, même pour des biens
     process = _PROCESS.get(req.operation_category, "") if req.direction == "SORTANTE" else ""
     process_xml = (
@@ -225,7 +227,7 @@ def build_facturx_cii_xml(company: Company, req: FacturXCreateRequest, lines: Li
         "<ram:ApplicableHeaderTradeDelivery><ram:ActualDeliverySupplyChainEvent><ram:OccurrenceDateTime>"
         f'<udt:DateTimeString format="102">{(req.delivery_date or req.issue_date).strftime("%Y%m%d")}</udt:DateTimeString>'
         "</ram:OccurrenceDateTime></ram:ActualDeliverySupplyChainEvent></ram:ApplicableHeaderTradeDelivery>"
-        if (req.direction == "SORTANTE" and not period_xml and req.kind != "ACOMPTE") or req.delivery_date
+        if (req.direction == "SORTANTE" and not period_xml and req.kind in ("FACTURE", "SOLDE")) or req.delivery_date
         else "<ram:ApplicableHeaderTradeDelivery/>"
     )
 
@@ -271,6 +273,43 @@ def build_facturx_cii_xml(company: Company, req: FacturXCreateRequest, lines: Li
 </rsm:CrossIndustryInvoice>"""
 
 
+def addressed_xml(xml: str, *, seller: str, buyer: tuple[str, str], buyer_siren: str = "", consumer: bool = False) -> str:
+    """
+    La même facture, prête pour une plateforme agréée : adresses électroniques du vendeur (BT-34) et du client (BT-49),
+    SIREN du client s'il manquait à l'émission, et mention B2C pour un particulier. Aucune autre information ne change.
+    """
+    root = etree.fromstring(xml.encode("utf-8"))
+    ram = root.nsmap["ram"]
+
+    def add(parent, name: str, text: str = "", **attributes):
+        child = etree.SubElement(parent, f"{{{ram}}}{name}", attributes)
+        child.text = text or None
+        return child
+
+    for tag, (scheme, address) in (("SellerTradeParty", ("0225", seller)), ("BuyerTradeParty", buyer)):
+        party = root.find(f".//{{{ram}}}{tag}")
+        for old in party.findall(f"{{{ram}}}URIUniversalCommunication"):
+            party.remove(old)
+        holder = add(party, "URIUniversalCommunication")
+        add(holder, "URIID", address, schemeID=scheme)
+        party.find(f"{{{ram}}}PostalTradeAddress").addnext(holder)
+        if tag == "BuyerTradeParty" and buyer_siren and party.find(f"{{{ram}}}SpecifiedLegalOrganization") is None:
+            organization = add(party, "SpecifiedLegalOrganization")
+            add(organization, "ID", buyer_siren, schemeID="0002")
+            party.find(f"{{{ram}}}Name").addnext(organization)
+            add(add(party, "SpecifiedTaxRegistration"), "ID", _french_vat_id(buyer_siren), schemeID="VA")
+    document = next(el for el in root if etree.QName(el).localname == "ExchangedDocument")
+    for note in document.findall(f"{{{ram}}}IncludedNote"):
+        if note.findtext(f"{{{ram}}}SubjectCode") == "BAR":
+            document.remove(note)
+    if consumer:
+        note = add(document, "IncludedNote")
+        add(note, "Content", "B2C")
+        add(note, "SubjectCode", "BAR")
+    xml_check_xsd(etree.tostring(root), flavor="factur-x", level="en16931")
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n{etree.tostring(root, encoding="unicode")}'
+
+
 def _split_address(address: str, postal_code: str, city: str) -> tuple[str, str, str]:
     """« 8 rue Mercière, 69002 Lyon » saisi sur une seule ligne : le code postal et la ville y sont déjà."""
     address, postal_code, city = (address or "").strip(), (postal_code or "").strip(), (city or "").strip()
@@ -297,6 +336,8 @@ def _checked_request(db: Session, company: Company, req: FacturXCreateRequest, l
         raise InvalidInvoice("sens ou profil inconnu.")
     if req.period_start and req.period_end and req.period_end < req.period_start:
         raise InvalidInvoice("la fin de la période précède son début.")
+    if req.kind in _CREDIT_NOTES and (req.auto_book or len(req.previous_invoices) != 1):
+        raise InvalidInvoice("un avoir s'établit depuis la facture qu'il annule.")
     if req.due_date < req.issue_date:
         raise InvalidInvoice("l'échéance précède la date de facture.")
     siren = check_siren(req.counterparty_siren[:9]) if req.counterparty_siren.strip() else ""
@@ -378,6 +419,7 @@ def create_facturx_invoice(db: Session, company_id: int, req: FacturXCreateReque
         raise InvalidInvoice("le fichier produit ne respecte pas le schéma officiel. Rien n'a été enregistré.") from None
 
     linked_entry_id = _book_invoice(db, company_id, req, lines, breakdown, amount_ttc).id if req.auto_book else None
+    sign = -1 if req.kind in _CREDIT_NOTES else 1  # dans la liste des factures, un avoir est négatif
 
     inv = FacturXInvoice(
         company_id=company_id,
@@ -390,10 +432,10 @@ def create_facturx_invoice(db: Session, company_id: int, req: FacturXCreateReque
         counterparty_siren=req.counterparty_siren,
         operation_category=req.operation_category,
         tva_on_debits=req.tva_on_debits,
-        amount_ht=amount_ht,
+        amount_ht=sign * amount_ht,
         tva_rate=display_rate(breakdown),
-        amount_tva=amount_tva,
-        amount_ttc=amount_ttc,
+        amount_tva=sign * amount_tva,
+        amount_ttc=sign * amount_ttc,
         profile=req.profile,
         lifecycle_status="EMISE" if req.direction == "SORTANTE" else "RECUE",
         e_reporting_required=req.e_reporting_required,

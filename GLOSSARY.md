@@ -50,6 +50,18 @@ _Avoid_: Dépense, facture fournisseur, achat à régler
 Le départ automatique des **Factures d'achat** et des factures de vente vers l'espace client du cabinet, une fois l'entreprise reliée par un code et d'accord. Le cabinet accepte ou refuse chaque facture.
 _Avoid_: Synchronisation, export, partage
 
+**Plateforme agréée**:
+L'intermédiaire immatriculé par l'État qui achemine les factures électroniques entre entreprises et déclare leurs données. La **Version entreprise** utilise Super PDP, avec le compte de l'entreprise.
+_Avoid_: PDP, portail, partenaire
+
+**Refus**:
+La réponse définitive d'un acheteur à une facture reçue, pour l'un des motifs admis par la norme. La facture s'annule par un avoir.
+_Avoid_: Rejet (décidé par une plateforme : la facture n'est pas arrivée)
+
+**Litige**:
+Un désaccord sur le contenu d'une facture reçue (prix, quantité, livraison), qui reste à régler sans l'annuler.
+_Avoid_: Refus, contestation
+
 ## Saisie & Intangibilité
 
 **Pièce Justificative**:

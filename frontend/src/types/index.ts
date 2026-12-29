@@ -711,6 +711,7 @@ export type PageId =
   | 'e_achats'
   | 'e_fiche'
   | 'e_comptable'
+  | 'e_facture_electronique'
 
 export interface TimeEntry {
   id: number

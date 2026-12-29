@@ -87,7 +87,7 @@ try {
   await step('Le menu se limite aux ventes et aux achats', async () => {
     const labels = await menu.locator('nav button').evaluateAll((all) => all.map((b) => b.getAttribute('aria-label')))
     assert.deepEqual(labels, [
-      'Tableau de bord', 'Affaires', 'Clients', 'Agenda et tâches', 'Service après-vente',
+      'Tableau de bord', 'Facture électronique', 'Affaires', 'Clients', 'Agenda et tâches', 'Service après-vente',
       'Devis et factures', 'Catalogue', 'Relances', 'Factures d’achat', 'Mon comptable', 'Mon entreprise',
     ])
     assert.equal(await page.getByRole('button', { name: 'Nouveau dossier' }).count(), 0)
@@ -393,7 +393,7 @@ try {
     await page.setViewportSize({ width: 375, height: 800 })
     await page.reload({ waitUntil: 'networkidle' })
     assert.equal(await main.getByText(/ancienne version de ZLCompta/).count(), 0, 'alerte de cabinet affichée')
-    for (const label of ['Tableau de bord', 'Affaires', 'Clients', 'Agenda et tâches', 'Service après-vente', 'Devis et factures', 'Catalogue', 'Relances', 'Factures d’achat', 'Mon comptable', 'Mon entreprise']) {
+    for (const label of ['Tableau de bord', 'Facture électronique', 'Affaires', 'Clients', 'Agenda et tâches', 'Service après-vente', 'Devis et factures', 'Catalogue', 'Relances', 'Factures d’achat', 'Mon comptable', 'Mon entreprise']) {
       await page.getByRole('button', { name: 'Ouvrir le menu' }).click()
       await show(label)
       const [content, shown] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth])

@@ -18,7 +18,7 @@ Pour un client enregistré, un acompte ou un abonnement, passez par [Tiers, Fact
 Sur une vente, la désignation et les deux adresses sont obligatoires. Celle du vendeur vient de la fiche du dossier. ZLCompta ajoute les mentions légales au PDF et au XML : forme juridique, capital, RCS, nature de l'opération, pénalités de retard, indemnité de 40 €, escompte. Vous pouvez remplacer le texte des pénalités et de l'escompte. Les factures déjà enregistrées gardent leur contenu.
 
 :::caution
-ZLCompta ne transmet pas la facture. Envoyez-la à votre client ou déposez-la sur votre plateforme agréée.
+Dans la version cabinet, ZLCompta ne transmet pas la facture. Envoyez-la à votre client ou déposez-la sur votre plateforme agréée. La version entreprise, elle, [envoie par Super PDP](../../entreprise/facture-electronique/).
 :::
 
 ## Importer une facture reçue

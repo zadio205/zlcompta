@@ -58,6 +58,7 @@ const VentesPage = lazy(() => import('./pages/entreprise/VentesPage').then((m) =
 const CataloguePage = lazy(() => import('./pages/entreprise/CataloguePage').then((m) => ({ default: m.CataloguePage })))
 const RelancesPage = lazy(() => import('./pages/entreprise/RelancesPage').then((m) => ({ default: m.RelancesPage })))
 const AchatsPage = lazy(() => import('./pages/entreprise/AchatsPage').then((m) => ({ default: m.AchatsPage })))
+const FactureElectroniquePage = lazy(() => import('./pages/entreprise/FactureElectroniquePage').then((m) => ({ default: m.FactureElectroniquePage })))
 const ComptablePage = lazy(() => import('./pages/entreprise/ComptablePage').then((m) => ({ default: m.ComptablePage })))
 const MonEntreprisePage = lazy(() => import('./pages/entreprise/MonEntreprisePage').then((m) => ({ default: m.MonEntreprisePage })))
 
@@ -418,6 +419,7 @@ export function App({ session }: { session: ServerSession | null }) {
                 {activePage === 'e_catalogue' && <CataloguePage company={selectedCompany} />}
                 {activePage === 'e_relances' && <RelancesPage company={selectedCompany} />}
                 {activePage === 'e_achats' && <AchatsPage company={selectedCompany} />}
+                {activePage === 'e_facture_electronique' && <FactureElectroniquePage company={selectedCompany} onNavigate={setActivePage} />}
                 {activePage === 'e_comptable' && <ComptablePage company={selectedCompany} onNavigate={setActivePage} />}
                 {activePage === 'e_fiche' && <MonEntreprisePage company={selectedCompany} onSaved={() => loadCompanies(selectedCompany.id)} />}
                 {activePage === 'facturx' && <FacturXPage key={selectedCompany.id} company={selectedCompany} fy={selectedFy} />}

@@ -15,7 +15,8 @@
     "test:portail": "node tests/portail.mjs",
     "test:code": "node tests/code-client.mjs",
     "test:entreprise": "node tests/entreprise.mjs",
-    "test:comptable": "node tests/comptable.mjs"
+    "test:comptable": "node tests/comptable.mjs",
+    "test:facture-electronique": "node tests/facture-electronique.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

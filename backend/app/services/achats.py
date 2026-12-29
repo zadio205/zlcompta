@@ -170,6 +170,10 @@ def _find(db: Session, company_id: int, purchase_id: int) -> PurchaseInvoice:
     return purchase
 
 
+def purchase_out(db: Session, company_id: int, purchase_id: int) -> dict:
+    return _out(db, [_find(db, company_id, purchase_id)])[0]
+
+
 # --- Saisie ---
 def _refuse_duplicate(db: Session, company_id: int, supplier: ThirdParty, number: str, purchase_id: int = 0) -> None:
     twins = db.query(PurchaseInvoice.number).filter(
@@ -332,6 +336,14 @@ def _recognised(known: List[ThirdParty], read: dict) -> Optional[ThirdParty]:
     return next((s for s in known if _norm(s.name) in names and not (s.siren and read["siren"])), None)
 
 
+def link_file(db: Session, company_id: int, purchase_id: int, file: GedDocument) -> None:
+    """Rattache à la facture une pièce déjà gardée avec celles du dossier. Sans commit."""
+    purchase = _find(db, company_id, purchase_id)
+    file.linked_entry_id = purchase.linked_entry_id
+    file.status = "COMPTABILISE" if purchase.linked_entry_id else "A_TRAITER"
+    purchase.ged_document_id = file.id
+
+
 def attach_file(db: Session, company_id: int, purchase_id: int, filename: str, content: bytes) -> dict:
     """Garde la facture reçue avec les pièces du dossier, déjà rattachée à son écriture. Elle remplace la précédente."""
     kind = _file_kind(content)
@@ -342,9 +354,7 @@ def attach_file(db: Session, company_id: int, purchase_id: int, filename: str, c
         raise HTTPException(status_code=409, detail="L'écriture de cette facture est validée : sa pièce ne se remplace plus.")
     year = db.query(FiscalYear).filter(FiscalYear.company_id == company_id, FiscalYear.start_date <= purchase.issue_date, FiscalYear.end_date >= purchase.issue_date).first()
     file = save_ged_document(db, company_id, year.id if year else None, "ANNUEL", "ACHATS", filename, kind, content, run_ocr=False)
-    file.linked_entry_id = purchase.linked_entry_id
-    file.status = "COMPTABILISE" if entry is not None else "A_TRAITER"
-    purchase.ged_document_id = file.id
+    link_file(db, company_id, purchase_id, file)
     db.commit()
     if former is not None:
         delete_ged_document(db, former)

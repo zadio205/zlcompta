@@ -64,6 +64,9 @@ class ClientIn(ApiModel):
     payment_terms_days: int = Field(default=30, ge=0, le=120)
     status: Literal["ACTIF", "BLOQUE", "ARCHIVE"] = "ACTIF"
     notes: str = Field(default="", max_length=5000)
+    consumer: bool = False
+    # SIREN, SIREN_SUFFIXE, SIREN_SIRET ou SIREN_SIRET_CODE
+    electronic_address: str = Field(default="", pattern=r"^(\d{9}(_[A-Za-z0-9_]{1,100})?)?$")
 
 
 class ContactIn(ApiModel):
