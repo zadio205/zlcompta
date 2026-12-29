@@ -554,7 +554,7 @@ def compute_plaquette_legal_bundle(
         "effectif": effectif,
         # Totaux des tableaux, en nombres : la relecture les compare au bilan et au compte de résultat
         "totaux": {
-            "immobilisations": immo_tot_b, "amortissements": amort_tot, "capitaux_propres": tot_cp_n, "dettes": tot_dettes_echeances,
+            "immobilisations": immo_tot_b, "variation_amortissements": round(amort_tot - amort_inc_n1 - amort_cor_n1, 2), "capitaux_propres": tot_cp_n, "dettes": tot_dettes_echeances,
             "chiffre_affaires": round(ca_march + ca_biens + ca_serv + ca_annex, 2), "dettes_echeance_a_preciser": det_fin_open,
         },
     }

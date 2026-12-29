@@ -92,7 +92,11 @@ def review_annex(db: Session, company_id: int, fiscal_year_id: int) -> dict:
     sold = [a.name for a in assets if a.disposal_date and fy.start_date <= a.disposal_date <= fy.end_date]
     if sold:
         point("SORTIES_D_IMMOBILISATIONS", "Le tableau 3.1 montre la variation nette : séparez les acquisitions des sorties.", biens=sold)
-    uneven = [a.name for a in assets if a.is_active and (a.method or "LINEAIRE") != "LINEAIRE"]
+    uneven = [a.name for a in assets if a.is_active and a.method == "DEGRESSIF"]
+    # Une sortie reprend des amortissements sans dotation : la comparaison ne vaut que sans sortie
+    if not sold and abs(totals["variation_amortissements"] - income["dotations_amortissements"]) >= 1:
+        point("DOTATIONS_NON_CONCORDANTES", "Tableau 3.2 : la hausse des amortissements cumulés n'est pas la dotation passée en charge.",
+              variation_des_cumuls=totals["variation_amortissements"], dotations_en_charge=income["dotations_amortissements"])
     if uneven:
         point("AMORTISSEMENT_NON_LINEAIRE", "La note 2.2 annonce un amortissement linéaire, ces biens suivent un autre mode.", biens=uneven)
     if booked("109") > 0 or booked("1011") < 0:

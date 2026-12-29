@@ -43,6 +43,7 @@ Chaque point de `points_a_regler` se règle à la source :
 | `EFFECTIF` | demander l'effectif moyen, puis `enregistrer_retraitements_fiscaux(effectif_moyen=…)` avec sa source |
 | `ECHEANCES_A_PRECISER` | importer le tableau de la banque ou corriger le 164 ; demander l'échéance des comptes courants d'associés |
 | `CREDIT_BAIL_SANS_CONTRAT` | créer le contrat dans ZLCompta |
+| `DOTATIONS_NON_CONCORDANTES` | passer les dotations manquantes ou corriger les à-nouveaux des comptes 28 (skill immobilisations) |
 | `ASSOCIES` | compléter la fiche du dossier |
 | `SORTIES_D_IMMOBILISATIONS` | donner acquisitions et sorties séparément au cabinet |
 | `AMORTISSEMENT_NON_LINEAIRE`, `CAPITAL_NON_LIBERE` | la phrase imprimée est fausse pour ce dossier |

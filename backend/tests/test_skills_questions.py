@@ -254,7 +254,7 @@ def test_annex_totals_agree_with_the_balance_sheet(mcp):
 def test_annex_lists_what_the_accountant_must_confirm(mcp):
     """Des phrases types sont imprimées d'office : elles sont rendues à part, et celles que le dossier contredit deviennent un point à régler."""
     from app.database import SessionLocal
-    from app.models import TaxFormAdjustment
+    from app.models import FixedAsset, TaxFormAdjustment
     s = mcp
 
     def headcount(n):
@@ -264,9 +264,18 @@ def test_annex_lists_what_the_accountant_must_confirm(mcp):
 
     annex = _annex(s)
     assert {a["note"] for a in annex["affirmations_a_confirmer"]} == {"1.2", "2.2", "5", "8.2", "8.3", "8.4"}
-    # Le parc Mac Studio du dossier est en dégressif, la note 2.2 imprime « linéaire »
-    assert _points(annex)["AMORTISSEMENT_NON_LINEAIRE"]["biens"] == ["Serveurs & Postes de travail Mac Studio"]
-    assert "EFFECTIF" not in _points(annex)
+    # Le parc Mac Studio est en dérogatoire : linéaire en comptabilité, l'écart fiscal est au 145. La note 2.2 reste donc vraie.
+    assert not {"EFFECTIF", "AMORTISSEMENT_NON_LINEAIRE"} & set(_points(annex))
+    # Tableau 3.2 : 28 500 € de hausse des cumuls (8 000 + 20 500), aucune dotation passée en charge
+    gap = _points(annex)["DOTATIONS_NON_CONCORDANTES"]
+    assert (gap["variation_des_cumuls"], gap["dotations_en_charge"]) == (28500.0, 0.0)
+    with SessionLocal() as db:
+        asset = db.query(FixedAsset).filter(FixedAsset.company_id == s.cid, FixedAsset.name.like("Mobilier%")).one()
+        asset.method = "DEGRESSIF"
+        db.commit()
+        assert _points(_annex(s))["AMORTISSEMENT_NON_LINEAIRE"]["biens"] == [asset.name]
+        asset.method = "LINEAIRE"
+        db.commit()
     headcount(0)
     try:
         assert "EFFECTIF" in _points(_annex(s))
