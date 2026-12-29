@@ -19,6 +19,7 @@ import {
   CartesianGrid,
 } from 'recharts'
 import { api, fmtEur } from '../api/client'
+import { DossierCharts } from '../components/DossierCharts'
 import { Company, FiscalYear, PageId } from '../types'
 
 interface Props {
@@ -116,6 +117,8 @@ export const DashboardPage: React.FC<Props> = ({ company, fy, onNavigate }) => {
           icon={<RefreshCw className="w-4 h-4 text-pistache-700 dark:text-pistache-400" />}
         />
       </div>
+
+      <DossierCharts stmts={stmts} />
 
       {/* Main Grid: Predictive Cashflow + Innovation Signals */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

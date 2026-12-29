@@ -33,6 +33,7 @@ from ..services.imports_mass import preview_fec_bytes, reprise_dossier_from_fec
 from ..services.paf import append_audit_block
 from ..services.sie import list_tax_offices, tax_office
 from ..services.tva import vat_regime
+from ..services.usage import refuse_second_company
 
 router = APIRouter(prefix="/api/companies", tags=["Dossiers & Millésimes"])
 
@@ -358,6 +359,7 @@ def archive_company(company_id: int, db: Session = Depends(get_db)):
 @router.post("/{company_id}/unarchive", response_model=CompanyOut)
 def unarchive_company(company_id: int, db: Session = Depends(get_db)):
     require_expert_comptable("Désarchivage d'un dossier")
+    refuse_second_company(db)
     return set_archived(db, company_id, False)
 
 
@@ -454,6 +456,7 @@ def update_company_profile(company_id: int, payload: CompanyUpdate, db: Session 
 
 @router.post("", response_model=CompanyOut)
 def create_company(payload: CompanyCreate, db: Session = Depends(get_db)):
+    refuse_second_company(db)
     payload.siren = check_siren(payload.siren)
     refuse_hidden_siren(db, payload.siren)
     existing = db.query(Company).filter(Company.siren == payload.siren).first()

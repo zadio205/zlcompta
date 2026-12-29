@@ -16,7 +16,7 @@ La documentation vit dans le dossier `website/` du dépôt, à côté du code. E
 | Numéro de version (en haut de chaque page) | Dernière GitHub Release publiée (repli : `frontend/package.json`) |
 | [Nouveautés](../nouveautes/) | Notes des GitHub Releases |
 | [Connecteur IA (MCP)](../../ia/connecteur-mcp/) | `docs/MCP.md` |
-| [Référence des outils MCP](../../ia/outils-mcp/) | `backend/app/mcp_server/tools.py` |
+| [Référence des outils MCP](../../ia/outils-mcp/) | `backend/app/mcp_server/tools.py` et `tools_entreprise.py` |
 | [API REST](../api/) | Schéma OpenAPI de FastAPI |
 | [Glossaire](../../concepts/glossaire/) | `GLOSSARY.md` |
 

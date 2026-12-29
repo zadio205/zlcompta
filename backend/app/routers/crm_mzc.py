@@ -20,6 +20,7 @@ from ..models import (
     CrmAutomationRule,
     CrmOpportunity,
     CrmOpportunityHistory,
+    CrmOpportunityQuote,
     CrmPipelineStage,
     CrmProposition,
     CrmProspect,
@@ -335,11 +336,9 @@ def api_delete_prospect(company_id: int, prospect_id: int, db: Session = Depends
     p = db.query(CrmProspect).filter(CrmProspect.id == prospect_id, CrmProspect.company_id == company_id).first()
     if not p:
         raise HTTPException(status_code=404, detail="Prospect introuvable.")
-    db.query(CrmOpportunityHistory).filter(
-        CrmOpportunityHistory.opportunity_id.in_(
-            [o.id for o in db.query(CrmOpportunity).filter(CrmOpportunity.prospect_id == prospect_id).all()] or [-1]
-        )
-    ).delete(synchronize_session=False)
+    owned = [i for (i,) in db.query(CrmOpportunity.id).filter(CrmOpportunity.prospect_id == prospect_id)]
+    for attached in (CrmOpportunityHistory, CrmOpportunityQuote):
+        db.query(attached).filter(attached.opportunity_id.in_(owned)).delete(synchronize_session=False)
     db.query(CrmOpportunity).filter(CrmOpportunity.prospect_id == prospect_id).delete()
     db.query(CrmActivity).filter(CrmActivity.prospect_id == prospect_id).delete()
     db.query(CrmTask).filter(CrmTask.prospect_id == prospect_id).delete()
@@ -546,6 +545,7 @@ def api_delete_opportunity(company_id: int, opp_id: int, db: Session = Depends(g
     if not o:
         raise HTTPException(status_code=404, detail="Opportunité introuvable.")
     db.query(CrmOpportunityHistory).filter(CrmOpportunityHistory.opportunity_id == opp_id).delete()
+    db.query(CrmOpportunityQuote).filter(CrmOpportunityQuote.opportunity_id == opp_id).delete()
     db.delete(o)
     db.commit()
     return {"status": "deleted"}

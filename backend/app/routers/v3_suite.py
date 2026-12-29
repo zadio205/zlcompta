@@ -9,7 +9,6 @@ Router unifié ZLCompta v3 — Tous les 6 packs du benchmark :
 """
 import json
 import mimetypes
-import shutil
 from datetime import date, datetime
 from pathlib import Path
 from typing import List, Optional
@@ -22,7 +21,6 @@ from ..auth.context import current_user, require_expert_comptable
 from ..database import get_db
 from ..models import (
     AnalyticAllocation,
-    BillingSubscription,
     BudgetLine,
     CommercialDoc,
     Company,
@@ -37,6 +35,7 @@ from ..models import (
     ThirdParty,
 )
 from ..schemas import ApiModel, InvoiceLineIn
+from ..services.crm_entreprise import delete_party, win_deal_of_quote
 from ..services.crm_billing import (
     compute_aged_balance,
     convert_quote_to_invoice,
@@ -47,7 +46,7 @@ from ..services.crm_billing import (
     serialize_documents,
 )
 from ..services.ged_ocr import (
-    GED_DIR,
+    delete_ged_document,
     audit_and_fix_ged_directions,
     book_ged_documents_batch,
     compute_company_ged_duplicates_map,
@@ -56,7 +55,7 @@ from ..services.ged_ocr import (
     save_ged_document,
     upsert_supplier_ocr_rule,
 )
-from ..services.storage import get_dossier_previews_dir, resolve_ged_path
+from ..services.storage import resolve_ged_path
 from ..services.ocr_engine import (
     _FALSE_INVOICE_WORDS,
     extract_invoice_number_from_text,
@@ -573,21 +572,6 @@ class GedFixDirectionsReq(ApiModel):
     doc_ids: Optional[List[int]] = None
 
 
-def _delete_ged_doc_row_and_files(db: Session, doc: GedDocument) -> None:
-    doc_id = doc.id
-    company_id = doc.company_id
-    p = resolve_ged_path(doc.file_path, company_id)
-    db.delete(doc)
-    db.commit()
-    if p and p.exists():
-        try:
-            p.unlink()
-        except OSError:
-            pass
-    shutil.rmtree(get_dossier_previews_dir(company_id, doc_id), ignore_errors=True)
-    shutil.rmtree(GED_DIR / "_previews" / f"doc_{doc_id}", ignore_errors=True)
-
-
 def _compute_doc_direction_info(
     d: GedDocument,
     ocr_data: dict,
@@ -939,7 +923,7 @@ def api_delete_ged(
         actor_name=x_zl_actor,
         actor_role=(x_zl_role or "EXPERT_COMPTABLE").strip(),
     )
-    _delete_ged_doc_row_and_files(db, doc)
+    delete_ged_document(db, doc)
     return {"deleted": True, "id": doc_id}
 
 
@@ -982,7 +966,7 @@ def api_ged_duplicate_decision(
             reference=f"GED-{doc.id}",
             payload={"doc_id": doc.id, "filename": doc.filename},
         )
-        _delete_ged_doc_row_and_files(db, doc)
+        delete_ged_document(db, doc)
         return {"decision": "DELETE", "deleted": True, "id": doc_id}
 
     all_docs = db.query(GedDocument).filter(GedDocument.company_id == company_id).all()
@@ -1737,16 +1721,7 @@ def api_delete_party(company_id: int, party_id: int, db: Session = Depends(get_d
     party = db.query(ThirdParty).filter(ThirdParty.id == party_id, ThirdParty.company_id == company_id).first()
     if not party:
         raise HTTPException(status_code=404, detail="Fiche tiers introuvable.")
-    linked = db.query(CommercialDoc).filter(CommercialDoc.third_party_id == party_id).count()
-    if linked > 0:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Suppression impossible : {linked} document(s) commerciaux liés. Passez la fiche en statut ARCHIVE.",
-        )
-    if db.query(BillingSubscription.id).filter(BillingSubscription.third_party_id == party_id).first():
-        raise HTTPException(status_code=400, detail="Suppression impossible : ce client a un abonnement. Supprimez-le ou mettez-y fin d'abord.")
-    db.delete(party)
-    db.commit()
+    delete_party(db, party)
     return {"deleted": True, "id": party_id}
 
 
@@ -1760,12 +1735,16 @@ def api_create_doc(company_id: int, payload: CommercialDocReq, db: Session = Dep
 
 @router.post("/companies/{company_id}/v3/crm/documents/{doc_id}/deposit")
 def api_deposit_invoice(company_id: int, doc_id: int, payload: DepositReq, db: Session = Depends(get_db)):
-    return create_deposit_invoice(db, company_id, doc_id, **payload.model_dump())
+    invoice = create_deposit_invoice(db, company_id, doc_id, **payload.model_dump())
+    win_deal_of_quote(db, company_id, doc_id)
+    return invoice
 
 
 @router.post("/companies/{company_id}/v3/crm/documents/{doc_id}/convert")
 def api_convert_quote(company_id: int, doc_id: int, tva_exemption_reason: str = Query(""), db: Session = Depends(get_db)):
-    return convert_quote_to_invoice(db, company_id, doc_id, tva_exemption_reason)
+    invoice = convert_quote_to_invoice(db, company_id, doc_id, tva_exemption_reason)
+    win_deal_of_quote(db, company_id, doc_id)
+    return invoice
 
 
 @router.post("/companies/{company_id}/v3/crm/documents/{doc_id}/credit-note")

@@ -67,6 +67,12 @@ jobs:
       # Accès par code : l'application du cabinet et celle du client
       - run: npm run test:code
         working-directory: frontend
+      # Version entreprise : du premier lancement à la facture et à la relance
+      - run: npm run test:entreprise
+        working-directory: frontend
+      # Envoi au comptable : l'application de l'entreprise et celle de son cabinet
+      - run: npm run test:comptable
+        working-directory: frontend
 
   dependances:
     name: Failles connues des dépendances

@@ -496,6 +496,8 @@ def _open_quote(db: Session, company_id: int, doc_id: int) -> CommercialDoc:
         raise HTTPException(status_code=404, detail="Devis introuvable.")
     if quote.status == "CONVERTI":
         raise HTTPException(status_code=400, detail=f"Le devis {quote.doc_number} est déjà facturé.")
+    if quote.status == "REFUSE":
+        raise HTTPException(status_code=400, detail=f"Le devis {quote.doc_number} a été refusé par le client.")
     return quote
 
 

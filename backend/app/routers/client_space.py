@@ -15,8 +15,8 @@ from ..models import Company
 from ..schemas import ApiModel
 from ..services import client_space as space
 from ..services import shared_statements
+from ..services.ged_ocr import delete_ged_document
 from ..services.storage import resolve_ged_path
-from .v3_suite import _delete_ged_doc_row_and_files
 
 
 # --- Cabinet ---
@@ -105,7 +105,7 @@ def accept_deposit(company_id: int, deposit_id: int, db: Session = Depends(get_d
 def refuse_deposit(company_id: int, deposit_id: int, payload: RefusalReq, db: Session = Depends(get_db)):
     doc = space.refuse_deposit(db, company_id, deposit_id, payload.reason)
     if doc is not None:
-        _delete_ged_doc_row_and_files(db, doc)  # enregistre aussi le refus
+        delete_ged_document(db, doc)  # enregistre aussi le refus
     else:
         db.commit()
     return {"status": "ok"}

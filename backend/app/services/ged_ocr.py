@@ -32,6 +32,9 @@ GED_DIR = DATA_DIR / "ged"
 GED_DIR.mkdir(parents=True, exist_ok=True)
 
 
+DATE_NOT_READ = "Date de la facture non lue : ouvrez la pièce et saisissez-la."
+
+
 def _list_cached_preview_pages(cache_dir: Path) -> List[Path]:
     pages = list(cache_dir.glob("page_*.png"))
     def _page_idx(p: Path) -> int:
@@ -297,6 +300,22 @@ def save_ged_document(
     db.commit()
     db.refresh(doc)
     return doc
+
+
+def delete_ged_document(db: Session, doc: GedDocument) -> None:
+    """Efface la pièce, son fichier et ses aperçus."""
+    doc_id = doc.id
+    company_id = doc.company_id
+    p = resolve_ged_path(doc.file_path, company_id)
+    db.delete(doc)
+    db.commit()
+    if p and p.exists():
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    shutil.rmtree(get_dossier_previews_dir(company_id, doc_id), ignore_errors=True)
+    shutil.rmtree(GED_DIR / "_previews" / f"doc_{doc_id}", ignore_errors=True)
 
 
 def relink_moved_documents(db: Session) -> int:
@@ -664,11 +683,12 @@ def book_ged_documents_batch(
             results.append({"doc_id": doc_id, "filename": doc.filename, "status": "ERROR", "detail": "Montant TTC nul ou invalide."})
             continue
 
-        raw_date = str(item.get("issue_date") or ocr.get("issue_date") or fy.end_date)
         try:
-            ecriture_date = date.fromisoformat(raw_date[:10])
+            ecriture_date = date.fromisoformat(str(item.get("issue_date") or ocr.get("issue_date") or "")[:10])
         except ValueError:
-            ecriture_date = fy.end_date
+            skipped_count += 1
+            results.append({"doc_id": doc_id, "filename": doc.filename, "status": "ERROR", "detail": DATE_NOT_READ})
+            continue
         # Clamper dans l'exercice si la date OCR sort des bornes
         if ecriture_date < fy.start_date or ecriture_date > fy.end_date:
             ecriture_date = fy.end_date

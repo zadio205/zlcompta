@@ -699,6 +699,18 @@ export type PageId =
   | 'carbon'
   | 'veille'
   | 'facturx'
+  // Version entreprise
+  | 'e_accueil'
+  | 'e_affaires'
+  | 'e_clients'
+  | 'e_agenda'
+  | 'e_sav'
+  | 'e_ventes'
+  | 'e_catalogue'
+  | 'e_relances'
+  | 'e_achats'
+  | 'e_fiche'
+  | 'e_comptable'
 
 export interface TimeEntry {
   id: number

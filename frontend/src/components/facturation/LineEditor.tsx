@@ -1,6 +1,7 @@
 import React from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { fmtEur } from '../../api/client'
+import type { CatalogItem } from '../../api/entreprise'
 import { draftTotals, emptyLine, lineCents, LineDraft, SALE_ACCOUNTS } from '../../utils/invoiceLines'
 import { formatTvaRate, FRENCH_TVA_RATES } from '../../utils/tvaRates'
 
@@ -12,12 +13,22 @@ interface Props {
   defaultRate: number
   /** Une facture d'achat n'a pas de compte de vente. */
   withAccounts?: boolean
+  /** Articles proposés ; sans catalogue, la liste n'apparaît pas. */
+  catalogue?: CatalogItem[]
 }
 
 /** Lignes d'un devis, d'une facture ou d'un abonnement, avec le total de chaque taux de TVA. */
-export const LineEditor: React.FC<Props> = ({ lines, onChange, defaultRate, withAccounts = true }) => {
+export const LineEditor: React.FC<Props> = ({ lines, onChange, defaultRate, withAccounts = true, catalogue = [] }) => {
   const set = (index: number, patch: Partial<LineDraft>) => onChange(lines.map((l, i) => (i === index ? { ...l, ...patch } : l)))
   const totals = draftTotals(lines)
+  const addItem = (id: number) => {
+    const item = catalogue.find((i) => i.id === id)
+    if (!item) return
+    const line = { description: item.designation, quantity: '1', unit_price: String(item.price_ht).replace('.', ','), tva_rate: String(item.tva_rate), account_num: item.account_num }
+    // Une dernière ligne encore vide est remplie plutôt que laissée devant
+    const last = lines[lines.length - 1]
+    onChange([...(last && !last.description && !last.unit_price ? lines.slice(0, -1) : lines), line])
+  }
 
   return (
     <div className="space-y-2.5 text-xs">
@@ -85,6 +96,12 @@ export const LineEditor: React.FC<Props> = ({ lines, onChange, defaultRate, with
           <button type="button" onClick={() => onChange([...lines, emptyLine(defaultRate)])} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] dark:border-forest-700 font-semibold cursor-pointer">
             <Plus className="w-3.5 h-3.5" /> Ajouter une ligne
           </button>
+          {catalogue.length > 0 && (
+            <select aria-label="Ajouter depuis le catalogue" value="" onChange={(e) => addItem(Number(e.target.value))} className={`${field} mt-1.5 sm:max-w-xs`}>
+              <option value="">Ajouter depuis le catalogue…</option>
+              {catalogue.map((i) => <option key={i.id} value={i.id}>{`${i.designation} — ${fmtEur(i.price_ht)}`}</option>)}
+            </select>
+          )}
           <p className="text-[11px] text-[#5c7361]">Pour une remise, ajoutez une ligne avec un prix négatif.</p>
         </div>
         <dl className="grid grid-cols-[auto_auto] gap-x-6 gap-y-0.5 text-right num">

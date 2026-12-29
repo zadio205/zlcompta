@@ -24,6 +24,12 @@ Le code ne sert qu'une fois et expire après 7 jours. **Nouveau code** en crée 
 
 **Revenir à mes dossiers** ramène à ses propres dossiers, qui restent sur son ordinateur. **J'ai un code d'accès**, puis **Ouvrir mon espace**, ramène au cabinet.
 
+## Recevoir ses factures automatiquement
+
+Un client qui gère son entreprise dans la [version entreprise](../../entreprise/version-entreprise/#envoyer-ses-factures-à-son-comptable) colle le même code dans son écran **Mon comptable**. Ses factures d'achat et de vente arrivent alors seules dans **Envois à vérifier**, avec leur numéro, leur date et leur montant. Acceptez-les, ou refusez-les avec un motif qu'il lira chez lui.
+
+Donnez-lui un code par usage : celui qui sert à l'envoi automatique ne peut plus ouvrir son espace client sur un autre appareil.
+
 ## D'où le client peut-il se connecter ?
 
 Les données restent au cabinet : l'ordinateur du cabinet doit être allumé, avec ZLCompta ouvert, et joignable par le client.

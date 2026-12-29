@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, lazyload
 from ..auth.context import may_validate, require_validation_right
 from ..database import fold_text, take_write_lock
 from ..pcg_data import DEFAULT_JOURNALS
-from ..models import Account, CommercialDoc, EntryLine, FacturXInvoice, FiscalYear, GedDocument, Journal, JournalEntry, ThirdParty, entry_version
+from ..models import Account, CommercialDoc, EntryLine, FacturXInvoice, FiscalYear, GedDocument, Journal, JournalEntry, PurchaseInvoice, ThirdParty, entry_version
 from ..schemas import GuidedInvoiceCreate, JournalEntryCreate
 from .paf import EVENT_RENUMBERING, EVENT_VALIDATION, append_audit_block, append_audit_blocks, entry_seal_payload
 from .tva import find_vat_lock, is_vat_neutral
@@ -879,7 +879,7 @@ def compute_auxiliary_and_aged_balance(db: Session, company_id: int, fiscal_year
     )
 
     due_dates: Dict[int, date] = {}
-    for model in (FacturXInvoice, CommercialDoc):
+    for model in (FacturXInvoice, CommercialDoc, PurchaseInvoice):
         linked = db.query(model.linked_entry_id, model.due_date).filter(model.company_id == company_id, model.linked_entry_id.is_not(None))
         due_dates.update(linked.all())
     terms = {

@@ -1,8 +1,9 @@
 import React, { useState } from 'react'
 import { ArrowRight, Bell, ChevronDown, ChevronRight, Download, FileMinus, Percent } from 'lucide-react'
 import { api, fmtEur } from '../../api/client'
+import { CatalogItem, crm } from '../../api/entreprise'
 import { CommercialDocument, Company, FiscalYear } from '../../types'
-import { addDays, dateWithin } from '../../utils/fiscalYear'
+import { addDays, dateWithin, todayIso } from '../../utils/fiscalYear'
 import { emptyLine, needsExemption, toLines } from '../../utils/invoiceLines'
 import { formatTvaRate, vatRateFor } from '../../utils/tvaRates'
 import { LineEditor } from './LineEditor'
@@ -12,7 +13,8 @@ const label = 'block font-semibold text-[#5c7361] mb-1'
 const small = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#dfe8d5] dark:border-forest-700 text-[11px] cursor-pointer'
 
 const KINDS: Record<string, string> = { ACOMPTE: 'Acompte', SOLDE: 'Solde' }
-const STATUSES: Record<string, string> = { EMIS: 'Émis', ACCEPTE: 'Accepté', CONVERTI: 'Facturé', PAYE: 'Payé', EN_RETARD: 'En retard' }
+export const DOC_TYPES: Record<string, string> = { DEVIS: 'Devis', FACTURE: 'Facture', AVOIR: 'Avoir' }
+export const DOC_STATUSES: Record<string, string> = { EMIS: 'Émis', ACCEPTE: 'Accepté', REFUSE: 'Refusé', CONVERTI: 'Facturé', PAYE: 'Payé', EN_RETARD: 'En retard' }
 
 interface Props {
   company: Company
@@ -21,9 +23,12 @@ interface Props {
   documents: CommercialDocument[]
   onDone: (message: string) => void
   onError: (message: string) => void
+  catalogue?: CatalogItem[]
+  /** Écran des relances, s'il existe : la relance s'y rédige au lieu d'être seulement comptée. */
+  onRemind?: () => void
 }
 
-export const DocumentsTab: React.FC<Props> = ({ company, fy, parties, documents, onDone, onError }) => {
+export const DocumentsTab: React.FC<Props> = ({ company, fy, parties, documents, onDone, onError, catalogue, onRemind }) => {
   const clients = parties.filter((p) => p.party_type === 'CLIENT')
   const rate = vatRateFor(company)
   const [docType, setDocType] = useState<'DEVIS' | 'FACTURE'>('DEVIS')
@@ -125,7 +130,7 @@ export const DocumentsTab: React.FC<Props> = ({ company, fy, parties, documents,
             <input id="doc-date" type="date" required min={fy.start_date} max={fy.end_date} value={issueDate} onChange={(e) => setIssueDate(e.target.value)} className={`${field} num`} />
           </div>
         </div>
-        <LineEditor lines={lines} onChange={setLines} defaultRate={rate} />
+        <LineEditor lines={lines} onChange={setLines} defaultRate={rate} catalogue={catalogue} />
         {docType === 'FACTURE' && needsExemption(lines, company.tva_regime) && (
           <div>
             <label className={label} htmlFor="doc-exemption">Motif de l’absence de TVA</label>
@@ -133,7 +138,7 @@ export const DocumentsTab: React.FC<Props> = ({ company, fy, parties, documents,
           </div>
         )}
         <div className="flex flex-wrap items-center justify-end gap-3">
-          {!party && <span className="text-[#5c7361]">Créez d’abord un client dans l’onglet Fiches Tiers.</span>}
+          {!party && <span className="text-[#5c7361]">Créez d’abord un client.</span>}
           {docType === 'FACTURE' && <span className="text-[#5c7361]">Une facture émise est numérotée et comptabilisée : seul un avoir l’annule.</span>}
           <button type="submit" disabled={busy || !party} className="py-2 px-4 rounded-xl bg-[#14291a] text-white font-semibold cursor-pointer disabled:opacity-50">
             {docType === 'DEVIS' ? 'Créer le devis' : 'Émettre la facture'}
@@ -174,7 +179,7 @@ export const DocumentsTab: React.FC<Props> = ({ company, fy, parties, documents,
                   <td className="px-3 py-2.5 text-right num whitespace-nowrap">{fmtEur(d.amount_ht)}</td>
                   <td className="px-3 py-2.5 text-right num font-bold whitespace-nowrap">{fmtEur(d.amount_ttc)}</td>
                   <td className="px-3 py-2.5">
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-pistache-100 text-pistache-800 whitespace-nowrap">{d.credited ? 'Annulé par avoir' : STATUSES[d.status] || d.status}</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-pistache-100 text-pistache-800 whitespace-nowrap">{d.credited ? 'Annulé par avoir' : DOC_STATUSES[d.status] || d.status}</span>
                   </td>
                   <td className="px-4 py-2.5">
                     <div className="flex flex-wrap justify-end gap-1.5">
@@ -183,7 +188,22 @@ export const DocumentsTab: React.FC<Props> = ({ company, fy, parties, documents,
                           <Download className="w-3 h-3" /> PDF
                         </a>
                       )}
-                      {d.doc_type === 'DEVIS' && d.status !== 'CONVERTI' && (
+                      {d.doc_type === 'DEVIS' && (
+                        <a href={crm.quotePdfUrl(company.id, d.id)} download className={small}>
+                          <Download className="w-3 h-3" /> PDF
+                        </a>
+                      )}
+                      {d.doc_type === 'DEVIS' && d.status === 'EMIS' && (
+                        <>
+                          <button type="button" disabled={busy} onClick={() => run(async () => { await crm.decideQuote(company.id, d.id, true); return `Devis ${d.doc_number} noté comme accepté ✓` })} className={small}>
+                            Accepté
+                          </button>
+                          <button type="button" disabled={busy} onClick={() => window.confirm(`Le client a refusé le devis ${d.doc_number} ?`) && run(async () => { await crm.decideQuote(company.id, d.id, false); return `Devis ${d.doc_number} noté comme refusé ✓` })} className={small}>
+                            Refusé
+                          </button>
+                        </>
+                      )}
+                      {d.doc_type === 'DEVIS' && d.status !== 'CONVERTI' && d.status !== 'REFUSE' && (
                         <>
                           {d.remaining_ht > 0 && (
                             <button type="button" onClick={() => setDeposit(deposit?.id === d.id ? null : { id: d.id, value: '30', unit: 'PERCENT' })} className={small}>
@@ -202,9 +222,9 @@ export const DocumentsTab: React.FC<Props> = ({ company, fy, parties, documents,
                               <button type="button" disabled={busy} onClick={() => run(async () => { await api.markDocPaid(company.id, d.id); return `Facture ${d.doc_number} marquée PAYÉE ✓` })} className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50">
                                 Payée
                               </button>
-                              <button type="button" disabled={busy} onClick={() => run(async () => (await api.remindDoc(company.id, d.id)).message)} className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-[11px] cursor-pointer disabled:opacity-50">
+                              {(!onRemind || d.due_date < todayIso()) && <button type="button" disabled={busy} onClick={() => (onRemind ? onRemind() : run(async () => (await api.remindDoc(company.id, d.id)).message))} className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-[11px] cursor-pointer disabled:opacity-50">
                                 <Bell className="w-3 h-3" /> Relancer
-                              </button>
+                              </button>}
                             </>
                           )}
                           <button type="button" disabled={busy} onClick={() => run(async () => `Avoir ${(await api.createCreditNote(company.id, d.id)).doc_number} généré ✓`)} className={small}>

@@ -1,4 +1,4 @@
-"""Génère la référence des outils MCP à partir de backend/app/mcp_server/tools.py.
+"""Génère la référence des outils MCP à partir d'un module de backend/app/mcp_server/ (tools.py, tools_entreprise.py).
 
 Lecture statique (module ast) : aucun import du backend, donc aucune dépendance requise.
 Usage : python3 -I scripts/gen_mcp.py <tools.py> <security.py>  → JSON sur la sortie standard.
@@ -28,6 +28,12 @@ def scopes_from_security(path):
     return names, labels
 
 
+def type_name(annotation):
+    """Les listes de choix calculées par le code (natures d'achat…) ne se lisent pas dans la source."""
+    text = ast.unparse(annotation)
+    return "choix proposé par l'outil" if "achats." in text else text
+
+
 def params(fn):
     a = fn.args
     defaults = [None] * (len(a.args) - len(a.defaults)) + list(a.defaults)
@@ -35,7 +41,7 @@ def params(fn):
     for arg, d in zip(a.args, defaults):
         out.append({
             "nom": arg.arg,
-            "type": ast.unparse(arg.annotation) if arg.annotation else "",
+            "type": type_name(arg.annotation) if arg.annotation else "",
             "obligatoire": d is None,
             "defaut": None if d is None else ast.unparse(d),
         })
@@ -58,8 +64,8 @@ def main(tools_path, security_path):
         annotations = ast.unparse(kw["annotations"]) if "annotations" in kw else ""
         scope = ""
         for sub in ast.walk(node):
-            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "_run" and len(sub.args) > 1:
-                s = sub.args[1]
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in ("_run", "_call", "_read") and len(sub.args) > 1:
+                s = ast.Name("SCOPE_LECTURE") if sub.func.id == "_read" else sub.args[1]
                 scope = scope_names.get(s.id, s.id) if isinstance(s, ast.Name) else (const_str(s) or "")
         doc = " ".join((ast.get_docstring(node) or "").split())
         tools.append({"nom": node.name, "titre": title, "perimetre": scope,

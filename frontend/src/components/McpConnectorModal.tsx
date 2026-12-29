@@ -5,6 +5,8 @@ import { Company } from '../types'
 
 interface McpConnectorModalProps {
   companies: Company[]
+  /** Version entreprise : la clé vaut pour cette seule entreprise, en lecture ou en lecture et écriture. */
+  business: Company | null
   onClose: () => void
 }
 
@@ -14,19 +16,21 @@ const SCOPE_LABELS: Record<string, string> = {
   'zlcompta:saisie': 'Saisie, lettrage, banque',
 }
 
+const ALL_SCOPES = Object.keys(SCOPE_LABELS)
+
 function fmtDate(iso?: string | null): string {
   if (!iso) return '—'
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })
 }
 
-export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies, onClose }) => {
+export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies, business, onClose }) => {
   const [info, setInfo] = useState<any>(null)
   const [tokens, setTokens] = useState<any[]>([])
   const [logs, setLogs] = useState<any[]>([])
   const [name, setName] = useState('')
   const [scopes, setScopes] = useState<string[]>(['zlcompta:lecture'])
-  const [companyIds, setCompanyIds] = useState<number[]>([])
+  const [companyIds, setCompanyIds] = useState<number[]>(business ? [business.id] : [])
   const [days, setDays] = useState<string>('90')
   const [created, setCreated] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -86,7 +90,7 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
   const handleCreate = async () => {
     setError(null)
     if (!name.trim()) {
-      setError('Donnez un nom à la clé (ex. « Claude — Cabinet »).')
+      setError('Donnez un nom à la clé (ex. « Claude »).')
       return
     }
     try {
@@ -274,7 +278,7 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-xs p-4">
-      <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-700 shadow-2xl">
+      <div role="dialog" aria-modal="true" aria-label="Connecteur IA (MCP)" className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-700 shadow-2xl">
         <div className="px-6 py-4 border-b border-[#e6ece0] dark:border-forest-800 flex items-center justify-between sticky top-0 bg-white dark:bg-forest-900 z-10">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-pistache-100 dark:bg-pistache-500/15 text-pistache-700 dark:text-pistache-400 flex items-center justify-center">
@@ -287,7 +291,7 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
               </p>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-[#5c7361] hover:bg-[#f4f7f0] dark:hover:bg-forest-800 cursor-pointer">
+          <button type="button" onClick={onClose} aria-label="Fermer" className="p-1.5 rounded-lg text-[#5c7361] hover:bg-[#f4f7f0] dark:hover:bg-forest-800 cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -323,10 +327,23 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Nom (ex. Claude — Révision Dupont)"
+              aria-label="Nom de la clé"
+              placeholder={business ? 'Nom (ex. Claude)' : 'Nom (ex. Claude — Révision Dupont)'}
               className="w-full px-3 py-2 rounded-lg border border-[#dfe8d5] dark:border-forest-700 bg-white dark:bg-forest-800"
             />
-            <div className="flex flex-wrap gap-3">
+            {business && (
+              <div className="space-y-2">
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input type="radio" name="acces" className="mt-0.5" checked={scopes.length === 1} onChange={() => setScopes(['zlcompta:lecture'])} />
+                  <span><strong>Lire</strong> : l’assistant répond à vos questions sur vos clients, ventes, achats et chiffres.</span>
+                </label>
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input type="radio" name="acces" className="mt-0.5" checked={scopes.length > 1} onChange={() => setScopes(ALL_SCOPES)} />
+                  <span><strong>Lire et écrire</strong> : il peut aussi créer clients, articles, affaires, devis, tâches et factures d’achat, et noter un paiement. Il ne supprime rien, n’envoie rien et n’émet aucune facture.</span>
+                </label>
+              </div>
+            )}
+            {!business && <div className="flex flex-wrap gap-3">
               {Object.entries(SCOPE_LABELS).map(([s, label]) => (
                 <label key={s} className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input
@@ -338,8 +355,8 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
                   {label}
                 </label>
               ))}
-            </div>
-            <div>
+            </div>}
+            {!business && <div>
               <div className="text-[#5c7361] dark:text-slate-400 mb-1">Dossiers autorisés (aucun coché = tous)</div>
               <div className="flex flex-wrap gap-3">
                 {companies.map((c) => (
@@ -349,7 +366,7 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
                   </label>
                 ))}
               </div>
-            </div>
+            </div>}
             <div className="flex items-center gap-2">
               <span className="text-[#5c7361] dark:text-slate-400">Validité (jours, vide = illimitée)</span>
               <input
@@ -613,8 +630,9 @@ export const McpConnectorModal: React.FC<McpConnectorModalProps> = ({ companies,
                     {t.name} <code className="font-mono text-[10px] text-[#5c7361]">{t.prefix}…</code>
                   </div>
                   <div className="text-[#5c7361] dark:text-slate-400">
-                    {t.scopes.map((s: string) => SCOPE_LABELS[s] || s).join(' · ')} — dossiers :{' '}
-                    {t.company_ids ? t.company_ids.map((id: number) => companies.find((c) => c.id === id)?.name || `#${id}`).join(', ') : 'tous'}
+                    {business
+                      ? t.scopes.includes('zlcompta:saisie') ? 'Lecture et écriture' : 'Lecture'
+                      : `${t.scopes.map((s: string) => SCOPE_LABELS[s] || s).join(' · ')} — dossiers : ${t.company_ids ? t.company_ids.map((id: number) => companies.find((c) => c.id === id)?.name || `#${id}`).join(', ') : 'tous'}`}
                   </div>
                   <div className="text-[#5c7361] dark:text-slate-400">
                     Dernier usage : {fmtDate(t.last_used_at)} {t.expires_at && `• expire le ${fmtDate(t.expires_at)}`}

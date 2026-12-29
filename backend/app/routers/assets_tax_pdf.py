@@ -33,6 +33,7 @@ from ..services.edi import build_tva_pdf, compute_liasse_fiscale
 from ..services.cii import InvalidInvoice, parse_cii
 from ..services.file_import import parse_options
 from ..services.facturx import import_facturx_xml, import_warnings
+from ..services.logo import get_logo
 from ..services.pdf_engine import _eur, build_facturx_hybrid_pdf, build_table_pdf, extract_facturx_from_pdf
 from ..services.tax_forms import compute_all_tax_forms, get_or_create_adjustment
 
@@ -489,7 +490,7 @@ def download_facturx_hybrid_pdf(company_id: int, invoice_id: int, db: Session = 
     inv = db.query(FacturXInvoice).filter(FacturXInvoice.id == invoice_id, FacturXInvoice.company_id == company_id).first()
     if not inv:
         raise HTTPException(status_code=404, detail="Facture Factur-X introuvable.")
-    pdf_bytes = build_facturx_hybrid_pdf(inv.xml_payload)
+    pdf_bytes = build_facturx_hybrid_pdf(inv.xml_payload, get_logo(db, company_id) if inv.direction == "SORTANTE" else None)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

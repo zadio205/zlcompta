@@ -130,7 +130,7 @@ def test_every_table_of_a_file_is_covered():
         "local_users", "user_credentials", "web_sessions", "web_invitations", "web_devices", "web_recovery_codes",
         "ai_provider_configs", "mcp_access_tokens", "mcp_oauth_clients",
         "mcp_oauth_codes", "veille_articles", "veille_source_states",
-        "time_settings", "time_user_rates",
+        "time_settings", "time_user_rates", "installation_settings",
     }
     by_parent = {"companies", "entry_lines", "crm_opportunity_history"}
     without = {m.local_table.name for m in Base.registry.mappers if "company_id" not in m.columns}

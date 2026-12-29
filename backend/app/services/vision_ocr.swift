@@ -6,8 +6,32 @@ import AppKit
 // ZLCompta Native macOS Vision OCR CLI (100% gratuit, hors-ligne, Neural Engine, fr-FR)
 // Usage: zlcompta-vision-ocr <input_file_path> [max_pages]
 // Outputs JSON: {"engine":"apple_vision_macos","pages":N,"confidence":0.95,"text":"..."}
+// "engine" vaut "apple_vision_macos_fast" dès qu'une page a dû être lue en mode rapide, moins sûr.
+
+// Le mode précis échoue par moments sur macOS 27.0 (e5rtError … 13), après 30 à 50 s. Les pages suivantes ne le retentent pas ;
+// le prochain fichier, si : la panne est passagère. La variable d'environnement simule cette panne, pour les tests.
+var preciseModeFailed = false
+let simulatedFailure = ProcessInfo.processInfo.environment["ZLCOMPTA_VISION_SIMULER_PANNE"] == "1"
 
 func recognizeCGImage(_ cgImage: CGImage) -> (String, Float) {
+    if !preciseModeFailed {
+        do {
+            if simulatedFailure { throw CocoaError(.featureUnsupported) }
+            return try recognizeCGImage(cgImage, level: .accurate)
+        } catch {
+            fputs("VISION_ERR: \(error)\n", stderr)
+            preciseModeFailed = true
+        }
+    }
+    do {
+        return try recognizeCGImage(cgImage, level: .fast)
+    } catch {
+        fputs("VISION_FAST_ERR: \(error)\n", stderr)
+        return ("", 0.0)
+    }
+}
+
+func recognizeCGImage(_ cgImage: CGImage, level: VNRequestTextRecognitionLevel) throws -> (String, Float) {
     var lines: [String] = []
     var totalConf: Float = 0.0
     var count: Int = 0
@@ -31,16 +55,12 @@ func recognizeCGImage(_ cgImage: CGImage) -> (String, Float) {
             }
         }
     }
-    request.recognitionLevel = .accurate
-    request.usesLanguageCorrection = true
+    request.recognitionLevel = level
+    request.usesLanguageCorrection = level == .accurate  // en mode rapide, elle change « N° » en « N. »
     request.recognitionLanguages = ["fr-FR", "en-US"]
 
     let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-    do {
-        try handler.perform([request])
-    } catch {
-        fputs("VISION_ERR: \(error)\n", stderr)
-    }
+    try handler.perform([request])
     let avg = count > 0 ? (totalConf / Float(count)) : 0.0
     return (lines.joined(separator: "\n"), avg)
 }
@@ -153,7 +173,7 @@ if ext == "pdf" {
 
 let avgConf = pagesProcessed > 0 ? (confSum / Float(pagesProcessed)) : 0.0
 let payload: [String: Any] = [
-    "engine": "apple_vision_macos",
+    "engine": preciseModeFailed ? "apple_vision_macos_fast" : "apple_vision_macos",
     "pages": pagesProcessed,
     "confidence": Double(round(avgConf * 1000) / 1000),
     "text": allText.joined(separator: "\n\n")

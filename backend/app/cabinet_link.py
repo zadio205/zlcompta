@@ -7,7 +7,6 @@ dossiers tenus sur ce poste ne changent pas, on y revient d'un clic.
 from __future__ import annotations
 
 import json
-import os
 import socket
 import ssl
 import threading
@@ -25,7 +24,7 @@ from starlette.background import BackgroundTask
 from .access_code import AccessCode, key_pin
 from .auth.context import client_door_var
 from .database import DATA_DIR
-from .secret_store import UnreadableSecret, decrypt_secret, encrypt_secret
+from .secret_store import UnreadableSecret, decrypt_secret, encrypt_secret, write_private
 
 LINK_PREFIX = "/api/acces-cabinet"
 _FILE = DATA_DIR / "acces-cabinet.json"
@@ -35,7 +34,7 @@ _SENT = ("accept", "content-type", "content-length", "range")
 _RETURNED = ("content-type", "content-length", "content-disposition", "content-range", "cache-control", "retry-after")
 _ACTIVE_CONTENT = {"text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", "application/xml"}
 _TIMEOUT = httpx.Timeout(300, connect=8)
-_UNREACHABLE = (
+UNREACHABLE = (
     "Votre cabinet ne répond pas. Son ordinateur est peut-être éteint, ou votre appareil n'est pas relié au même réseau que lui. "
     "Réessayez plus tard ou prévenez votre cabinet."
 )
@@ -69,11 +68,7 @@ def current() -> dict | None:
 
 
 def _save() -> None:
-    draft = _FILE.with_suffix(".tmp")
-    fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as out:
-        json.dump({**_link, "cookies": encrypt_secret(json.dumps(_link["cookies"]))}, out)
-    os.replace(draft, _FILE)
+    write_private(_FILE, json.dumps({**_link, "cookies": encrypt_secret(json.dumps(_link["cookies"]))}))
 
 
 def is_active() -> bool:
@@ -96,26 +91,30 @@ def forget() -> None:
         _FILE.unlink(missing_ok=True)
 
 
+def updated_cookies(cookies: dict, answer: httpx.Response) -> dict:
+    """Cookies à garder après cette réponse du cabinet."""
+    kept = dict(cookies)
+    for line in answer.headers.get_list("set-cookie"):
+        try:
+            received = SimpleCookie(line)
+        except CookieError:
+            continue
+        for name, morsel in received.items():
+            if morsel["max-age"] == "0" or _is_past(morsel["expires"]):
+                kept.pop(name, None)
+            else:
+                kept[name] = morsel.value
+    return kept
+
+
 def _keep_cookies(answer: httpx.Response) -> None:
     """Les jetons de l'appareil restent dans le moteur local, chiffrés : la page ne les voit jamais."""
-    received = answer.headers.get_list("set-cookie")
-    if not received:
-        return
     with _lock:
         if _link is None:
             return
-        before = dict(_link["cookies"])
-        for line in received:
-            try:
-                cookies = SimpleCookie(line)
-            except CookieError:
-                continue
-            for name, morsel in cookies.items():
-                if morsel["max-age"] == "0" or _is_past(morsel["expires"]):
-                    _link["cookies"].pop(name, None)
-                else:
-                    _link["cookies"][name] = morsel.value
-        if _link["cookies"] != before:
+        cookies = updated_cookies(_link["cookies"], answer)
+        if cookies != _link["cookies"]:
+            _link["cookies"] = cookies
             _save()
 
 
@@ -127,7 +126,7 @@ def _is_past(expires: str) -> bool:
 
 
 # --- Connexion au cabinet -------------------------------------------------------------
-def _trusted(site: str, pin: str) -> ssl.SSLContext | bool:
+def trusted(site: str, pin: str) -> ssl.SSLContext | bool:
     """Avec une empreinte, seule la machine qui détient la clé du cabinet est acceptée. Rien n'est envoyé avant ce contrôle."""
     if not pin:
         return True
@@ -138,7 +137,7 @@ def _trusted(site: str, pin: str) -> ssl.SSLContext | bool:
         with socket.create_connection((parts.hostname, parts.port or 443), timeout=8) as raw, probe.wrap_socket(raw, server_hostname=parts.hostname) as tls:
             certificate = tls.getpeercert(binary_form=True)
     except OSError:
-        raise CabinetUnreachable(_UNREACHABLE) from None
+        raise CabinetUnreachable(UNREACHABLE) from None
     if not certificate or key_pin(certificate) != pin:
         raise CabinetUnreachable("La machine qui répond n'est pas celle de votre cabinet. Rien ne lui a été envoyé. Demandez un nouveau code à votre cabinet.")
     # Ce certificat exact devient la seule autorité de la connexion : une autre machine ne peut pas prendre le relais ensuite
@@ -149,7 +148,7 @@ def _trusted(site: str, pin: str) -> ssl.SSLContext | bool:
 
 
 def _new_client(site: str, pin: str) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=site, verify=_trusted(site, pin), timeout=_TIMEOUT)
+    return httpx.AsyncClient(base_url=site, verify=trusted(site, pin), timeout=_TIMEOUT)
 
 
 async def _connection(link: dict) -> httpx.AsyncClient:
@@ -177,7 +176,7 @@ async def join(code: AccessCode) -> None:
         if not status.get("by_invitation"):
             raise ValueError
     except httpx.TransportError:
-        raise CabinetUnreachable(_UNREACHABLE) from None
+        raise CabinetUnreachable(UNREACHABLE) from None
     except (ValueError, AttributeError):
         raise CabinetUnreachable("L'adresse de ce code répond, mais ce n'est pas un espace ZLCompta ouvert sur invitation.") from None
     await _drop_connection()
@@ -226,7 +225,7 @@ class CabinetLinkMiddleware:
                 return JSONResponse({**answer.json(), "through_app": True}, headers={"Cache-Control": "no-store"})
         except (httpx.TransportError, CabinetUnreachable, ValueError, TypeError) as exc:
             await _drop_connection()
-            detail = str(exc) if isinstance(exc, CabinetUnreachable) else _UNREACHABLE
+            detail = str(exc) if isinstance(exc, CabinetUnreachable) else UNREACHABLE
             if is_status:
                 return JSONResponse({"server_mode": True, "by_invitation": True, "setup_required": False, "user": None, "through_app": True, "unreachable": detail})
             return JSONResponse({"detail": detail}, status_code=502)

@@ -741,7 +741,7 @@ export const SaisiePieceModal: React.FC<Props> = ({
     }
     setMsg({
       kind: 'ok',
-      text: `Pièce jointe : ${d.filename}${o.amount_ttc ? ` (TTC lu : ${fmtEur(o.amount_ttc)})` : ''}`,
+      text: `Pièce jointe : ${d.filename}${o.amount_ttc ? ` (TTC lu : ${fmtEur(o.amount_ttc)})` : ''}${o.ocr_warning ? ` — ${o.ocr_warning}` : ''}${o.amount_ttc && !o.issue_date ? ' — Date non lue : vérifiez le jour.' : ''}`,
     })
   }
 
