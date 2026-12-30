@@ -37,7 +37,7 @@ ZLCOMPTA_HTTPS_PORT=8445
 ENV
 # GitHub simulé : la dernière version publiée est celle écrite dans $T/derniere
 mkdir "$T/bin"
-printf '#!/bin/sh\ncase "$*" in */releases/latest) echo "https://github.com/x/y/releases/tag/$(cat %s/derniere)";; *) exec %s "$@";; esac\n' "$T" "$(command -v curl)" > "$T/bin/curl"
+printf '#!/bin/sh\ncase "$*" in */signatures.json) cat %s/signatures.json;; */releases/latest) echo "https://github.com/x/y/releases/tag/$(cat %s/derniere)";; *) exec %s "$@";; esac\n' "$T" "$T" "$(command -v curl)" > "$T/bin/curl"
 chmod +x "$T/bin/curl"; export PATH="$T/bin:$PATH"
 
 $SITE build -q
@@ -91,4 +91,28 @@ $MAJ nuit || rate "v90.3.0 aurait dû s'installer"
 site_ouvert
 [ "$(schema "$cabinet")" = $((depart + 2)) ] || rate "base du cabinet pas à jour"
 [ "$(ls "$ZLCOMPTA_MAJ_DIR/sauvegardes" | wc -l)" -le 3 ] || rate "trop de sauvegardes gardées"
+
+echo "--- Une fois la clé de l'éditeur livrée, seule une version qu'il a signée s'installe"
+signer() {  # crée la clé au premier appel, puis signe la version $1
+  docker run --rm --user 0 --network none --entrypoint python -v "$T/cle:/cle" zlcompta-essai-base -c '
+import base64, json, sys
+from pathlib import Path
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+f = Path("/cle/privee"); f.exists() or f.write_bytes(Ed25519PrivateKey.generate().private_bytes_raw())
+key = Ed25519PrivateKey.from_private_bytes(f.read_bytes())
+Path("/cle/publique").write_text(base64.b64encode(key.public_key().public_bytes_raw()).decode())
+name = "web-" + sys.argv[1]
+print(json.dumps({name: base64.b64encode(key.sign(f"zlcompta-publication\n{name}\n{sys.argv[2]}".encode())).decode()}))' "$1" "$(git rev-parse "$1")"
+}
+mkdir "$T/cle" packaging
+signer v90.3.0 > /dev/null; cp "$T/cle/publique" packaging/cle-publication.txt; publier v90.4.0; echo v90.4.0 > "$T/derniere"
+$MAJ nuit || rate "v90.4.0, qui apporte la clé, aurait dû s'installer"
+echo suite > suite.txt; publier v90.5.0; echo v90.5.0 > "$T/derniere"
+if $MAJ nuit; then rate "v90.5.0 n'est pas signée"; fi
+signer v90.4.0 > "$T/signatures.json"
+if $MAJ nuit; then rate "v90.5.0 porte la signature d'une autre version"; fi
+signer v90.5.0 > "$T/signatures.json"
+$MAJ nuit || rate "v90.5.0, signée, aurait dû s'installer"
+site_ouvert
+[ "$($SITE exec -T portail cat /app/backend/VERSION)" = 90.5.0 ] || rate "v90.5.0 pas en place"
 echo "Tous les essais ont réussi."

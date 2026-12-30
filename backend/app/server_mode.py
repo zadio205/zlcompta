@@ -235,6 +235,12 @@ def main(argv: list[str]) -> int:
         print("Cabinet rattaché au portail." if args.command == "rattacher" else "Cabinet détaché du portail.")
         return 0
 
+    if args.uds:  # cabinet hébergé sur le portail : enfermé dans son dossier avant toute autre chose
+        from .portal.confinement import confine_space
+
+        if not confine_space(Path(args.uds).parent):
+            print("Noyau sans Landlock : pas de barrière entre les fichiers des cabinets.", file=sys.stderr)
+
     import uvicorn
 
     from .database import DATA_DIR

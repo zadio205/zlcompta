@@ -74,6 +74,8 @@ publique, servie **à la racine d'un sous-domaine** (ex. `https://mcp.moncabinet
 - **Traçabilité** : chaque modification est inscrite dans la piste d'audit chaînée SHA-256 (PAF) au nom de l'assistant
   (rôle `IA_MCP`) ; chaque appel (lecture comme écriture, refus compris) est journalisé (`/api/mcp/logs`, visible dans
   l'écran « Connecteur IA »).
+- **Restauration complète d'une sauvegarde** : toutes les clés sont révoquées, car la sauvegarde peut en contenir d'anciennes.
+  Créez une nouvelle clé pour chaque assistant.
 - Les outils déclarent `readOnlyHint` / `destructiveHint` : ChatGPT et Claude demandent une confirmation avant les
   actions d'écriture.
 

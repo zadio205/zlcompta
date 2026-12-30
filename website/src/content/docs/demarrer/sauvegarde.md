@@ -31,6 +31,8 @@ Dans la même fenêtre, **Copie chiffrée hors de ce poste** demande un dossier 
 
 Choisissez un fichier `.zip`, `.db` ou `.zlbak`, puis confirmez. Une copie chiffrée demande sa phrase de passe. La restauration remplace la base actuelle, après une sauvegarde de sécurité. Elle fonctionne aussi sur un autre poste : les pièces de la GED sont retrouvées à leur nouvel emplacement.
 
+Par sécurité, une restauration complète révoque les clés d'accès des assistants IA : créez-en de nouvelles dans **Connecteur IA**.
+
 :::danger
 **Réinitialiser (base vierge)** efface tous les dossiers. Téléchargez une sauvegarde complète avant.
 :::

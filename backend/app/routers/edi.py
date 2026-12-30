@@ -154,11 +154,16 @@ def api_clone_millesime(payload: MillesimeCloneReq):
         for k, v in payload.model_dump().items()
         if k not in ("from_year", "to_year") and v is not None
     }
-    return clone_millesime(payload.from_year, payload.to_year, overrides)
+    try:
+        return clone_millesime(payload.from_year, payload.to_year, overrides)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @millesimes_router.put("/{year}")
 def api_update_millesime(year: int, payload: MillesimeUpdateReq):
+    if get_millesime(year)["millesime"] != year:  # année inconnue : le plus récent est renvoyé à la place
+        raise HTTPException(status_code=404, detail=f"Le millésime {year} n'existe pas : préparez-le d'abord depuis un autre.")
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
     updates["millesime"] = year
     return save_millesime_pack(updates)

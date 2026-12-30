@@ -96,7 +96,7 @@ from ..services.revision import (
     update_account_revision_state,
     update_revision_cycle,
 )
-from .security import SCOPE_LECTURE, SCOPE_REVISION, SCOPE_SAISIE, Principal, current_principal
+from .security import SCOPE_LECTURE, SCOPE_REVISION, SCOPE_SAISIE, Principal, current_principal, is_token_active
 
 ACTOR_ROLE = "IA_MCP"
 MAX_LIMIT = 500
@@ -157,6 +157,9 @@ def _run(tool: str, scope: str, company_id: Optional[int], args: dict, fn: Calla
         raise ToolError(f"Accès refusé : le dossier {company_id} n'est pas autorisé pour ce jeton.")
     db = SessionLocal()
     try:
+        # En stdio, l'assistant garde la clé lue à son démarrage : une révocation doit l'arrêter tout de suite
+        if p.client_id == "stdio" and not is_token_active(db, p.token_id):
+            raise ToolError("Accès refusé : cette clé ZLCompta a été révoquée ou a expiré.")
         if company_id is not None and not db.query(Company.id).filter(Company.id == company_id).first():
             raise ToolError(f"Dossier {company_id} introuvable. Utilisez lister_dossiers.")
         result = fn(db, p)

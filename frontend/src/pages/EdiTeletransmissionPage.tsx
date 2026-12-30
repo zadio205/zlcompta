@@ -41,6 +41,7 @@ interface Props {
   company: Company
   fy: FiscalYear
   onGoToPlaquette: () => void
+  canAdminister: boolean
 }
 
 const REGIME_OPTIONS: { value: string; label: string; regime: string; taxSystem: string; sciComplete?: boolean }[] = [
@@ -67,7 +68,7 @@ function statusBadgeClasses(tx: EdiTransmission): string {
   return 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
 }
 
-export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPlaquette }) => {
+export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPlaquette, canAdminister }) => {
   const [tab, setTab] = useState<'LIASSE' | 'TVA' | 'PAIEMENT' | 'JOURNAL' | 'MILLESIMES'>('LIASSE')
 
   // État Liasse Fiscale & Télétransmission (/api/edi/*)
@@ -1340,7 +1341,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                 Dupliquez le millésime précédent (taux, dates et numéros CERFA repris tels quels) ou importez un pack JSON. Les imprimés officiels de la liasse sont fournis avec ZLCompta.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            {canAdminister ? <div className="flex flex-wrap items-center gap-2">
               <input
                 type="number"
                 value={cloneToYear}
@@ -1357,7 +1358,7 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                 <Upload className="w-3.5 h-3.5" /> Importer Pack JSON
                 <input type="file" accept=".json,application/json" onChange={handleImportMillesime} className="hidden" />
               </label>
-            </div>
+            </div> : <p className="text-[11px] text-[#5c7361]">Ces réglages valent pour tous les dossiers : seul l'expert-comptable les modifie.</p>}
           </div>
 
           {editingYear && editDraft && (
@@ -1427,12 +1428,12 @@ export const EdiTeletransmissionPage: React.FC<Props> = ({ company, fy, onGoToPl
                     <div className="text-[11px] text-[#5c7361]">{m.pcg_version} • EDIFACT {m.edifact_version}</div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <button
+                    {canAdminister && <button
                       onClick={() => startEditMillesime(m)}
                       className="px-2 py-1 rounded-lg bg-[#f5f8f1] dark:bg-forest-800 border border-[#dce6d2] text-[10px] font-semibold cursor-pointer"
                     >
                       Éditer
-                    </button>
+                    </button>}
                     <a
                       href={api.getMillesimeExportUrl(m.millesime)}
                       download

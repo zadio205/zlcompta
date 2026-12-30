@@ -75,6 +75,7 @@ if (Test-Path "$Root\backend\data\edi") {
   New-Item -ItemType Directory -Force -Path "$App\bundled_data\edi" | Out-Null
   Copy-Item -Recurse -Force "$Root\backend\data\edi\*" "$App\bundled_data\edi\"
 }
+Copy-Item "$Root\packaging\cle-publication.txt" "$App\cle-publication.txt"
 Set-Content -Path "$App\VERSION" -Value $Version -Encoding ascii -NoNewline
 Sign "$App\ZLCompta.exe", "$App\zlcompta-backend.exe"
 

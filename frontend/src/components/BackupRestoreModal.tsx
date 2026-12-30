@@ -204,7 +204,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
       } else {
         setBanner({
           type: 'success',
-          text: `Sauvegarde cabinet restaurée (${res.companies_count} dossier(s)). Sauvegarde de sécurité conservée : ${res.safety_backup || 'aucune'}.`,
+          text: `${res.message || 'Sauvegarde cabinet restaurée.'} (${res.companies_count} dossier(s)) Sauvegarde de sécurité conservée : ${res.safety_backup || 'aucune'}.`,
         })
         await refreshInfo()
         onDataChanged()

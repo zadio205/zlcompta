@@ -7,23 +7,44 @@ filtre, n'importe quel site ouvert dans le navigateur pourrait lire les dossiers
 - l'adresse demandée (Host) doit être celle du poste, ce qui bloque aussi le « DNS rebinding » ;
 - une requête émise par une autre page web que l'interface est refusée.
 
-Les appels hors navigateur (scripts, serveur MCP) n'envoient pas ces en-têtes : ce filtre ne protège pas
-d'un programme déjà installé sur le poste.
+- dans l'application installée, la fenêtre et le moteur partagent une clé tirée à chaque lancement. Sans elle, une autre
+  session Windows ou macOS ouverte sur le même ordinateur (bureau à distance, poste partagé) n'obtient rien. La fenêtre
+  la présente une fois, à l'adresse /ouvrir, et reçoit un cookie.
+
+Un programme lancé par la même personne sur le même poste a déjà accès à ses fichiers : ce filtre ne l'arrête pas.
 """
+import hmac
+import logging
 import os
 import re
+from http.cookies import CookieError, SimpleCookie
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from starlette.datastructures import Headers
-from starlette.responses import JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from .auth.context import client_door_var
+
+logger = logging.getLogger("zlcompta.poste")
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _DEV_ORIGIN = re.compile(r"http://(localhost|127\.0\.0\.1):(517[3-9]|4173)")
 # Appelés par des serveurs partenaires, ils vérifient eux-mêmes une signature
 SIGNED_WEBHOOK = re.compile(r"/api/(edi/webhook|companies/\d+/banking/webhooks/[a-z]+)/?")
+
+# Donnée par la fenêtre Mac ou Windows ; absente en développement. Retirée de l'environnement : les programmes
+# lancés par le moteur (OCR, aperçu des PDF) n'ont pas à la recevoir
+_launch_key = os.environ.pop("ZLCOMPTA_LAUNCH_KEY", "").strip()
+_window_linked = False
+OPEN_PATH = "/ouvrir"
+LAUNCH_COOKIE = "zlcompta_poste"
+_CLOSED = "Ouvrez ZLCompta depuis son application. Pour travailler dans un navigateur, utilisez son menu « Ouvrir dans le navigateur »."
+_CLOSED_PAGE = (
+    '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>ZLCompta</title></head>'
+    '<body style="font-family:system-ui,sans-serif;background:#fafbf8;color:#14291a;max-width:34rem;margin:20vh auto;padding:0 1rem">'
+    f"<h1 style=\"font-size:1.3rem\">Cette page n'est plus reliée à ZLCompta</h1><p>{_CLOSED}</p></body></html>"
+)
 
 
 def _is_dev() -> bool:
@@ -71,6 +92,41 @@ def refusal_reason(path: str, headers: Headers) -> Optional[str]:
     return "Requête refusée : elle ne vient pas de l'interface ZLCompta."
 
 
+def _is_launch_key(value: str) -> bool:
+    return hmac.compare_digest(value.encode("utf-8", "replace"), _launch_key.encode())
+
+
+def _launch_answer(scope, headers: Headers):
+    """Réponse à donner à la place de l'application, ou None si la demande vient bien de la fenêtre de ce lancement."""
+    global _window_linked
+    path = scope["path"]
+    if path == OPEN_PATH:
+        query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+        if not _is_launch_key(query.get("cle", [""])[0]):
+            return HTMLResponse(_CLOSED_PAGE, status_code=403)
+        target = query.get("vers", ["/"])[0]
+        if not re.fullmatch(r"/(?![/\\])[^\x00-\x20\\]*", target):
+            target = "/"
+        answer = RedirectResponse(target, status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+        answer.set_cookie(LAUNCH_COOKIE, _launch_key, httponly=True, samesite="lax", path="/")
+        return answer
+    if path == "/api/health" or SIGNED_WEBHOOK.fullmatch(path):
+        return None
+    is_api = path == "/api" or path.startswith("/api/")
+    if not is_api and "." in path.rsplit("/", 1)[-1]:
+        return None  # fichiers de l'interface, publics
+    try:
+        cookie = SimpleCookie(headers.get("cookie", "")).get(LAUNCH_COOKIE)
+    except CookieError:
+        cookie = None
+    if cookie and _is_launch_key(cookie.value):
+        if is_api and not _window_linked:
+            _window_linked = True
+            logger.info("Fenêtre reliée au moteur")  # cherché par les essais Mac et Windows
+        return None
+    return JSONResponse({"detail": _CLOSED}, status_code=403) if is_api else HTMLResponse(_CLOSED_PAGE, status_code=403)
+
+
 class LocalAccessMiddleware:
     def __init__(self, app):
         self.app = app
@@ -78,8 +134,10 @@ class LocalAccessMiddleware:
     async def __call__(self, scope, receive, send):
         # L'accès des clients a déjà fait ses propres contrôles (session, dossier, espace client seulement)
         if scope["type"] == "http" and not client_door_var.get():
-            reason = refusal_reason(scope["path"], Headers(scope=scope))
-            if reason:
-                await JSONResponse({"detail": reason}, status_code=403)(scope, receive, send)
+            headers = Headers(scope=scope)
+            reason = refusal_reason(scope["path"], headers)
+            answer = JSONResponse({"detail": reason}, status_code=403) if reason else _launch_answer(scope, headers) if _launch_key else None
+            if answer is not None:
+                await answer(scope, receive, send)
                 return
         await self.app(scope, receive, send)
