@@ -86,6 +86,42 @@ La dernière commande affiche votre lien et son code d'activation. Relancez-la a
 
 Chaque cabinet a son propre programme, sa base, ses pièces, sa clé de chiffrement et ses sauvegardes quotidiennes. Tout est dans le volume `portail-data` : **copiez-le aussi ailleurs**.
 
+### Mettre à jour le portail automatiquement
+
+Une seule fois, après l'installation :
+
+```bash
+sudo deploy/web/mise-a-jour.sh installer
+```
+
+Ensuite, il suffit de **publier une version sur GitHub** (page **Releases**, bouton **Draft a new release**). Une modification seulement fusionnée ne part pas en ligne, ni un brouillon ou une version cochée « pre-release ».
+
+Chaque nuit à 4 h, heure de La Réunion, le serveur regarde s'il existe une version plus récente que la sienne. Si oui :
+
+1. il la prépare pendant que le site reste ouvert ;
+2. il ferme le site et copie toutes les données ;
+3. il démarre la nouvelle version et vérifie que chaque cabinet répond ;
+4. il rouvre le site. **En cas de problème, il remet d'abord l'ancienne version avec ses données.**
+
+Personne ne peut saisir pendant la fermeture : un retour en arrière ne fait donc rien perdre. Elle dure le temps de copier les données et de démarrer les cabinets un par un. Après une coupure de courant en pleine mise à jour, le serveur revient seul à l'ancienne version au redémarrage.
+
+Une version annulée n'est pas réessayée : publiez-en une nouvelle, corrigée. Pour recevoir un e-mail après chaque mise à jour, réussie ou annulée, indiquez votre adresse dans `ZLCOMPTA_MAJ_EMAIL`, dans `deploy/web/.env`.
+
+| Besoin | Commande |
+|---|---|
+| Mettre à jour sans attendre la nuit | `sudo deploy/web/mise-a-jour.sh maintenant` |
+| Lire ce qui s'est passé | `journalctl -u zlcompta-maj` |
+| Voir la prochaine vérification | `systemctl list-timers zlcompta-maj.timer` |
+| Arrêter les mises à jour automatiques | `sudo systemctl disable --now zlcompta-maj.timer` |
+
+Les trois dernières copies sont dans `/var/lib/zlcompta-maj/sauvegardes`, sur le même serveur : elles ne remplacent pas une copie ailleurs. Ne modifiez pas les fichiers de ZLCompta sur le serveur, sauf `.env`, sinon la mise à jour s'arrête et vous prévient.
+
+:::caution
+Celui qui peut publier une version sur GitHub peut modifier le site de tous les cabinets. Protégez ce compte par la double authentification.
+:::
+
+Un cabinet qui a son propre serveur n'est pas concerné : il installe les nouvelles versions lui-même.
+
 ### Installer chez le cabinet
 
 Suivez [Serveur du cabinet](../serveur-cabinet/), en ajoutant l'option `--invitation` :

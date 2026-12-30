@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import secrets
@@ -21,6 +22,8 @@ logger = logging.getLogger("zlcompta.portail")
 
 BACKEND = Path(__file__).resolve().parents[2]
 START_SECONDS = 90
+# Lu par deploy/web/mise-a-jour.sh : un identifiant d'espace par ligne, vide si tous répondent
+FAILED_SPACES = Path("/tmp/zlcompta-espaces-en-panne")
 # Une analyse par l'IA ou une grosse importation peut durer plusieurs minutes
 _TIMEOUT = httpx.Timeout(connect=10, read=900, write=900, pool=30)
 
@@ -125,6 +128,8 @@ class Spaces:
         # Chemin court : une socket Unix est limitée à une centaine de caractères
         self.socket_dir = Path(tempfile.mkdtemp(prefix="zlc-"))
         self._spaces: dict[str, Space] = {}
+        with contextlib.suppress(OSError):
+            FAILED_SPACES.unlink()  # liste d'un lancement précédent
 
     def get(self, slug: str) -> Space:
         if slug not in self._spaces:
@@ -134,13 +139,16 @@ class Spaces:
     async def keep_running(self, wanted) -> None:
         """Garde chaque cabinet ouvert, pour ses sauvegardes quotidiennes, et relance celui qui s'arrête."""
         while True:
+            failed = []
             for slug in wanted():
                 try:
                     await self.get(slug).ensure()  # l'un après l'autre : un démarrage occupe un cœur pendant quelques secondes
                 except SpaceUnavailable:
-                    pass
+                    failed.append(slug)
                 except Exception:
+                    failed.append(slug)
                     logger.exception("Démarrage de l'espace %s", slug)
+            _note_failed(failed)
             await asyncio.sleep(15)
 
     async def close(self) -> None:
@@ -148,3 +156,12 @@ class Spaces:
         for space in self._spaces.values():
             await space.client.aclose()
         shutil.rmtree(self.socket_dir, ignore_errors=True)
+
+
+def _note_failed(slugs: list[str]) -> None:
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=FAILED_SPACES.parent, delete=False) as f:
+            f.write("".join(f"{slug}\n" for slug in slugs))
+        os.replace(f.name, FAILED_SPACES)
+    except OSError:
+        logger.exception("Liste des espaces en panne")

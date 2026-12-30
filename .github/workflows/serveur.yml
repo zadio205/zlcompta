@@ -11,6 +11,7 @@ on:
       - 'Dockerfile'
       - '.dockerignore'
       - '.github/workflows/serveur.yml'
+      - '.github/essai-mise-a-jour.sh'
   push:
     branches: [main]
     paths: *paths
@@ -89,3 +90,6 @@ jobs:
           curl -ksf -b jar2 https://localhost:8444/portail/api/cabinets
           test "$(curl -ks -o /dev/null -w '%{http_code}' https://localhost:8444/portail/api/cabinets)" = 403
           curl -s -o /dev/null -w '%{redirect_url}' -H 'Host: sans-www.localhost' http://localhost:8081/x | grep -x 'https://localhost/x'
+          docker compose down -v
+      - name: Mise à jour automatique, retour en arrière et reprise après coupure
+        run: sudo .github/essai-mise-a-jour.sh

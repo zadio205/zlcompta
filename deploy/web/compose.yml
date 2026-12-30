@@ -2,6 +2,7 @@
 #   cp deploy/web/env.exemple deploy/web/.env     (puis complétez .env : nom de domaine et messagerie)
 #   docker compose -f deploy/web/compose.yml up -d --build
 #   docker compose -f deploy/web/compose.yml exec portail python server_entry.py portail lien-proprietaire "Prénom Nom"
+#   sudo deploy/web/mise-a-jour.sh installer      (ensuite, chaque version publiée s'installe seule la nuit)
 services:
   portail:
     build: ../..
