@@ -17,6 +17,7 @@ from typing import Callable
 
 import httpx
 
+from . import confinement
 from .registry import DEMO, FOR_CABINET
 
 logger = logging.getLogger("zlcompta.portail")
@@ -38,7 +39,8 @@ class Space:
         self.slug = slug
         self.data_dir = data_dir
         self.usage = usage
-        self.socket = socket_dir / f"{slug}.sock"
+        self.run_dir = socket_dir / slug  # socket et fichiers temporaires de ce cabinet, invisibles des autres
+        self.socket = self.run_dir / "s"
         self.secret = secrets.token_urlsafe(32)
         self.lock = asyncio.Lock()
         self.proc: subprocess.Popen | None = None
@@ -53,6 +55,7 @@ class Space:
     def environment(self) -> dict:
         env = space_environment(self.slug, self.data_dir, self.usage)
         env["ZLCOMPTA_PORTAL_SECRET"] = self.secret
+        env["TMPDIR"] = str(self.run_dir / "tmp")
         return env
 
     @property
@@ -67,7 +70,8 @@ class Space:
                 return
             await self._stop()
             self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            self.socket.unlink(missing_ok=True)
+            shutil.rmtree(self.run_dir, ignore_errors=True)
+            (self.run_dir / "tmp").mkdir(parents=True, mode=0o700)
             (self.data_dir / "logs").mkdir(exist_ok=True)
             with open(self.data_dir / "logs" / "demarrage.log", "wb") as log:
                 self.proc = subprocess.Popen(
@@ -131,6 +135,8 @@ class Spaces:
         # Chemin court : une socket Unix est limitée à une centaine de caractères
         self.socket_dir = Path(tempfile.mkdtemp(prefix="zlc-"))
         self._spaces: dict[str, Space] = {}
+        if not confinement.version():
+            logger.warning("Ce noyau n'offre pas Landlock : les cabinets restent séparés par le portail, mais pas entre eux au niveau des fichiers")
         with contextlib.suppress(OSError):
             FAILED_SPACES.unlink()  # liste d'un lancement précédent
 

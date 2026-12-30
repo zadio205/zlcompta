@@ -77,9 +77,26 @@ Le numéro de version est écrit dans `backend/VERSION`. Les installeurs, l'imag
 2. Lancez à la main **Application Mac** et **Installeur Windows** (onglet **Actions**) et attendez leur succès.
 3. Posez le tag : `git tag v0.0.5 && git push origin v0.0.5`. Le tag doit porter le numéro de `backend/VERSION`, sinon la construction s'arrête. L'installeur Windows est joint seul à la Release.
 4. Joignez aussitôt le `.dmg` et son `.sha256`, téléchargés depuis le workflow **Application Mac** ou construits et signés sur votre Mac : sans eux, les Mac ne trouvent pas la mise à jour.
+5. Si vous [signez vos versions](#signer-les-versions-publiées), signez celle-ci une fois tous les fichiers en ligne.
 
 La publication met aussi à jour le [portail web](../../demarrer/version-web/) la nuit suivante.
 
 ### Taux et seuils fiscaux
 
 Les fichiers de `backend/data/millesimes` arrivent sur les postes déjà installés avec la version. Une valeur que l'utilisateur a changée lui-même est gardée.
+
+## Signer les versions publiées
+
+Sans signature, un compte GitHub volé suffit à envoyer un programme modifié à tous les utilisateurs. Avec elle, les applications et le portail installés refusent ce que l'éditeur n'a pas signé sur son propre ordinateur.
+
+1. Une seule fois : `python packaging/signer_version.py creer-cle`. La clé privée reste sur votre ordinateur, protégée par une phrase secrète. Enregistrez `packaging/cle-publication.txt` dans le dépôt.
+2. Publiez une version qui contient cette clé. Les installations qui l'ont reçue exigent la signature à partir de la suivante.
+3. Après chaque publication, une fois les fichiers Mac et Windows en ligne : `python packaging/signer_version.py signer v1.2.3`.
+
+Tant que la version n'est pas signée, elle n'est ni proposée ni installée automatiquement.
+
+:::danger
+Si vous perdez la clé ou sa phrase secrète, chaque utilisateur devra réinstaller ZLCompta à la main. Gardez-en deux copies hors ligne.
+:::
+
+Cette signature ne remplace pas les certificats d'Apple et de Windows, qui suppriment les avertissements à l'installation.

@@ -32,6 +32,7 @@ from .. import database as _db_mod
 from ..auth.context import is_server_mode
 from ..auth.service import drop_client_access, reinstate_accounts, snapshot_accounts
 from ..database import get_db, upkeep
+from ..mcp_server.security import revoke_all_tokens
 from ..migrations import SCHEMA_VERSION, open_database
 from ..models import Company, GedDocument, JournalEntry
 from ..seed import ensure_default_users, seed_demo_companies
@@ -702,6 +703,7 @@ async def restore_backup(file: UploadFile = File(...), passphrase: str = Form(de
                 adopt_foreign_chains(fresh_db)
                 migrate_ged_to_dossier_layout(fresh_db)
             companies_count = fresh_db.query(Company).count()
+            revoked_keys = revoke_all_tokens(fresh_db)
             if not is_server_mode():
                 drop_client_access(fresh_db)
         finally:
@@ -712,7 +714,8 @@ async def restore_backup(file: UploadFile = File(...), passphrase: str = Form(de
     return {
         "status": "restored",
         "scope": "cabinet",
-        "message": "Sauvegarde cabinet complète restaurée avec succès.",
+        "message": "Sauvegarde cabinet complète restaurée avec succès."
+        + (" Par sécurité, les clés des assistants IA sont révoquées : créez-en de nouvelles." if revoked_keys else ""),
         "companies_count": companies_count,
         "safety_backup": safety_backup["filename"] if safety_backup else None,
     }

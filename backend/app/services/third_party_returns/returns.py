@@ -13,6 +13,7 @@ from ...database import take_write_lock
 from ...models import Company, EdiConfiguration, FiscalYear, ReturnBeneficiary, ReturnLine, ThirdParty
 from ..edi.tdfc_format import whole_euros
 from ..paf import append_audit_block
+from ..spreadsheet import plain_text
 from . import files
 from .capital_income import INCOME_TAX_RATE, compute_income, social_rate
 from .fees import compute_fees, eur, label_key
@@ -428,11 +429,9 @@ def build_csv(db: Session, company_id: int, kind: str, year: int) -> bytes:
     out = io.StringIO()
     writer = csv.writer(out, delimiter=";")
     writer.writerow(["Bénéficiaire", "SIRET", "Profession", "Adresse", "Code postal", "Ville", "Pays", *(z["label"] for z in data["zones"]), "État", "Note"])
-    # Un tableur exécuterait un texte qui commence comme une formule
-    safe = lambda v: f"'{v}" if str(v)[:1] in ("=", "+", "-", "@") else v  # noqa: E731
     for r in data["rows"]:
         who = r["identity"]
         street = " ".join(str(who[f]) for f in ("street_number", "street_index", "street", "address_extra") if who[f])
         texts = [r["name"], who["siret"], who["profession"], street, who["postal_code"], who["city"], who["country_name"] or "France"]
-        writer.writerow([*map(safe, texts), *(r["amounts"][z["code"]] for z in data["zones"]), states[r["state"]], safe(r["note"])])
+        writer.writerow([*map(plain_text, texts), *(r["amounts"][z["code"]] for z in data["zones"]), states[r["state"]], plain_text(r["note"])])
     return ("\ufeff" + out.getvalue()).encode("utf-8")

@@ -98,7 +98,7 @@ Dans `.env`, indiquez l'adresse du site et la boîte aux lettres qui enverra les
 
 La dernière commande affiche votre lien et son code d'activation. Relancez-la avec le même nom si vous perdez vos appareils. Ouvrez ensuite **Espaces invités** dans le menu du profil.
 
-Chaque cabinet et chaque entreprise a son propre programme, sa base, ses pièces, sa clé de chiffrement et ses sauvegardes quotidiennes. Tout est dans le volume `portail-data` : réglez [la copie hors du serveur](#copier-les-données-hors-du-serveur) avant d'inviter un vrai cabinet.
+Chaque cabinet et chaque entreprise a son propre programme, sa base, ses pièces, sa clé de chiffrement et ses sauvegardes quotidiennes. Tout est dans le volume `portail-data` : réglez [la copie hors du serveur](#copier-les-données-hors-du-serveur) avant d'inviter un vrai cabinet. Le programme d'un cabinet ne peut pas ouvrir les fichiers d'un autre, si le noyau Linux du serveur offre la protection Landlock (version 5.13 ou plus récente).
 
 ### Mettre à jour le portail automatiquement
 
@@ -131,7 +131,7 @@ Une version annulée n'est pas réessayée : publiez-en une nouvelle, corrigée.
 Les trois dernières copies sont dans `/var/lib/zlcompta-maj/sauvegardes`, sur le même serveur : elles ne remplacent pas [la copie hors du serveur](#copier-les-données-hors-du-serveur). Ne modifiez pas les fichiers de ZLCompta sur le serveur, sauf `.env`, sinon la mise à jour s'arrête et vous prévient.
 
 :::caution
-Celui qui peut publier une version sur GitHub peut modifier le site de tous les cabinets. Protégez ce compte par la double authentification.
+Celui qui peut publier une version sur GitHub peut modifier le site de tous les cabinets. Protégez ce compte par la double authentification, et [signez vos versions](../../reference/contribuer/#signer-les-versions-publiées) : le serveur refuse alors toute version que vous n'avez pas signée.
 :::
 
 Un cabinet qui a son propre serveur n'est pas concerné : il installe les nouvelles versions lui-même.
@@ -140,7 +140,7 @@ Caddy, qui assure le HTTPS, reçoit aussi ses correctifs chaque nuit. S'il ne r�
 
 ### Copier les données hors du serveur
 
-Si le serveur est perdu, cette copie est la seule qui reste. Il faut un espace de stockage compatible S3, par exemple **Object Storage** chez OVHcloud, dans une autre région que le serveur. Dans `deploy/web/.env`, indiquez son adresse et ses deux clés (`ZLCOMPTA_COPIE_DEPOT`, `ZLCOMPTA_COPIE_CLE`, `ZLCOMPTA_COPIE_SECRET`), puis :
+Si le serveur est perdu, cette copie est la seule qui reste. Il faut un espace de stockage compatible S3, de préférence chez un autre hébergeur que celui du serveur : la copie survit alors aussi à un problème de compte. Dans `deploy/web/.env`, indiquez son adresse et ses deux clés (`ZLCOMPTA_COPIE_DEPOT`, `ZLCOMPTA_COPIE_CLE`, `ZLCOMPTA_COPIE_SECRET`), puis :
 
 ```bash
 sudo deploy/web/copie-externe.sh installer

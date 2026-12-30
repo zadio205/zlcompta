@@ -14,6 +14,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
 from ..access import SIGNED_WEBHOOK
+from ..page_policy import isolate_active_content
 from .context import administrator, current_user_var, is_hosted, is_invitation_mode
 from .dossiers import refuse_foreign_dossier
 from .service import COOKIE_NAME, resolve_session
@@ -46,6 +47,7 @@ EC_ONLY = [
     ({"PUT"}, re.compile(r"^/api/edi-edificas/config/?$")),  # identifiants partenaires EDI
     ({"PUT"}, re.compile(r"^/api/ai/config/?$")),  # clés API et adresse du fournisseur IA
     ({"POST"}, re.compile(r"^/api/ai/models/discover/?$")),
+    ({"POST", "PUT"}, re.compile(r"^/api/millesimes(/|$)")),  # taux et formulaires communs à tous les dossiers
 ]
 # Modifie les fichiers de configuration du poste qui héberge le serveur : sans objet à distance.
 SERVER_FORBIDDEN = re.compile(r"^/api/mcp/desktop-clients(/|$)")
@@ -137,8 +139,8 @@ class ServerAuthMiddleware:
                 out = MutableHeaders(scope=message)
                 out["Cache-Control"] = "no-store"
                 # Une pièce HTML ou SVG déposée en GED ne doit pas s'exécuter avec la session de l'utilisateur.
-                if out.get("content-type", "").split(";")[0].strip().lower() in ("text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", "application/xml") and path.startswith("/api/"):
-                    out["Content-Security-Policy"] = "sandbox"
+                if path.startswith("/api/"):
+                    isolate_active_content(out)
             await send(message)
 
         ctx = current_user_var.set(user)

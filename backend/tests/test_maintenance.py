@@ -165,12 +165,12 @@ def test_one_version_number_everywhere():
 class Desktop:
     """Le moteur, lancé comme le font les applications Mac et Windows."""
 
-    def __init__(self, data: Path):
+    def __init__(self, data: Path, **env_more):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         env = {k: v for k, v in os.environ.items() if not k.startswith("ZLCOMPTA_")}
-        env.update(ZLCOMPTA_DATA_DIR=str(data), ZLCOMPTA_PORT=str(port), ZLCOMPTA_AUTO_BACKUP="0", ZLCOMPTA_VEILLE_AUTO="0")
+        env.update(ZLCOMPTA_DATA_DIR=str(data), ZLCOMPTA_PORT=str(port), ZLCOMPTA_AUTO_BACKUP="0", ZLCOMPTA_VEILLE_AUTO="0", **env_more)
         self.log = open(data.parent / "moteur.log", "ab")
         self.proc = subprocess.Popen([sys.executable, "server_entry.py"], cwd=BACKEND, env=env, stdout=self.log, stderr=self.log)
         self.http = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=60, trust_env=False)
@@ -236,3 +236,26 @@ def test_a_newer_database_asks_for_the_latest_version(tmp_path):
         assert "Installez la dernière version" in desktop.http.get("/").text
         assert desktop.http.post("/api/secours/restaurer", data={"name": "x"}).status_code == 409
     assert (data / "zlcompta.db").read_bytes() == before
+
+
+def test_the_recovery_screen_only_opens_from_the_window(tmp_path):
+    """Avec la clé de lancement : la fenêtre entre par /ouvrir, et reste reliée une fois la sauvegarde restaurée."""
+    data = tmp_path / "donnees"
+    data.mkdir()
+    with Desktop(data) as desktop:
+        desktop.wait("ok")
+        backup = desktop.http.post("/api/system/backup/create-local").json()["backup"]["filename"]
+    for suffix in ("-wal", "-shm"):
+        Path(f"{data / 'zlcompta.db'}{suffix}").unlink(missing_ok=True)
+    (data / "zlcompta.db").write_bytes(b"pas une base" * 1000)
+    with Desktop(data, ZLCOMPTA_LAUNCH_KEY="cle-du-lancement") as desktop:
+        desktop.wait("secours")
+        assert desktop.http.get("/").status_code == 403
+        assert desktop.http.post("/api/secours/restaurer", data={"name": backup}).status_code == 403
+        window = httpx.Client(base_url=desktop.http.base_url, timeout=60, trust_env=False, follow_redirects=True)
+        with window:
+            assert backup in window.get("/ouvrir", params={"cle": "cle-du-lancement"}).text
+            assert window.post("/api/secours/restaurer", data={"name": backup}).status_code == 200
+            desktop.wait("ok")
+            assert window.get("/api/companies").status_code == 200
+        assert desktop.http.get("/api/companies").status_code == 403

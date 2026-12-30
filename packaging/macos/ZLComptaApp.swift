@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var backendProcess: Process?
     private var serverPort: UInt16 = 18420
     private var serverURL: URL!
+    // Connue de cette fenêtre et du moteur seulement : les autres sessions du même Mac n'obtiennent rien
+    private let launchKey = UUID().uuidString + UUID().uuidString
+    private var openingURL: URL { URL(string: "ouvrir?cle=\(launchKey)", relativeTo: serverURL)!.absoluteURL }
     private var dataDirURL: URL!
     private var logFileURL: URL!
     private var healthTimer: Timer?
@@ -26,6 +29,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let raw = (Bundle.main.infoDictionary?["ZLGitHubRepo"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return (raw?.isEmpty == false) ? raw! : "zadio205/zlcompta"
+    }
+
+    /// Vide tant que l'éditeur ne signe pas ses versions (packaging/signer_version.py)
+    var publisherKey: String {
+        (Bundle.main.infoDictionary?["ZLPublisherKey"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     var logsDirectoryURL: URL {
@@ -268,7 +277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     @objc private func openInBrowser() {
-        NSWorkspace.shared.open(serverURL)
+        NSWorkspace.shared.open(openingURL)
     }
 
     @objc private func zoomIn() {
@@ -464,6 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         env["ZLCOMPTA_SEED_DEMO"] = "0"
         env["ZLCOMPTA_HOST"] = "127.0.0.1"
         env["ZLCOMPTA_PORT"] = String(serverPort)
+        env["ZLCOMPTA_LAUNCH_KEY"] = launchKey
         env["ZLCOMPTA_DATA_DIR"] = dataDirURL.path
         env["ZLCOMPTA_STATIC_DIR"] = frontendDir.path
         env["ZLCOMPTA_BUNDLED_DATA_DIR"] = bundledDataDir.path
@@ -528,7 +538,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 DispatchQueue.main.async {
                     self.healthTimer?.invalidate()
                     let req = URLRequest(
-                        url: self.serverURL,
+                        url: self.openingURL,
                         cachePolicy: .reloadIgnoringLocalCacheData,
                         timeoutInterval: 60.0
                     )
@@ -733,6 +743,7 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
     private var pendingAsset: GitHubAsset?
     private var pendingRelease: GitHubRelease?
     private var expectedSha256: String?
+    private var publisherSignature: String?
     private var downloadedFileURL: URL?
 
     init(appDelegate: AppDelegate) {
@@ -862,6 +873,30 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
         }.resume()
     }
 
+    /// Signature faite hors de GitHub : un compte GitHub volé ne suffit pas à publier une version.
+    private func fetchPublisherSignature(for asset: GitHubAsset, in assets: [GitHubAsset], completion: @escaping (String?) -> Void) {
+        guard let file = assets.first(where: { $0.name == "signatures.json" }), let url = URL(string: file.browser_download_url) else {
+            completion(nil)
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10.0
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            let signatures = data.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
+            completion(signatures?[asset.name])
+        }.resume()
+    }
+
+    private static func isSignedByPublisher(name: String, tag: String, sha256: String, signature: String?, key: String) -> Bool {
+        let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        // Le nom porte la version : une ancienne version signée ne peut pas être présentée comme nouvelle
+        guard name.contains("-\(version)-"),
+              let signature = signature.flatMap({ Data(base64Encoded: $0) }),
+              let raw = Data(base64Encoded: key),
+              let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: raw) else { return false }
+        return publicKey.isValidSignature(signature, for: Data("zlcompta-publication\n\(name)\n\(sha256)".utf8))
+    }
+
     // MARK: - Public Entry Point
 
     func checkForUpdates(interactive: Bool) {
@@ -938,6 +973,10 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
                 }
 
                 if !interactive {
+                    // Publiée mais pas encore signée par l'éditeur : elle sera proposée une fois signée
+                    if !appDelegate.publisherKey.isEmpty && !release.assets.contains(where: { $0.name == "signatures.json" }) {
+                        return
+                    }
                     let skipped = UserDefaults.standard.string(forKey: self.skippedVersionKey) ?? ""
                     if !skipped.isEmpty && !Self.isVersion(release.tag_name, newerThan: skipped) {
                         return
@@ -1046,6 +1085,7 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
         activeTempDir = tempDir
         pendingAsset = asset
         pendingRelease = release
+        publisherSignature = nil
         expectedSha256 = nil
         downloadedFileURL = nil
 
@@ -1054,10 +1094,11 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
         let currentVersion = appDelegate?.currentAppVersion ?? "0.0.0"
         let userAgent = "ZLCompta-macOS-Updater/\(currentVersion)"
 
-        resolveExpectedSha256(for: asset, in: release.assets, userAgent: userAgent) { [weak self] shaHex in
+        let begin: (String?, String?) -> Void = { [weak self] shaHex, signature in
             DispatchQueue.main.async {
                 guard let self = self, self.isUpdating else { return }
                 self.expectedSha256 = shaHex
+                self.publisherSignature = signature
 
                 let cfg = URLSessionConfiguration.ephemeral
                 cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -1071,6 +1112,9 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
                 self.updateProgressUI(status: "Téléchargement de \(asset.name)…", fraction: nil)
                 task.resume()
             }
+        }
+        resolveExpectedSha256(for: asset, in: release.assets, userAgent: userAgent) { [weak self] shaHex in
+            self?.fetchPublisherSignature(for: asset, in: release.assets) { begin(shaHex, $0) }
         }
     }
 
@@ -1221,6 +1265,10 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
         }
 
         let expectedHash = expectedSha256
+        let key = appDelegate?.publisherKey ?? ""
+        let isSigned = key.isEmpty || Self.isSignedByPublisher(
+            name: asset.name, tag: pendingRelease?.tag_name ?? "", sha256: expectedHash ?? "", signature: publisherSignature, key: key
+        )
         cancelButton?.isEnabled = false
         updateProgressUI(status: "Vérification de l'intégrité et extraction…", fraction: nil)
 
@@ -1229,6 +1277,7 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
                 downloadedFile: fileURL,
                 assetName: asset.name,
                 expectedSha256: expectedHash,
+                isSigned: isSigned,
                 tempDir: tempDir
             )
         }
@@ -1291,6 +1340,7 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
         downloadedFile: URL,
         assetName: String,
         expectedSha256: String?,
+        isSigned: Bool,
         tempDir: URL
     ) {
         do {
@@ -1300,6 +1350,13 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
                     domain: "ZLComptaUpdater",
                     code: 11,
                     userInfo: [NSLocalizedDescriptionKey: "L'empreinte de contrôle de cette version est introuvable. Mise à jour annulée par sécurité."]
+                )
+            }
+            guard isSigned else {
+                throw NSError(
+                    domain: "ZLComptaUpdater",
+                    code: 12,
+                    userInfo: [NSLocalizedDescriptionKey: "Cette version ne porte pas la signature de l'éditeur de ZLCompta. Mise à jour annulée par sécurité."]
                 )
             }
             let actual = try Self.computeSha256(fileURL: downloadedFile)

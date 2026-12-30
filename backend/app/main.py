@@ -26,7 +26,7 @@ from .database import NotANumber, SessionLocal, upkeep
 from .limits import BodyLimitMiddleware
 from .migrations import SCHEMA_VERSION, open_database
 from .outbound import refuse_private_addresses
-from .page_policy import PAGE_POLICY
+from .page_policy import PAGE_POLICY, isolate_active_content
 from .routers import accounting, ai_agent, annual_legal, assets_tax_pdf, auth, banking, client_space, companies, crm_entreprise, crm_mzc, edi, edi_edificas, edi_gateway, innovations, mcp_admin, payments, statements, subscriptions, system, third_party_returns, time_tracking, usage, v3_suite, veille
 from .routers import client_codes, comptable, invitations
 from .seed import seed_database
@@ -170,6 +170,8 @@ async def add_security_headers(request: Request, call_next):
     set_current_actor(request.headers.get("X-ZL-Actor"), request.headers.get("X-ZL-Role"))
     refusal = await run_in_threadpool(_archived_refusal, request.method, request.url.path)
     response = JSONResponse(status_code=409, content={"detail": refusal}) if refusal else await call_next(request)
+    if request.url.path.startswith("/api/"):
+        isolate_active_content(response.headers)  # une pièce déposée par un client ne doit pas agir sur les dossiers
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")

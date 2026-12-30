@@ -77,6 +77,7 @@ mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
 cp "$ROOT_DIR/packaging/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$APP_BUNDLE/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APP_VERSION" "$APP_BUNDLE/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :ZLPublisherKey $(tr -d '[:space:]' < "$ROOT_DIR/packaging/cle-publication.txt")" "$APP_BUNDLE/Contents/Info.plist"
 
 echo "==> [4/6] Génération de l'icône AppIcon.icns et compilation de l'enveloppe native Swift + OCR Vision..."
 "$ROOT_DIR/backend/.venv/bin/python" \

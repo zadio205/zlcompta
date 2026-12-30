@@ -98,9 +98,9 @@ def list_tokens(db: Session = Depends(get_db)):
 def create_token(payload: TokenCreate, db: Session = Depends(get_db)):
     try:
         scopes = normalize_scopes(payload.scopes)
+        tok, secret = create_personal_token(db, payload.name, scopes, payload.company_ids, payload.actor_name, payload.expires_in_days)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    tok, secret = create_personal_token(db, payload.name, scopes, payload.company_ids, payload.actor_name, payload.expires_in_days)
     return {**_token_out(tok, db), "token": secret, "warning": "Copiez cette clé maintenant : elle ne sera plus jamais affichée."}
 
 

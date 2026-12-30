@@ -17,6 +17,7 @@ on:
   schedule:
     - cron: '0 4 * * 1'
 
+# Ce travail publie les fichiers installés chez les utilisateurs : ses composants sont figés à une version précise
 permissions:
   contents: read
 
@@ -25,11 +26,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -37,7 +38,7 @@ jobs:
             backend/constraints.txt
             packaging/windows/requirements-windows.txt
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -97,7 +98,7 @@ jobs:
           # Pas de -Wait : il attendrait aussi ZLCompta.exe lancé en fin d'installation.
           if (-not $p.WaitForExit(300000)) { throw "Installeur bloqué" }
           if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "Installeur : code $($p.ExitCode)" }
-          foreach ($f in "ZLCompta.exe","zlcompta-backend.exe","VERSION","frontend\index.html") {
+          foreach ($f in "ZLCompta.exe","zlcompta-backend.exe","VERSION","cle-publication.txt","frontend\index.html") {
             if (-not (Test-Path "$dir\$f")) { throw "Fichier manquant après installation : $f" }
           }
           # L'installeur peut lancer ZLCompta (postinstall) : on repart d'un état propre.
@@ -114,6 +115,17 @@ jobs:
           if (-not $ok) { throw "ZLCompta.exe n'a pas démarré le moteur" }
           if ($launcher.HasExited) { throw "Le lanceur s'est arrêté (code $($launcher.ExitCode))" }
           Write-Host "Lanceur + moteur OK"
+          # Sans la clé de ce lancement, une autre session du poste n'obtient rien ; la fenêtre, elle, doit être reliée
+          try { Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:18420/api/companies" -TimeoutSec 5 | Out-Null; $status = 200 }
+          catch { $status = [int]$_.Exception.Response.StatusCode }
+          if ($status -ne 403) { throw "L'API répond $status sans la clé de lancement" }
+          $linked = $false
+          for ($i = 0; $i -lt 60 -and -not $linked; $i++) {
+            Start-Sleep 1
+            $linked = [bool](Select-String -Path "$env:LOCALAPPDATA\ZLCompta\logs\*.log" -Pattern "reli.e au moteur" -Quiet)
+          }
+          if (-not $linked) { throw "La fenêtre n'a pas pu se relier au moteur" }
+          Write-Host "Clé de lancement OK"
           # Le moteur doit s'arrêter avec le lanceur (Job Object), même en cas d'arrêt brutal.
           Stop-Process -Id $launcher.Id -Force
           Start-Sleep 3
@@ -124,7 +136,7 @@ jobs:
           if ($unins.ExitCode -ne 0) { throw "Désinstallation : code $($unins.ExitCode)" }
           Write-Host "Désinstallation OK"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ZLCompta-${{ steps.ver.outputs.version }}-Windows-x64
           path: |

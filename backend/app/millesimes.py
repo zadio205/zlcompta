@@ -992,6 +992,8 @@ def list_millesimes() -> List[dict]:
 
 def save_millesime_pack(pack: dict) -> dict:
     yr = int(pack["millesime"])
+    if not 2000 <= yr <= 2100:
+        raise ValueError(f"Année de millésime invalide : {yr}.")
     all_m = _load_all()
     if (DATA_DIR / f"{yr}.json").exists() and yr in all_m:
         base = copy.deepcopy(all_m[yr])

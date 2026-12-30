@@ -69,6 +69,23 @@ derniere_version() {
 # Le portail inscrit ici, après chaque tour des cabinets, ceux qui ne démarrent pas. Fichier absent : premier tour inachevé.
 en_panne() { compose exec -T portail cat /tmp/zlcompta-espaces-en-panne 2>/dev/null </dev/null; }
 
+# Quand l'éditeur a une clé (packaging/cle-publication.txt de la version EN PLACE), la nouvelle version doit porter sa
+# signature, faite hors de GitHub : un compte GitHub volé ne suffit pas à installer quoi que ce soit ici.
+signature_valable() {
+  local version=$1 commit=$2 image=$3 cle depot_web signatures
+  cle=$(depot show HEAD:packaging/cle-publication.txt 2>/dev/null | tr -d '[:space:]') || cle=""
+  [ -n "$cle" ] || return 0
+  depot_web=$(depot remote get-url origin | sed -e 's|^git@github.com:|https://github.com/|' -e 's|\.git$||')
+  signatures=$(curl -fsSL --retry 3 --max-time 60 "$depot_web/releases/download/$version/signatures.json") || return 1
+  docker run --rm -i --network none --entrypoint python "$image" -c '
+import base64, json, sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+key, name, commit = sys.argv[1:]
+signature = base64.b64decode(json.load(sys.stdin)[name])
+Ed25519PublicKey.from_public_bytes(base64.b64decode(key)).verify(signature, f"zlcompta-publication\n{name}\n{commit}".encode())
+' "$cle" "web-$version" "$commit" <<<"$signatures" >/dev/null 2>&1
+}
+
 # Réussit quand tous les cabinets répondent, sauf ceux qui étaient déjà en panne ($1)
 tout_repond() {
   local avant=$1 debut=$SECONDS panne_depuis="" liste nouveaux id
@@ -146,6 +163,8 @@ mettre_a_jour() {
   image=$(docker inspect -f '{{.Image}}' "$conteneur")
   volume=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$conteneur")
   [ -n "$volume" ] || empecher "$version" "Le volume des données est introuvable."
+
+  signature_valable "$version" "$commit" "$image" || empecher "$version" "Cette version ne porte pas la signature de l'éditeur."
 
   # Place pour la copie des données, l'image et la marge du système, en Mo
   besoin=$(($(sur_les_donnees "$image" "$volume" 'du -sm /data | cut -f1') + 4000))

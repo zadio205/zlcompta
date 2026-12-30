@@ -30,6 +30,8 @@
     <true/>
     <key>NSHumanReadableCopyright</key>
     <string>© 2026 ZLCompta — Suite Comptable &amp; Fiscale</string>
+    <key>ZLPublisherKey</key>
+    <string></string>
     <key>ZLGitHubRepo</key>
     <string>zadio205/zlcompta</string>
     <key>NSLocalNetworkUsageDescription</key>

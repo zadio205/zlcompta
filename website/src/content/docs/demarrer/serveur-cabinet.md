@@ -59,7 +59,7 @@ Le programme doit rester ouvert. Pensez à autoriser le port `8443` dans le pare
 3. Reconnectez-vous. Les comptes créés sur le serveur sont conservés.
 4. Dans **Comptes du cabinet**, attribuez de nouveau les dossiers aux collaborateurs qui n'ont pas accès à tous.
 
-Les identifiants des partenaires EDI et les clés API des assistants IA suivent avec une archive faite par une version récente. Sinon, saisissez-les de nouveau.
+Les identifiants des partenaires EDI et les clés API des assistants IA suivent avec une archive faite par une version récente. Sinon, saisissez-les de nouveau. Les clés d'accès du connecteur IA, elles, sont à recréer.
 
 ## Qui peut faire quoi
 
@@ -71,6 +71,7 @@ Les identifiants des partenaires EDI et les clés API des assistants IA suivent 
 | Statut « Validé EC » en révision, clôture d'exercice | Oui | Non |
 | Comptes du cabinet, sauvegarde et restauration | Oui | Non |
 | Configuration EDI, fournisseur IA, clés du connecteur IA | Oui | Non |
+| Taux et formulaires des millésimes, communs à tous les dossiers | Oui | Consultation |
 
 ### Attribuer les dossiers
 

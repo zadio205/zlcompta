@@ -9,21 +9,24 @@ Lanceur natif Windows de ZLCompta (ZLCompta.exe).
   4. arrête proprement le moteur à la fermeture (Job Object Windows : le moteur
      ne peut pas rester orphelin même si le lanceur est tué) ;
   5. vérifie les mises à jour sur les releases GitHub (installeur *-Windows-x64-Setup.exe,
-     contrôle SHA-256) et relance l'installeur en mode silencieux.
+     contrôle SHA-256 et signature de l'éditeur) et relance l'installeur en mode silencieux.
 """
 from __future__ import annotations
 
+import base64
 import ctypes
 import hashlib
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -186,10 +189,19 @@ class Backend:
         self.ddir = ddir
         self.proc: Optional[subprocess.Popen] = None
         self._logfh = None
+        # Connue de cette fenêtre et du moteur seulement : les autres sessions du même ordinateur n'obtiennent rien
+        self.key = secrets.token_urlsafe(32)
 
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/"
+
+    def opening_url(self, target: str = "") -> str:
+        """Adresse à ouvrir : celles de ZLCompta reçoivent la clé de ce lancement, les autres ne changent pas."""
+        target = target or self.url
+        if not target.startswith(self.url):
+            return target
+        return f"{self.url}ouvrir?" + urllib.parse.urlencode({"cle": self.key, "vers": target[len(self.url) - 1:]})
 
     def start(self) -> None:
         exe = backend_executable()
@@ -202,6 +214,7 @@ class Backend:
             "ZLCOMPTA_SEED_DEMO": "0",
             "ZLCOMPTA_HOST": "127.0.0.1",
             "ZLCOMPTA_PORT": str(self.port),
+            "ZLCOMPTA_LAUNCH_KEY": self.key,
             "ZLCOMPTA_DATA_DIR": str(self.ddir),
             "ZLCOMPTA_STATIC_DIR": str(root / "frontend"),
             "ZLCOMPTA_BUNDLED_DATA_DIR": str(root / "bundled_data"),
@@ -317,6 +330,32 @@ def expected_sha256(asset: dict, assets: list[dict]) -> Optional[str]:
     return None
 
 
+def publisher_key() -> str:
+    """Clé publique de l'éditeur, livrée avec cette version. Vide : l'éditeur ne signe pas encore ses versions."""
+    try:
+        return (app_dir() / "cle-publication.txt").read_text(encoding="ascii").strip()
+    except OSError:
+        return ""
+
+
+def signed_by_publisher(assets: list[dict], tag: str, name: str, sha256: str, key: str) -> bool:
+    """Signature faite hors de GitHub (packaging/signer_version.py) : un compte GitHub volé ne suffit pas à publier."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    # Le nom porte la version : une ancienne version signée ne peut pas être présentée comme nouvelle
+    if f"-{tag.lstrip('v')}-" not in name:
+        return False
+    try:
+        url = next(a["browser_download_url"] for a in assets if a.get("name") == "signatures.json")
+        signature = base64.b64decode(json.loads(_http_get(url, 10))[name], validate=True)
+        Ed25519PublicKey.from_public_bytes(base64.b64decode(key, validate=True)).verify(
+            signature, f"zlcompta-publication\n{name}\n{sha256}".encode())
+        return True
+    except (StopIteration, KeyError, TypeError, ValueError, OSError, InvalidSignature):
+        return False
+
+
 class Updater:
     def __init__(self, launcher: "Launcher"):
         self.launcher = launcher
@@ -351,6 +390,10 @@ class Updater:
             if interactive:
                 message_box(f"ZLCompta {current} est à jour.")
             return
+        key = publisher_key()
+        if key and not interactive and not any(a.get("name") == "signatures.json" for a in rel["assets"]):
+            log(f"Mise à jour {tag} pas encore signée par l'éditeur")
+            return
         answer = message_box(
             f"Une nouvelle version de ZLCompta est disponible : {tag.lstrip('v')}\n"
             f"(version installée : {current}).\n\n"
@@ -364,6 +407,10 @@ class Updater:
         if not sha:
             message_box("L'empreinte de contrôle de cette version est introuvable. Mise à jour annulée par sécurité.\n"
                         "Réessayez plus tard ou téléchargez l'installeur depuis la page du projet.",
+                        flags=MB_OK | MB_ICONERROR)
+            return
+        if key and not signed_by_publisher(rel["assets"], tag, asset["name"], sha, key):
+            message_box("Cette version ne porte pas la signature de l'éditeur de ZLCompta. Mise à jour annulée par sécurité.",
                         flags=MB_OK | MB_ICONERROR)
             return
         tmp = Path(tempfile.mkdtemp(prefix="zlcompta-update-")) / asset["name"]
@@ -417,10 +464,10 @@ class Launcher:
     # -- menu actions -------------------------------------------------------
     def reload(self) -> None:
         if self.window:
-            self.window.load_url(self.backend.url)
+            self.window.load_url(self.backend.opening_url())
 
     def open_browser(self) -> None:
-        webbrowser.open(self.backend.url)
+        webbrowser.open(self.backend.opening_url())
 
     def open_data(self) -> None:
         os.startfile(str(self.ddir)) if IS_WINDOWS else webbrowser.open(self.ddir.as_uri())
@@ -457,7 +504,7 @@ class Launcher:
             self.window.load_html(error_html(str(exc), self.ddir / "logs"))
             return
         if self.backend.wait_healthy():
-            self.window.load_url(self.backend.url)
+            self.window.load_url(self.backend.opening_url())
             time.sleep(5)
             if os.environ.get("ZLCOMPTA_DISABLE_UPDATES", "") != "1":
                 self.updater.check(interactive=False)
@@ -474,6 +521,9 @@ class Launcher:
             log(f"pywebview indisponible ({exc!r}) : ouverture dans le navigateur")
             return self.run_in_browser()
 
+        # pywebview confie les liens « nouvel onglet » au navigateur : un PDF de ZLCompta doit y arriver avec la clé
+        system_open = webbrowser.open
+        webbrowser.open = lambda url, *args, **kwargs: system_open(self.backend.opening_url(url), *args, **kwargs)
         webview.settings["ALLOW_DOWNLOADS"] = True
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
         menu = [
@@ -523,7 +573,7 @@ class Launcher:
                 message_box("Le moteur ZLCompta n'a pas pu démarrer.\nJournaux : "
                             f"{self.ddir / 'logs'}", flags=MB_OK | MB_ICONERROR)
                 return
-            webbrowser.open(self.backend.url)
+            webbrowser.open(self.backend.opening_url())
             message_box(
                 "ZLCompta est ouvert dans votre navigateur.\n\n"
                 "Gardez cette fenêtre ouverte pendant votre travail ; cliquez sur OK pour quitter ZLCompta.",
