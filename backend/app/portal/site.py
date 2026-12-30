@@ -19,6 +19,7 @@ from starlette.background import BackgroundTask
 
 from ..services import mailer
 from .registry import AT_CABINET, DEMO, FOR_BUSINESS, FOR_CABINET, ON_PORTAL, Registry
+from .outages import Outages
 from .spaces import Space, Spaces, SpaceUnavailable
 
 SPACE_COOKIE = "zlc_espace"
@@ -84,9 +85,11 @@ def create_site(data_dir: Path, static_dir: Path, page_policy: str) -> FastAPI:
         cabinet = registry.get(slug) if _SLUG.fullmatch(slug) else None
         return cabinet if cabinet and cabinet["hosting"] == ON_PORTAL else None
 
+    outages = Outages(lambda slug: (known(slug) or {}).get("name", slug))
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        keeper = asyncio.create_task(spaces.keep_running(active_slugs))
+        keeper = asyncio.create_task(spaces.keep_running(active_slugs, outages.note))
         yield
         keeper.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -274,6 +277,11 @@ def create_site(data_dir: Path, static_dir: Path, page_policy: str) -> FastAPI:
     @app.get("/api/health")
     async def health():
         return {"status": "ok", "app": "ZLCompta"}
+
+    @app.get("/portail/api/etat")
+    async def state():
+        """Pour un service de surveillance : 503 dès qu'un espace est en panne, sans dire lequel."""
+        return JSONResponse({"status": "panne" if outages.down else "ok", "en_panne": outages.down}, status_code=503 if outages.down else 200)
 
     @app.api_route("/api/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
     async def cabinet_api(path: str, request: Request):

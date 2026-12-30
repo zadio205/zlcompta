@@ -250,7 +250,8 @@ def main(argv: list[str]) -> int:
     from .log_files import configure_logging
     from .main import app, _STATIC_DIR
 
-    configure_logging(DATA_DIR / "logs", "zlcompta-serveur.log")
+    # Sur le portail, la sortie va dans demarrage.log, qui grossirait sans limite
+    configure_logging(DATA_DIR / "logs", "zlcompta-serveur.log", console=not args.uds)
 
     if _STATIC_DIR is None:
         print("Interface web introuvable : lancez « npm run build » dans frontend/.", file=sys.stderr)

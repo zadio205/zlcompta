@@ -22,7 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     var currentAppVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.0.4"
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.0.0"
     }
 
     var githubRepo: String {
@@ -1091,7 +1091,7 @@ final class AppUpdater: NSObject, URLSessionDownloadDelegate {
 
         showProgressWindow(initialStatus: "Préparation de la mise à jour \(release.tag_name)…")
 
-        let currentVersion = appDelegate?.currentAppVersion ?? "0.0.4"
+        let currentVersion = appDelegate?.currentAppVersion ?? "0.0.0"
         let userAgent = "ZLCompta-macOS-Updater/\(currentVersion)"
 
         let begin: (String?, String?) -> Void = { [weak self] shaHex, signature in

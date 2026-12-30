@@ -804,6 +804,13 @@ export interface RevisionDeepLink {
   nonce: number
 }
 
+/** Ce qui demande une action de l'administrateur : voir backend/app/services/upkeep_alerts.py */
+export interface UpkeepAlert {
+  code: string
+  text: string
+  url?: string
+}
+
 export interface DataCheckupReport {
   to_fix_count: number
   to_review_count: number

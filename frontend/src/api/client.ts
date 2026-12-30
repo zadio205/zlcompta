@@ -1,4 +1,4 @@
-import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, DirectoryCompany, EntriesPage, FileImportOptions, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ReturnContact, ReturnKind, ReturnRow, ServerAccount, SharedStatement, Subscription, TaxOfficeDirectory, ThirdPartyReturn, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UsualAccounts } from '../types'
+import type { AnnualLegalInput, AnnualLegalState, AuthStatus, CabinetClientSpace, ClientSpaceView, CollectOverviewRow, DataCheckupReport, DirectoryCompany, EntriesPage, FileImportOptions, JournalEntry, LegalOverviewRow, MissingInvoice, PaymentsOverview, PayrollFileOptions, ReturnContact, ReturnKind, ReturnRow, ServerAccount, SharedStatement, Subscription, TaxOfficeDirectory, ThirdPartyReturn, TimeEntry, TimeEntryInput, TimeOptions, TimeReport, TimeSettings, UpkeepAlert, UsualAccounts } from '../types'
 import type { ActivationStep, CabinetLink, ClientAccess, ClientCode, Invitation, InvitationPreview, MySpace, PortalCabinet } from '../types'
 
 const API_BASE =
@@ -1299,6 +1299,7 @@ export const api = {
   getSystemInfo: () => request<any>('/system/info'),
   getDossiersStorage: () => request<any>('/system/dossiers/storage'),
   migrateDossiersStorage: () => request<any>('/system/dossiers/migrate-storage', { method: 'POST' }),
+  getUpkeepAlerts: () => request<{ alerts: UpkeepAlert[] }>('/system/alerts'),
   getDataCheckup: () => request<DataCheckupReport>('/system/data-checkup'),
   cleanDataCheckup: () =>
     request<DataCheckupReport & { safety_backup: string }>('/system/data-checkup/clean', { method: 'POST' }),

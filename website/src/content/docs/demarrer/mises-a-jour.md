@@ -19,6 +19,10 @@ Une fois installée (**Applications** sur macOS ou `%LOCALAPPDATA%\Programs\ZLCo
 2. Elle vérifie l'empreinte **SHA-256** du fichier publié avec la version. Si cette empreinte est absente ou différente, rien n'est installé. Quand l'éditeur signe ses versions, elle vérifie aussi sa signature.
 3. Elle remplace l'application (en mode silencieux via Inno Setup sur Windows) **sans toucher à vos données**, puis redémarre automatiquement.
 
+Les taux et seuils fiscaux livrés avec la version remplacent les anciens. Ceux que vous avez changés vous-même dans ZLCompta sont gardés.
+
+Le [serveur d'un cabinet](../serveur-cabinet/#mettre-à-jour) se met à jour à la main.
+
 :::note
 Chaque version publiée met aussi à jour cette documentation. Ce qui a changé est listé dans [Nouveautés](../../reference/nouveautes/).
 :::

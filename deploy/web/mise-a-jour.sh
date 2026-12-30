@@ -36,10 +36,12 @@ sur_les_donnees() {
   docker run --rm --user 0 --network none --entrypoint sh -v "$volume:/data" -v "$DOSSIER/sauvegardes:/sauvegardes" "$image" -c "$@"
 }
 
+reglage() { sed -n "s/^$1=//p" "$ICI/.env" 2>/dev/null | tail -n 1 | tr -d "\"' \r"; }
+
 prevenir() {
   local sujet=$1 texte=$2 adresse
   dire "$sujet"; dire "$texte"
-  adresse=$(sed -n 's/^ZLCOMPTA_MAJ_EMAIL=//p' "$ICI/.env" 2>/dev/null | tail -n 1 | tr -d "\"' \r")
+  adresse=$(reglage ZLCOMPTA_MAJ_EMAIL)
   [ -n "$adresse" ] || return 0
   compose run --rm --no-deps -T portail python -c 'import sys; from app.services.mailer import send; send(*sys.argv[1:])' \
     "$adresse" "$sujet" "$texte" </dev/null >/dev/null 2>&1 || dire "L'e-mail d'information n'a pas pu partir."
@@ -174,6 +176,8 @@ mettre_a_jour() {
   depot archive "$commit" | tar -x -C "$TEMPORAIRE"
   docker compose -f "$TEMPORAIRE/deploy/web/compose.yml" --env-file "$ICI/.env" config -q || empecher "$version" "Un réglage manque dans deploy/web/.env."
   docker compose -f "$TEMPORAIRE/deploy/web/compose.yml" --env-file "$ICI/.env" pull -q --ignore-buildable --policy missing || empecher "$version" "Un composant n'a pas pu être téléchargé."
+  # Derniers correctifs du système et de Python ; hors ligne, la construction garde les images déjà là
+  sed -n 's/^FROM \([^ ]*\).*/\1/p' "$TEMPORAIRE/Dockerfile" | while read -r base; do docker pull -q "$base" >/dev/null 2>&1 || true; done
   docker build -q --build-arg "VERSION=${version#v}" -t "$IMAGE:nouvelle" "$TEMPORAIRE" || empecher "$version" "La construction a échoué."
 
   avant=$(en_panne || true)
@@ -208,6 +212,37 @@ mettre_a_jour() {
   rm -f "$DOSSIER"/sauvegardes/*.partiel
   ls -1 "$DOSSIER"/sauvegardes/*.tar.gz | sort -r | tail -n +$((GARDER + 1)) | xargs -r -d '\n' rm -f
   prevenir "ZLCompta : $version en ligne" "Le site est passé à la version $version et tous les espaces répondent. Données d'avant la mise à jour : $DOSSIER/sauvegardes/$sauvegarde"
+}
+
+site_repond() {
+  local domaine port
+  domaine=$(reglage ZLCOMPTA_DOMAIN) port=$(reglage ZLCOMPTA_HTTPS_PORT)
+  for _ in $(seq "${ZLCOMPTA_MAJ_ATTENTE_CADDY:-60}"); do
+    curl -ksf --max-time 5 --noproxy '*' --resolve "$domaine:${port:-443}:127.0.0.1" -o /dev/null "https://$domaine:${port:-443}/api/health" && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# Caddy est exposé sur Internet : ses correctifs s'installent sans attendre une version de ZLCompta
+mettre_a_jour_caddy() {
+  local conteneur ancienne nouvelle
+  conteneur=$(compose ps -q caddy)
+  [ -n "$conteneur" ] || return 0
+  ancienne=$(docker inspect -f '{{.Image}}' "$conteneur")
+  compose pull -q caddy || { dire "Caddy : téléchargement impossible, nouvel essai la nuit prochaine."; return 0; }
+  nouvelle=$(docker image inspect -f '{{.Id}}' caddy:2)
+  [ "$nouvelle" != "$ancienne" ] || return 0
+  if [ "$(cat "$DOSSIER/caddy-echec" 2>/dev/null)" != "$nouvelle" ]; then
+    compose up -d --no-build --no-deps caddy || true
+    if site_repond; then dire "Caddy mis à jour."; docker image rm "$ancienne" >/dev/null 2>&1 || true; return 0; fi
+    echo "$nouvelle" > "$DOSSIER/caddy-echec"
+    docker tag "$ancienne" caddy:2
+    compose up -d --no-build --no-deps --force-recreate caddy
+    prevenir "ZLCompta : mise à jour de Caddy annulée" "La dernière version de Caddy ne répondait pas : la précédente a été remise. Le site fonctionne."
+  else
+    docker tag "$ancienne" caddy:2
+  fi
 }
 
 installer() {
@@ -260,7 +295,8 @@ main() {
   umask 077
   mkdir -p "$DOSSIER/sauvegardes"
   exec 9> "$DOSSIER/verrou"
-  flock -n 9 || { dire "Une mise à jour est déjà en cours."; exit 1; }
+  # La nuit, la copie externe peut ne pas être finie : on l'attend
+  flock -w "$([ "${1:-}" = nuit ] && echo 7200 || echo 0)" 9 || { dire "Une mise à jour ou une copie est déjà en cours."; exit 1; }
   case ${1:-} in
     installer) installer ;;
     nuit | maintenant | reprendre)
@@ -269,7 +305,7 @@ main() {
       # Une mise à jour interrompue (coupure, redémarrage) est d'abord annulée par a_la_sortie
       if [ -f "$EN_COURS" ]; then INTERROMPUE=oui; exit 1; fi
       case $1 in
-        nuit) mettre_a_jour "" "" ;;
+        nuit) mettre_a_jour_caddy || dire "Caddy n'a pas pu être mis à jour."; mettre_a_jour "" "" ;;
         maintenant) mettre_a_jour "${2:-}" oui ;;
         reprendre) dire "Rien à reprendre." ;;
       esac ;;

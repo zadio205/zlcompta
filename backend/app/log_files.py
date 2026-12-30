@@ -8,13 +8,13 @@ _MAX_BYTES = 5 * 1024 * 1024
 _KEEP = 5
 
 
-def configure_logging(directory: Path, name: str) -> None:
+def configure_logging(directory: Path, name: str, console: bool = True) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         handlers=[
-            logging.StreamHandler(sys.stdout),
+            *([logging.StreamHandler(sys.stdout)] if console else []),
             RotatingFileHandler(directory / name, maxBytes=_MAX_BYTES, backupCount=_KEEP, encoding="utf-8", delay=True),
         ],
     )

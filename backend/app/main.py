@@ -1,6 +1,8 @@
+import errno
 import json
 import logging
 import os
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
@@ -29,6 +31,7 @@ from .routers import accounting, ai_agent, annual_legal, assets_tax_pdf, auth, b
 from .routers import client_codes, comptable, invitations
 from .seed import seed_database
 from .services import cabinet_sending
+from .services import upkeep_alerts
 from .services.auto_backup import start_auto_backup
 from .services.dossier_lifecycle import archived_refusal
 from .services.ged_ocr import relink_moved_documents
@@ -83,6 +86,7 @@ async def lifespan(app: FastAPI):
     start_scheduler()
     if is_server_mode():
         start_reports()
+        upkeep_alerts.start_release_check()
     else:
         client_door.open_if_enabled(app)
     if is_business_space() or not is_server_mode():
@@ -112,6 +116,8 @@ async def refuse_invalid_request(_request: Request, exc: RequestValidationError)
 async def refuse_unreadable_amount(_request: Request, exc: StatementError):
     if isinstance(exc.orig, NotANumber):
         return JSONResponse(status_code=400, content={"detail": str(exc.orig)})
+    if isinstance(exc, OperationalError) and "disk is full" in str(exc.orig).lower():
+        return _disk_full()
     if isinstance(exc, OperationalError) and "locked" in str(exc.orig).lower():
         # Un autre poste enregistre depuis plus longtemps que l'attente permise : rien n'a été écrit, on peut recommencer
         return JSONResponse(
@@ -125,6 +131,27 @@ async def refuse_unreadable_amount(_request: Request, exc: StatementError):
             return JSONResponse(status_code=409, content={"detail": "Cet élément existe déjà. Rien n'a été enregistré."})
         if not reason.startswith(("FOREIGN KEY", "NOT NULL", "CHECK")):  # message d'une protection de la base
             return JSONResponse(status_code=409, content={"detail": f"Refusé : {reason}."})
+    raise exc
+
+
+def _disk_full() -> JSONResponse:
+    return JSONResponse(status_code=507, content={"detail": "Le disque est plein : rien n'a été enregistré. Libérez de la place, puis réessayez."})
+
+
+@app.exception_handler(OSError)
+async def explain_full_disk(_request: Request, exc: OSError):
+    if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        logger.error("Disque plein : %s", exc)
+        return _disk_full()
+    raise exc
+
+
+@app.exception_handler(sqlite3.OperationalError)
+async def explain_full_disk_for_backup(_request: Request, exc: sqlite3.OperationalError):
+    """Les sauvegardes lisent la base sans SQLAlchemy."""
+    if "disk is full" in str(exc):
+        logger.error("Disque plein : %s", exc)
+        return _disk_full()
     raise exc
 
 

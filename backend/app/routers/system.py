@@ -19,12 +19,13 @@ import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Callable, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
 from .. import client_door
 from .. import database as _db_mod
@@ -36,7 +37,7 @@ from ..migrations import SCHEMA_VERSION, open_database
 from ..models import Company, GedDocument, JournalEntry
 from ..seed import ensure_default_users, seed_demo_companies
 from ..services.usage import refuse_demo_dossiers
-from ..services import backup_vault, cabinet_sending
+from ..services import backup_vault, cabinet_sending, upkeep_alerts
 from ..services.auto_backup import AUTO_BACKUP_PREFIX
 from ..services.paf import adopt_foreign_chains
 from ..services.data_checkup import run_checkup
@@ -57,12 +58,12 @@ from ..services.storage import (
 
 
 def _app_version() -> str:
-    """Numéro inscrit par le script de construction à côté des données livrées ; sinon, celui du code source."""
+    """Numéro inscrit par le script de construction à côté des données livrées ; sinon, celui du code source (`backend/VERSION`)."""
     bundled = os.environ.get("ZLCOMPTA_BUNDLED_DATA_DIR", "")
-    for path in (Path(bundled) / "VERSION", Path(bundled).parent / "VERSION") if bundled else ():
+    for path in (*((Path(bundled) / "VERSION", Path(bundled).parent / "VERSION") if bundled else ()), Path(__file__).parents[2] / "VERSION"):
         if path.is_file():
             return path.read_text(encoding="ascii").strip()
-    return "0.0.4"
+    return "0.0.0"
 
 
 APP_VERSION = _app_version()
@@ -258,6 +259,14 @@ def _build_dossiers_storage_summary(db: Session) -> list[dict]:
 
 
 def _validate_sqlite_file(db_file: Path) -> None:
+    """Refuse, avant de toucher à la base en place, un fichier qui n'est pas une base ZLCompta lisible."""
+    try:
+        _check_sqlite_file(db_file)
+    except sqlite3.DatabaseError as exc:
+        raise HTTPException(status_code=400, detail="Cette sauvegarde est abîmée : rien n'a été modifié. Choisissez-en une autre.") from exc
+
+
+def _check_sqlite_file(db_file: Path) -> None:
     if not db_file.exists() or db_file.stat().st_size < 4096:
         raise HTTPException(status_code=400, detail="Le fichier SQLite est vide ou invalide.")
     header = db_file.read_bytes()[:16]
@@ -373,6 +382,12 @@ def system_info(db: Session = Depends(get_db)):
     }
 
 
+@router.get("/alerts")
+def system_alerts():
+    """Ce que l'administrateur doit savoir sans avoir à ouvrir la fenêtre des sauvegardes."""
+    return {"alerts": upkeep_alerts.current()}
+
+
 @router.get("/dossiers/storage")
 def list_dossiers_storage(db: Session = Depends(get_db)):
     return {
@@ -469,6 +484,18 @@ def disable_external_backup():
     return backup_vault.status()
 
 
+def _send_then_delete(filename: str, build: Callable[[Path], object], media_type: str) -> FileResponse:
+    """Construit le fichier sur le disque, l'envoie par gros blocs sans le charger en mémoire, puis l'efface."""
+    folder = tempfile.TemporaryDirectory(prefix="zlcompta_dl_")
+    try:
+        path = Path(folder.name) / filename
+        build(path)
+        return FileResponse(path, media_type=media_type, filename=filename, background=BackgroundTask(folder.cleanup))
+    except BaseException:
+        folder.cleanup()
+        raise
+
+
 @router.get("/backup/dossiers/download")
 def download_dossiers_backup(
     company_ids: str = Query(..., description="Liste d'IDs de dossiers séparés par des virgules (ex: 1,2)"),
@@ -479,16 +506,7 @@ def download_dossiers_backup(
     prefix = f"zlcompta-dossier_{ids[0]}" if len(ids) == 1 else f"zlcompta-selection-{len(ids)}-dossiers"
     zip_name = f"{prefix}-{stamp}.zip"
 
-    with tempfile.TemporaryDirectory(prefix="zlcompta_dl_dos_") as tmpdir:
-        tmp_zip = Path(tmpdir) / zip_name
-        build_dossiers_backup_zip(db, ids, tmp_zip, app_version=APP_VERSION)
-        data = tmp_zip.read_bytes()
-
-    return StreamingResponse(
-        io.BytesIO(data),
-        media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
-    )
+    return _send_then_delete(zip_name, lambda path: build_dossiers_backup_zip(db, ids, path, app_version=APP_VERSION), "application/zip")
 
 
 @router.post("/backup/dossiers/create-local")
@@ -549,25 +567,8 @@ def download_local_backup(backup_path: str):
 def download_backup(format: Literal["zip", "db"] = Query(default="zip")):
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     if format == "db":
-        with tempfile.TemporaryDirectory(prefix="zlcompta_dl_") as tmpdir:
-            tmp_db = Path(tmpdir) / f"zlcompta-{stamp}.db"
-            _safe_sqlite_snapshot(tmp_db)
-            data = tmp_db.read_bytes()
-        return StreamingResponse(
-            io.BytesIO(data),
-            media_type="application/vnd.sqlite3",
-            headers={"Content-Disposition": f'attachment; filename="zlcompta-{stamp}.db"'},
-        )
-
-    with tempfile.TemporaryDirectory(prefix="zlcompta_dl_") as tmpdir:
-        tmp_zip = Path(tmpdir) / f"zlcompta-cabinet-{stamp}.zip"
-        _build_backup_zip_to_path(tmp_zip)
-        data = tmp_zip.read_bytes()
-    return StreamingResponse(
-        io.BytesIO(data),
-        media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="zlcompta-cabinet-{stamp}.zip"'},
-    )
+        return _send_then_delete(f"zlcompta-{stamp}.db", _safe_sqlite_snapshot, "application/vnd.sqlite3")
+    return _send_then_delete(f"zlcompta-cabinet-{stamp}.zip", _build_backup_zip_to_path, "application/zip")
 
 
 def _open_vault(raw: bytes, passphrase: str) -> bytes:
