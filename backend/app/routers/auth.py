@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..auth import devices
-from ..auth.context import ROLE_CLIENT, ROLE_COLLAB, ROLE_EC, current_user, is_demo_space, is_hosted, is_invitation_mode, is_server_mode, may_validate
+from ..auth.context import ROLE_CLIENT, ROLE_COLLAB, ROLE_EC, current_user, is_business_space, is_demo_space, is_hosted, is_invitation_mode, is_server_mode, may_validate
 from ..auth.service import (
     COOKIE_NAME,
     MIN_PASSWORD_LENGTH,
@@ -125,6 +125,7 @@ def auth_status(db: Session = Depends(get_db)):
         "server_mode": True,
         "by_invitation": by_invitation,
         "hosted": is_hosted(),
+        "usage": "ENTREPRISE" if is_business_space() else "CABINET",
         "sends_mail": by_invitation and mailer.is_configured(),
         "manages_cabinets": bool(is_demo_space() and me and me.is_admin),
         "device_protected": bool(device and device.credential_id),
@@ -243,6 +244,11 @@ def _refuse_second_owner(role: str) -> None:
         )
 
 
+def _refuse_client_in_business(role: str) -> None:
+    if role == ROLE_CLIENT and is_business_space():
+        raise HTTPException(status_code=400, detail="Dans l'espace d'une entreprise, invitez un membre de l'équipe ou un administrateur.")
+
+
 def _get_user(db: Session, user_id: int) -> LocalUser:
     user = db.get(LocalUser, user_id)
     if not user:
@@ -263,6 +269,7 @@ def list_accounts(db: Session = Depends(get_db)):
 
 @router.post("/users", dependencies=[Depends(_server_only)])
 def add_account(payload: AccountCreateReq, request: Request, db: Session = Depends(get_db)):
+    _refuse_client_in_business(payload.role)
     _check_client_rights(payload.role, payload.all_dossiers, payload.can_validate)
     check_shared_views(payload.role, payload.shared_views)
     if is_invitation_mode():
@@ -309,7 +316,7 @@ def update_account(user_id: int, payload: AccountUpdateReq, db: Session = Depend
     db.flush()
     if not active_admin_ids(db):
         db.rollback()
-        raise HTTPException(status_code=400, detail="Le cabinet doit garder au moins un expert-comptable actif.")
+        raise HTTPException(status_code=400, detail="Il faut garder au moins un administrateur actif." if is_business_space() else "Le cabinet doit garder au moins un expert-comptable actif.")
     if not user.is_active:
         close_sessions(db, user.id)
         # Réactiver la personne ne rend pas l'accès à ses anciens appareils : il faut un nouveau lien

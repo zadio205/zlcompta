@@ -12,6 +12,10 @@ const ROLE_INTRO: Record<string, string> = {
   COLLABORATEUR: 'Vous verrez les dossiers que votre cabinet vous a attribués.',
   DIRIGEANT: 'Vous pourrez envoyer vos pièces et retrouver les documents partagés par votre cabinet.',
 }
+const BUSINESS_INTRO: Record<string, string> = {
+  EXPERT_COMPTABLE: 'Votre espace réunit clients, devis, factures et achats. Vous pourrez ensuite inviter votre équipe.',
+  COLLABORATEUR: 'Vous rejoignez l’espace de votre entreprise : clients, devis, factures et achats.',
+}
 
 /** Le lien est dans la partie « # » de l'adresse, que le navigateur n'envoie à aucun serveur. */
 function takeInvitation(): string {
@@ -167,6 +171,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Pro
     </>
   )
 
+  const business = (preview?.usage || status.usage) === 'ENTREPRISE'
   const others = spaces.filter((s) => !s.current)
   const footer = (
     <div className="space-y-2">
@@ -190,7 +195,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Pro
   const common = { error, busy, hosted: status.hosted }
 
   if (status.suspended)
-    return <Card {...common} title="Accès suspendu" intro="L'accès de votre cabinet est suspendu. Vos données sont conservées. Contactez la personne qui vous a invité." footer={others.length ? footer : undefined} />
+    return <Card {...common} title="Accès suspendu" intro="L'accès à votre espace est suspendu. Vos données sont conservées. Contactez la personne qui vous a invité." footer={others.length ? footer : undefined} />
 
   if (step === 'chargement') return <div className="p-8 text-sm text-[#5c7361]">Ouverture de ZLCompta...</div>
 
@@ -199,7 +204,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Pro
       <Card
         {...common}
         title={preview ? `Bienvenue ${preview.full_name}` : 'Votre invitation'}
-        intro={preview ? `${preview.invited_by ? `Invitation de ${preview.invited_by}. ` : ''}${ROLE_INTRO[preview.role] || ''}` : `Vérification du ${link}...`}
+        intro={preview ? `${preview.invited_by ? `Invitation de ${preview.invited_by}. ` : ''}${(preview.usage === 'ENTREPRISE' ? BUSINESS_INTRO : ROLE_INTRO)[preview.role] || ''}` : `Vérification du ${link}...`}
         submitLabel={preview ? 'Continuer' : undefined}
         icon={<ArrowRight className="w-4 h-4" />}
         onSubmit={() => withPin(askActivation)}
@@ -244,7 +249,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Pro
       <Card
         {...common}
         title="Votre code de secours"
-        intro="Si vous perdez tous vos appareils, ce code vous rend l'accès à votre cabinet. Il ne sera plus affiché."
+        intro="Si vous perdez tous vos appareils, ce code vous rend l'accès à votre espace. Il ne sera plus affiché."
         submitLabel="Continuer"
         icon={<ArrowRight className="w-4 h-4" />}
         onSubmit={() => run(offerProtection)}
@@ -287,7 +292,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Pro
       <Card
         {...common}
         title="ZLCompta est verrouillé"
-        intro={`${name ? `Bonjour ${name}. ` : ''}Saisissez votre code personnel. Si vous l'avez oublié, demandez un nouveau ${link} à votre cabinet.`}
+        intro={`${name ? `Bonjour ${name}. ` : ''}Saisissez votre code personnel. Si vous l'avez oublié, demandez un nouveau ${link} à ${business ? 'l’administrateur de votre espace' : 'votre cabinet'}.`}
         submitLabel="Ouvrir"
         icon={<LogIn className="w-4 h-4" />}
         onSubmit={() => unlock(async () => ({ pin }))}
@@ -307,7 +312,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Pro
       <Card
         {...common}
         title="Code de secours"
-        intro="Réservé à l'expert-comptable. Un collaborateur ou un client demande un nouveau lien à son cabinet."
+        intro="Réservé à l'administrateur de l'espace : expert-comptable d'un cabinet, ou dirigeant d'une entreprise. Les autres personnes lui demandent un nouveau lien."
         submitLabel="Retrouver mon accès"
         icon={<LifeBuoy className="w-4 h-4" />}
         onSubmit={() =>
@@ -332,7 +337,7 @@ export const InvitationGate: React.FC<{ status: AuthStatus; onEntered: () => Pro
       intro={
         inApp
           ? "Cet ordinateur n'est pas reconnu par votre cabinet. Demandez-lui un nouveau code d'accès."
-          : "Cet appareil n'est pas encore reconnu. Ouvrez ici le lien d'invitation reçu de votre cabinet. Si le lien a déjà servi, demandez-en un nouveau."
+          : "Cet appareil n'est pas encore reconnu. Ouvrez ici le lien d'invitation que vous avez reçu. S'il a déjà servi, demandez-en un nouveau à la personne qui vous a invité."
       }
       footer={footer}
     />

@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..auth import devices
-from ..auth.context import ROLE_EC, current_user, is_invitation_mode
+from ..auth.context import ROLE_EC, administrator, current_user, is_invitation_mode
 from ..auth.service import COOKIE_NAME, DEVICE_COOKIE, ip_limiter
 from ..database import get_db
 from ..models import LocalUser, WebDevice, WebInvitation, WebRecoveryCode
@@ -170,7 +170,7 @@ def add_passkey(payload: CredentialReq, request: Request, db: Session = Depends(
 def renew_recovery_code(db: Session = Depends(get_db)):
     me = current_user()
     if not me.is_admin:
-        raise HTTPException(status_code=403, detail="Action réservée à l'expert-comptable.")
+        raise HTTPException(status_code=403, detail=f"Action réservée à {administrator()}.")
     code = devices.new_recovery_code(db, me.id)
     db.commit()
     return {"recovery_code": code}
@@ -224,7 +224,7 @@ def first_access(payload: FirstAccessReq, db: Session = Depends(get_db)):
     """Lien du premier expert-comptable. Refusé dès qu'un expert-comptable est entré : le propriétaire du logiciel ne
     peut donc pas s'inviter dans un cabinet qui travaille."""
     if devices.has_active_accountant(db):
-        raise HTTPException(status_code=409, detail="Ce cabinet est déjà actif : seul son expert-comptable peut inviter quelqu'un.")
+        raise HTTPException(status_code=409, detail="Cet espace est déjà actif : seul son administrateur peut inviter quelqu'un.")
     return {"invitation": first_accountant(db, payload.full_name, payload.email, payload.invited_by)}
 
 

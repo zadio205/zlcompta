@@ -381,7 +381,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-50 dark:hover:bg-forest-800 cursor-pointer transition"
                   >
                     <Building2 className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
-                    <span>Cabinets invités</span>
+                    <span>Espaces invités</span>
                   </button>
                 )}
                 {onOpenAccounts && (
@@ -394,7 +394,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left font-semibold text-[#14291a] dark:text-pistache-300 hover:bg-pistache-50 dark:hover:bg-forest-800 cursor-pointer transition"
                   >
                     <Users className="w-3.5 h-3.5 text-pistache-700 dark:text-pistache-400 shrink-0" />
-                    <span>Comptes du cabinet</span>
+                    <span>{usage === 'ENTREPRISE' ? 'Équipe et accès' : 'Comptes du cabinet'}</span>
                   </button>
                 )}
                 {onOpenClientCodes && (

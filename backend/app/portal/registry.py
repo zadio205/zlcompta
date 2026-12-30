@@ -1,4 +1,4 @@
-"""Liste des cabinets invités. Aucune donnée comptable, aucun mot de passe, aucun lien d'invitation."""
+"""Liste des cabinets et des entreprises invités. Aucune donnée comptable, aucun mot de passe, aucun lien d'invitation."""
 from __future__ import annotations
 
 import hashlib
@@ -11,11 +11,14 @@ from pathlib import Path
 from typing import Optional
 
 DEMO = "demo"
-_FIELDS = "slug, name, contact_name, email, hosting, created_at, suspended_at, people, reported_at"
+_FIELDS = "slug, name, contact_name, email, hosting, usage, created_at, suspended_at, people, reported_at"
 
 # Le cabinet choisit où sont ses données
 ON_PORTAL = "PORTAIL"  # un espace à lui sur le portail
 AT_CABINET = "CABINET"  # son propre serveur, qui n'envoie que la liste des personnes
+
+# Ce que montre l'espace : la suite du cabinet, ou le CRM d'une TPE ou PME (mêmes valeurs que `services/usage.py`)
+FOR_CABINET, FOR_BUSINESS = "CABINET", "ENTREPRISE"
 
 
 class Registry:
@@ -27,6 +30,8 @@ class Registry:
                 "email TEXT NOT NULL DEFAULT '', hosting TEXT NOT NULL, created_at TEXT NOT NULL, suspended_at TEXT, "
                 "key_hash TEXT UNIQUE, people TEXT NOT NULL DEFAULT '[]', reported_at TEXT)"
             )
+            if "usage" not in {c["name"] for c in db.execute("PRAGMA table_info(cabinets)")}:  # portail créé avant l'espace entreprise
+                db.execute("ALTER TABLE cabinets ADD COLUMN usage TEXT NOT NULL DEFAULT 'CABINET'")
 
     def _open(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=15)
@@ -42,12 +47,12 @@ class Registry:
             row = db.execute(f"SELECT {_FIELDS} FROM cabinets WHERE slug = ?", (slug,)).fetchone()
         return _out(row) if row else None
 
-    def add(self, name: str, contact_name: str, email: str, hosting: str) -> dict:
+    def add(self, name: str, contact_name: str, email: str, hosting: str, usage: str = FOR_CABINET) -> dict:
         slug = "c" + secrets.token_hex(8)  # tiré au hasard : la liste des cabinets ne se devine pas
         with closing(self._open()) as db, db:
             db.execute(
-                "INSERT INTO cabinets (slug, name, contact_name, email, hosting, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (slug, name, contact_name, email, hosting, _now()),
+                "INSERT INTO cabinets (slug, name, contact_name, email, hosting, usage, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (slug, name, contact_name, email, hosting, usage, _now()),
             )
         return self.get(slug)
 

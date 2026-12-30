@@ -6,7 +6,7 @@ import { LocalUser } from '../types'
 interface Props {
   open: boolean
   /** Mode serveur : comptes et rôles se gèrent dans « Comptes du cabinet ». */
-  serverSession?: { user: LocalUser } | null
+  serverSession?: { user: LocalUser; usage: 'CABINET' | 'ENTREPRISE' } | null
   user: LocalUser | null
   onClose: () => void
   onSaved: (updated: LocalUser, isNew: boolean) => void
@@ -273,7 +273,7 @@ export const ProfileSettingsModal: React.FC<Props> = ({ open, serverSession, use
               />
             </div>
 
-            <div>
+            {serverSession?.usage !== 'ENTREPRISE' && <div>
               <label className="block font-semibold text-[#445949] dark:text-slate-300 mb-1">Rôle / Fonction</label>
               <select
                 value={role}
@@ -285,7 +285,7 @@ export const ProfileSettingsModal: React.FC<Props> = ({ open, serverSession, use
                 <option value="COLLABORATEUR">Collaborateur Comptable</option>
                 <option value="DIRIGEANT">Dirigeant / Client</option>
               </select>
-            </div>
+            </div>}
 
             <div>
               <label className="block font-semibold text-[#445949] dark:text-slate-300 mb-1">Email professionnel</label>

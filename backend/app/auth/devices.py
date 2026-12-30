@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from .. import access_code
 from ..models import LocalUser, UserCredential, WebDevice, WebInvitation, WebRecoveryCode, WebSession
-from .context import ROLE_EC
+from .context import ROLE_EC, is_business_space
 from ..services import mailer
 from .service import WEB_ROLES, hash_password, open_session, utcnow, verify_password
 
@@ -173,7 +173,7 @@ def send_code(db: Session, token: str) -> dict:
         user.email,
         f"{code} : votre code d'activation ZLCompta",
         f"Bonjour {user.full_name},\n\nVotre code d'activation : {code}\n\nIl est valable 15 minutes. Ne le donnez à personne : "
-        "ZLCompta et votre cabinet ne vous le demanderont jamais.\n\nSi vous n'avez pas ouvert de lien ZLCompta, prévenez votre cabinet.\n",
+        "personne ne vous le demandera, ni ZLCompta ni la personne qui vous a invité.\n\nSi vous n'avez pas ouvert de lien ZLCompta, prévenez-la.\n",
     )
     return {"by_mail": True, "email": mailer.masked(user.email), "invited_by": invitation.invited_by}
 
@@ -197,7 +197,7 @@ def _pending(db: Session, token: str) -> tuple[WebInvitation, LocalUser]:
 def preview(db: Session, token: str) -> dict:
     """Affiché avant l'activation. Ne consomme pas le lien : les messageries ouvrent parfois les liens toutes seules."""
     invitation, user = _pending(db, token)
-    return {"full_name": user.full_name, "role": user.role, "invited_by": invitation.invited_by}
+    return {"full_name": user.full_name, "role": user.role, "invited_by": invitation.invited_by, "usage": "ENTREPRISE" if is_business_space() else "CABINET"}
 
 
 def accept(db: Session, token: str, code: str) -> LocalUser:
@@ -256,7 +256,7 @@ def check_pin(db: Session, device: WebDevice, pin: str) -> None:
     if left <= 0:
         remove(db, device)
         db.commit()
-        raise HTTPException(status_code=401, detail="Trop d'erreurs : cet appareil n'est plus reconnu. Demandez un nouveau lien à votre cabinet.")
+        raise HTTPException(status_code=401, detail="Trop d'erreurs : cet appareil n'est plus reconnu. Demandez un nouveau lien à la personne qui vous a invité.")
     raise HTTPException(status_code=403, detail=f"Code personnel incorrect. Il reste {left} essai{'s' if left > 1 else ''}.")
 
 
