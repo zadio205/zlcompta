@@ -83,7 +83,8 @@ jobs:
           for _ in $(seq 60); do curl -ksf https://localhost:8444/api/health && break; sleep 1; done
           docker compose exec -T portail python server_entry.py portail lien-proprietaire "Test" | tee lien.txt
           # Chaque cabinet est enfermé dans son dossier, image Docker comprise
-          ! docker compose exec -T portail grep "sans Landlock" /data/cabinets/demo/logs/demarrage.log
+          docker compose exec -T portail test -f /data/cabinets/demo/logs/demarrage.log
+          if docker compose exec -T portail grep "sans Landlock" /data/cabinets/demo/logs/demarrage.log; then exit 1; fi
           token=$(sed -n 's/.*#invitation=//p' lien.txt)
           code=$(sed -n 's/.*ouverture du lien : //p' lien.txt)
           json='Content-Type: application/json'
