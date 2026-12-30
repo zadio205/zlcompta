@@ -8,7 +8,7 @@ T=$(mktemp -d)
 export ZLCOMPTA_MAJ_DIR=$T/maj ZLCOMPTA_MAJ_ATTENTE_PANNE=10
 SITE="docker compose -f $T/serveur/deploy/web/compose.yml"
 MAJ=$T/serveur/deploy/web/mise-a-jour.sh
-trap '$SITE down -v >/dev/null 2>&1 || true; docker tag zlcompta-essai-base zlcompta-serveur 2>/dev/null || true; rm -rf "$T"' EXIT
+trap '$SITE down -v >/dev/null 2>&1 || true; docker tag zlcompta-essai-base zlcompta-serveur 2>/dev/null || true; docker tag zlcompta-essai-caddy:bon caddy:2 2>/dev/null || true; rm -rf "$T"' EXIT
 
 rate() { echo "ÉCHEC : $*"; $SITE ps -a; $SITE logs --tail 40; exit 1; }
 schema() { $SITE exec -T portail python -c "import sqlite3; print(sqlite3.connect('/data/cabinets/$1/zlcompta.db').execute('PRAGMA user_version').fetchone()[0])"; }
@@ -40,7 +40,15 @@ mkdir "$T/bin"
 printf '#!/bin/sh\ncase "$*" in */releases/latest) echo "https://github.com/x/y/releases/tag/$(cat %s/derniere)";; *) exec %s "$@";; esac\n' "$T" "$(command -v curl)" > "$T/bin/curl"
 chmod +x "$T/bin/curl"; export PATH="$T/bin:$PATH"
 
-$SITE build -q
+# Une ancienne image de Caddy en place, une nouvelle au téléchargement, puis une qui ne démarre pas
+printf 'FROM caddy:2\nLABEL essai=ancien\n' | docker build -q -t zlcompta-essai-caddy:ancien - >/dev/null
+printf 'FROM caddy:2\nCMD ["false"]\n' | docker build -q -t zlcompta-essai-caddy:casse - >/dev/null
+docker tag caddy:2 zlcompta-essai-caddy:bon
+printf '#!/bin/sh\ncase "$*" in *"compose.yml pull -q caddy") exec %s tag "zlcompta-essai-caddy:$(cat %s/caddy)" caddy:2;; *) exec %s "$@";; esac\n' "$(command -v docker)" "$T" "$(command -v docker)" > "$T/bin/docker"
+chmod +x "$T/bin/docker"; echo ancien > "$T/caddy"; docker tag zlcompta-essai-caddy:ancien caddy:2
+caddy_est() { [ "$(docker inspect -f '{{.Image}}' "$($SITE ps -q caddy)")" = "$(docker image inspect -f '{{.Id}}' "zlcompta-essai-caddy:$1")" ]; }
+
+$SITE build -q portail
 cabinet=$($SITE run --rm --no-deps -T portail python -c "
 from pathlib import Path; from app.portal.registry import Registry, ON_PORTAL
 print(Registry(Path('/data/portail.db')).add('Cabinet essai', 'Essai', '', ON_PORTAL)['slug'])")
@@ -53,6 +61,14 @@ $SITE exec -T portail sh -c 'echo avant > /data/cabinets/demo/temoin.txt'
 echo "--- Rien de nouveau"
 echo v90.0.0 > "$T/derniere"
 $MAJ nuit | grep "à jour" || rate "la version en place a été réinstallée"
+
+echo "--- Caddy se met à jour seul, et revient en arrière s'il ne répond plus"
+echo bon > "$T/caddy"; $MAJ nuit | grep "Caddy mis à jour" || rate "Caddy pas mis à jour"
+caddy_est bon && site_ouvert || rate "mauvais Caddy en place"
+echo casse > "$T/caddy"; ZLCOMPTA_MAJ_ATTENTE_CADDY=5 $MAJ nuit | grep "Caddy annulée" || rate "Caddy cassé non signalé"
+caddy_est bon && site_ouvert || rate "Caddy pas remis en place"
+$MAJ nuit | grep "Caddy" && rate "le Caddy cassé a été réessayé"
+echo bon > "$T/caddy"
 
 echo "--- Une version qui marche, avec une base modifiée"
 etape 1 pass; publier v90.1.0; echo v90.1.0 > "$T/derniere"

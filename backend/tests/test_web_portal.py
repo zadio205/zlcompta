@@ -586,3 +586,66 @@ def test_suspension_and_restart(portal, owner):
     portal.start()
     assert "Dossier de Gamma" in c.get("/api/companies").text  # rien à refaire après un redémarrage
     assert not any(re.search(r"[A-Za-z0-9_-]{43}", str(v)) for row in owner.get("/portail/api/cabinets").json() for v in row.values())
+
+
+def test_an_outage_is_reported_once_and_its_end_too(tmp_path):
+    """Un cabinet dont la base est abîmée : le reste du site marche, et celui qui héberge l'apprend."""
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<html>ZLCompta</html>")
+    data = tmp_path / "data"
+    data.mkdir()
+    slug = Registry(data / "portail.db").add("Cabinet Delta", "EC", "", "PORTAIL")["slug"]
+    broken = data / "cabinets" / slug / "zlcompta.db"
+    broken.parent.mkdir(parents=True)
+    broken.write_bytes(b"pas une base" * 1000)
+    p = Portal(data, static)
+    p.env.update(ZLCOMPTA_MAJ_EMAIL="hebergeur@exemple.fr", ZLCOMPTA_PANNE_ATTENTE="0")
+    p.start()
+
+    def wait_for(check):
+        deadline = time.time() + 90
+        while not check():
+            assert time.time() < deadline, (data / "stdout.log").read_text()[-2000:]
+            time.sleep(0.2)
+
+    try:
+        wait_for(lambda: p.mail.messages)
+        state = httpx.get(f"{p.url}/portail/api/etat")
+        assert (state.status_code, state.json()) == (503, {"status": "panne", "en_panne": 1})
+        assert httpx.get(f"{p.url}/api/health").status_code == 200
+        assert "Cabinet Delta" in p.mail.messages[0].get_content() and p.mail.messages[0]["To"] == "hebergeur@exemple.fr"
+        broken.unlink()
+        wait_for(lambda: len(p.mail.messages) == 2)
+        assert "Fonctionne à nouveau : Cabinet Delta" in p.mail.messages[1].get_content()
+        assert httpx.get(f"{p.url}/portail/api/etat").json() == {"status": "ok", "en_panne": 0}
+    finally:
+        p.stop()
+
+
+def test_databases_are_copied_while_in_use(tmp_path):
+    from app.portal import copy
+
+    space = tmp_path / "cabinets" / "c1"
+    space.mkdir(parents=True)
+    (tmp_path / "cabinets" / "c2").mkdir()
+    (tmp_path / "cabinets" / "c2" / "zlcompta.db").write_bytes(b"pas une base" * 100)
+    for path in (tmp_path / "portail.db", space / "zlcompta.db"):
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE t (n)")
+            db.commit()
+    with closing(sqlite3.connect(space / "zlcompta.db")) as live:
+        live.execute("PRAGMA journal_mode = WAL")
+        live.execute("INSERT INTO t VALUES (1)")
+        live.commit()  # encore dans le journal, pas dans le fichier
+        live.execute("INSERT INTO t VALUES (2)")
+        assert copy.take(tmp_path) == 1  # c2 est abîmée : signalée, et les autres sont copiées
+        live.rollback()
+    assert copy.check(tmp_path) == 1
+    (tmp_path / ".copie" / "cabinets" / "c2" / "zlcompta.db").unlink()
+    assert copy.check(tmp_path) == 0
+    (space / "zlcompta.db").unlink()
+    copy.put_back(tmp_path)
+    with closing(sqlite3.connect(space / "zlcompta.db")) as db:
+        assert db.execute("SELECT n FROM t").fetchall() == [(1,)]
+    assert not (tmp_path / ".copie").exists()
