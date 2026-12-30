@@ -8,30 +8,31 @@ import copy
 import json
 import os
 import re
-import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
 from .database import DATA_DIR as APP_DATA_DIR
 from .cerfa_editions import CERFA_NUMBERS, FILING_DELAY, FIRST_EDITION, FORM_CERFA_BASE, LAST_EDITION
+from .millesime_updates import update_from_shipped
 from .millesime_schemas import build_default_tables_schema, build_modular_schema_packs, refresh_outdated_forms
 
 DATA_DIR = APP_DATA_DIR / "millesimes"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-# Copie initiale des fichiers millésimes embarqués (.app ou dépôt backend/data/millesimes) vers DATA_DIR si absents
+# Paramètres livrés avec l'application (.app, installeur, image Docker ou dépôt)
 _bundled_data_root = os.environ.get("ZLCOMPTA_BUNDLED_DATA_DIR", "").strip()
 _bundled_millesimes = (
     Path(_bundled_data_root).expanduser() / "millesimes"
     if _bundled_data_root
     else Path(__file__).resolve().parent.parent / "data" / "millesimes"
 )
-if _bundled_millesimes.is_dir() and _bundled_millesimes.resolve() != DATA_DIR.resolve():
-    for _src in _bundled_millesimes.rglob("*.json"):
-        _rel = _src.relative_to(_bundled_millesimes)
-        _dst = DATA_DIR / _rel
-        if not _dst.exists():
-            _dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(_src, _dst)
+
+
+def refresh_shipped_millesimes() -> list[str]:
+    """Au démarrage, et après une restauration qui ramène les fichiers d'une ancienne version."""
+    return update_from_shipped(_bundled_millesimes, DATA_DIR)
+
+
+refresh_shipped_millesimes()
 
 
 def _default_forms_registry() -> List[dict]:

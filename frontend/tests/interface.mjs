@@ -104,6 +104,32 @@ try {
     })
   }
 
+  await step('Une erreur d’affichage laisse un message, et le reste de l’application', async () => {
+    const before = problems.length
+    await page.route('**/api/time/**', (r) => r.fulfill({ json: 'réponse inattendue' }))
+    await open('Temps passés')
+    await main.getByRole('alert').getByText('Cet écran ne peut pas s’afficher').waitFor()
+    if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'erreur.png') })
+    await page.unroute('**/api/time/**')
+    await open('Cockpit Financier')
+    assert.equal(await main.getByText('Cet écran ne peut pas s’afficher').count(), 0)
+    problems.length = before // l'erreur est voulue
+  })
+
+  await step('Une sauvegarde en échec se voit en haut de l’écran', async () => {
+    const text = 'La sauvegarde automatique a échoué : le disque est plein.'
+    await page.route('**/api/system/alerts', (r) => r.fulfill({ json: { alerts: [{ code: 'sauvegarde', text }] } }))
+    await page.reload({ waitUntil: 'networkidle' })
+    await main.getByText(text).waitFor()
+    if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'alerte.png') })
+    await main.getByRole('button', { name: 'Ouvrir les sauvegardes' }).click()
+    await page.getByText('Sauvegarde, Restauration & Base de données').waitFor()
+    await page.unroute('**/api/system/alerts')
+    await page.reload({ waitUntil: 'networkidle' })
+    assert.equal(await main.getByText(text).count(), 0)
+    await openYear()
+  })
+
   await step('Temps passés : saisie, modification et suivi', async () => {
     await open('Temps passés')
     await main.getByLabel(/^Durée/).fill('1h30')

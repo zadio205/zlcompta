@@ -20,6 +20,8 @@ import { isHosted } from './utils/rights'
 import type { ServerSession } from './components/AuthGate'
 import { ZlLogo } from './components/ZlLogo'
 import { DataCheckupBanner } from './components/DataCheckupBanner'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { UpkeepAlerts } from './components/UpkeepAlerts'
 import { ExerciceNotice } from './components/entreprise/ExerciceNotice'
 import { NewBusinessModal } from './components/entreprise/NewBusinessModal'
 
@@ -279,6 +281,7 @@ export function App({ session }: { session: ServerSession | null }) {
               : 'flex-1 p-3 md:p-6 min-w-0 max-w-[1440px] w-full mx-auto'
           }
         >
+          {canAdminister && <UpkeepAlerts onOpenBackups={() => setShowBackups(true)} />}
           <DataCheckupBanner
             user={selectedUser}
             canClean={canAdminister && usage === 'CABINET'}
@@ -301,6 +304,7 @@ export function App({ session }: { session: ServerSession | null }) {
               }}
             />
           )}
+          <ErrorBoundary inPage resetKey={`${activePage}-${selectedCompany?.id}`}>
           <Suspense fallback={<div className="p-6 text-sm text-[#5c7361]">Ouverture de l'écran...</div>}>
             {error ? (
               <div className="p-5 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-sm text-red-700 dark:text-red-300">
@@ -578,6 +582,7 @@ export function App({ session }: { session: ServerSession | null }) {
               </div>
             )}
           </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 
