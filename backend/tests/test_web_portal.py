@@ -21,7 +21,9 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from helpers import random_siren
+from app.access_code import encode
+from app.portal.registry import Registry
+from helpers import new_company, random_siren
 
 BACKEND = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="le portail utilise des sockets Unix")
@@ -496,6 +498,81 @@ def test_a_cabinet_may_keep_its_data_at_home(portal, owner, tmp_path):
     assert owner.post("/portail/api/entrer", json={"space": r["slug"]}).status_code == 404
     owner.post(f"/portail/api/cabinets/{r['slug']}/cle").raise_for_status()
     assert server("rattacher", portal.url, r["attach_key"]).returncode == 1
+
+
+# --- Espace d'une TPE ou PME ---
+@pytest.fixture(scope="module")
+def business(portal, owner):
+    r = owner.post("/portail/api/cabinets", json={"name": "Menuiserie Lafarge", "contact_name": "Paul Lafarge", "email": "paul@exemple.fr", "usage": "ENTREPRISE"})
+    assert r.status_code == 200, r.text
+    c, body = portal.open_link(r.json()["invitation"]["token"])
+    c.slug, c.recovery = r.json()["slug"], body["recovery_code"]
+    c.dossier = new_company(c, name="Menuiserie Lafarge")["id"]
+    return c
+
+
+def test_a_company_has_its_own_crm_on_the_web(business, alpha):
+    assert business.get("/api/auth/status").json()["usage"] == business.get("/api/usage").json()["usage"] == "ENTREPRISE"
+    root = f"/api/companies/{business.dossier}/entreprise"
+    r = business.post(f"{root}/clients", json={"name": "Hôtel du Port", "address": "2 rue du Port", "postal_code": "69002", "city": "Lyon"})
+    assert r.status_code == 200, r.text
+    assert "Hôtel du Port" in business.get(f"{root}/clients").text
+    # Une seule entreprise par espace, et la version ne se change pas, d'un côté comme de l'autre
+    second = business.post("/api/companies", json={"name": "Bis", "siren": random_siren(), "siret": "", "initial_millesime": 2025})
+    assert second.status_code == 409
+    assert business.put("/api/usage", json={"usage": "CABINET"}).status_code == 403
+    assert business.put("/api/usage", json={"usage": "ENTREPRISE"}).status_code == 200
+    assert alpha.get("/api/usage").json()["usage"] == "CABINET"
+    assert alpha.put("/api/usage", json={"usage": "ENTREPRISE"}).status_code == 403
+
+
+def test_the_team_of_a_company_works_on_its_only_file(portal, business):
+    assert business.post("/api/auth/users", json={"full_name": "Client", "role": "DIRIGEANT", "email": "c@exemple.fr"}).status_code == 400
+    member, _ = portal.open_link(add_person(business, "Léa Atelier")["invitation"]["token"])  # aucun dossier à cocher
+    assert [x["id"] for x in member.get("/api/companies").json()] == [business.dossier]
+    assert member.get(f"/api/companies/{business.dossier}/entreprise/clients").status_code == 200
+    for r in (member.get("/api/auth/users"), member.get("/api/system/backup/download")):
+        assert r.status_code == 403 and "administrateur" in r.json()["detail"]
+    # Une restauration ne lui retire pas l'accès : personne ne pourrait le lui rendre à l'écran
+    backup = business.get("/api/system/backup/download").content
+    r = business.post("/api/system/backup/restore", files={"file": ("sauvegarde.zip", backup, "application/zip")})
+    assert r.status_code == 200, r.text
+    assert unlock(member).status_code == 200 and unlock(business).status_code == 200
+    assert len(member.get("/api/companies").json()) == 1 and business.get("/api/usage").json()["usage"] == "ENTREPRISE"
+
+
+def test_companies_and_cabinets_never_see_each_other(portal, owner, business, alpha):
+    with portal.browser() as c:
+        for kind in ("session", "appareil"):
+            c.cookies.set(f"zlc_{kind}_{alpha.slug}", business.cookies[f"zlc_{kind}_{business.slug}"])
+        c.cookies.set("zlc_espace", alpha.slug)
+        assert c.get("/api/companies").status_code == 401
+    row = next(c for c in owner.get("/portail/api/cabinets").json() if c["slug"] == business.slug)
+    assert row["usage"] == "ENTREPRISE" and "Hôtel du Port" not in str(row)
+
+
+def test_a_company_space_is_always_on_the_portal(owner):
+    r = owner.post("/portail/api/cabinets", json={"name": "X", "contact_name": "Y", "email": "y@exemple.fr", "usage": "ENTREPRISE", "hosting": "CABINET"})
+    assert r.status_code == 400
+
+
+def test_a_company_cannot_reach_the_network_of_the_host(business):
+    """Le code d'un cabinet contient une adresse, choisie par celui qui l'écrit."""
+    code = encode("https://127.0.0.1:9", "x" * 43, "")
+    r = business.post(f"/api/companies/{business.dossier}/entreprise/comptable/code", json={"code": code})
+    assert r.status_code == 502, r.text
+
+
+def test_a_portal_from_before_keeps_its_cabinets(tmp_path):
+    path = tmp_path / "portail.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "CREATE TABLE cabinets (slug TEXT PRIMARY KEY, name TEXT NOT NULL, contact_name TEXT NOT NULL, email TEXT NOT NULL DEFAULT '', hosting TEXT NOT NULL, "
+            "created_at TEXT NOT NULL, suspended_at TEXT, key_hash TEXT UNIQUE, people TEXT NOT NULL DEFAULT '[]', reported_at TEXT)"
+        )
+        db.execute("INSERT INTO cabinets (slug, name, contact_name, hosting, created_at) VALUES ('c1', 'Ancien', 'EC', 'PORTAIL', '2026-12-27')")
+    for _ in range(2):
+        assert Registry(path).get("c1")["usage"] == "CABINET"
 
 
 def test_suspension_and_restart(portal, owner):

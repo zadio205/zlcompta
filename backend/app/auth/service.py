@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from ..database import DATA_DIR, SessionLocal
 from ..models import Company, DossierAccess, LocalUser, UserCredential, WebDevice, WebInvitation, WebRecoveryCode, WebSession
-from .context import CLIENT_VIEWS, ROLE_CLIENT, ROLE_COLLAB, ROLE_EC, CurrentUser, is_invitation_mode
+from .context import CLIENT_VIEWS, ROLE_CLIENT, ROLE_COLLAB, ROLE_EC, CurrentUser, is_business_space, is_invitation_mode
 
 # Sur le portail web, un même navigateur peut avoir accès à plusieurs cabinets : chacun a ses propres cookies
 _SPACE = os.environ.get("ZLCOMPTA_SPACE", "").strip()
@@ -226,8 +226,8 @@ def set_password(db: Session, user_id: int, password: str, must_change: bool) ->
 
 
 def sees_everything(user: LocalUser, cred: Optional[UserCredential]) -> bool:
-    """Un client du cabinet ne voit jamais que les dossiers cochés pour lui."""
-    return user.role == ROLE_EC or (user.role == ROLE_COLLAB and bool(cred and cred.all_dossiers))
+    """Un client du cabinet ne voit jamais que les dossiers cochés pour lui. Une entreprise n'a que le sien : toute l'équipe y travaille."""
+    return user.role == ROLE_EC or (user.role == ROLE_COLLAB and (is_business_space() or bool(cred and cred.all_dossiers)))
 
 
 def assigned_dossiers(db: Session, user_id: int) -> list[int]:

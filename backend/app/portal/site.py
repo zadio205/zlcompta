@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from ..services import mailer
-from .registry import AT_CABINET, DEMO, ON_PORTAL, Registry
+from .registry import AT_CABINET, DEMO, FOR_BUSINESS, FOR_CABINET, ON_PORTAL, Registry
 from .spaces import Space, Spaces, SpaceUnavailable
 
 SPACE_COOKIE = "zlc_espace"
@@ -36,6 +36,7 @@ class CabinetReq(BaseModel):
     contact_name: str = Field(min_length=1, max_length=120)
     email: str = Field(default="", max_length=150)
     hosting: Literal["PORTAIL", "CABINET"] = ON_PORTAL
+    usage: Literal["CABINET", "ENTREPRISE"] = FOR_CABINET
 
 
 class ContactReq(BaseModel):
@@ -68,7 +69,11 @@ def _cookies(request: Request) -> dict[str, str]:
 def create_site(data_dir: Path, static_dir: Path, page_policy: str) -> FastAPI:
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     registry = Registry(data_dir / "portail.db")
-    spaces = Spaces(data_dir / "cabinets")
+
+    def usage_of(slug: str) -> str:
+        return (registry.get(slug) or {}).get("usage", FOR_CABINET)
+
+    spaces = Spaces(data_dir / "cabinets", usage_of)
 
     def active_slugs() -> list[str]:
         return [DEMO, *(c["slug"] for c in registry.all() if not c["suspended_at"] and c["hosting"] == ON_PORTAL)]
@@ -176,7 +181,7 @@ def create_site(data_dir: Path, static_dir: Path, page_policy: str) -> FastAPI:
     def cabinet_or_404(slug: str) -> dict:
         cabinet = registry.get(slug) if _SLUG.fullmatch(slug) else None
         if cabinet is None:
-            raise HTTPException(status_code=404, detail="Cabinet introuvable.")
+            raise HTTPException(status_code=404, detail="Espace introuvable.")
         return cabinet
 
     async def people(cabinet: dict) -> dict:
@@ -207,11 +212,14 @@ def create_site(data_dir: Path, static_dir: Path, page_policy: str) -> FastAPI:
     @app.post("/portail/api/cabinets")
     async def add_cabinet(payload: CabinetReq, me: str = Depends(owner)):
         name, contact = payload.name.strip(), payload.contact_name.strip()
+        business = payload.usage == FOR_BUSINESS
         if not name or not contact:
-            raise HTTPException(status_code=400, detail="Indiquez le nom du cabinet et celui de l'expert-comptable.")
+            raise HTTPException(status_code=400, detail=f"Indiquez le nom {'de l’entreprise et celui de son dirigeant' if business else 'du cabinet et celui de l’expert-comptable'}.")
+        if business and payload.hosting != ON_PORTAL:
+            raise HTTPException(status_code=400, detail="L'espace d'une entreprise est hébergé sur ce site. Pour garder ses données chez elle, elle installe l'application.")
         if payload.hosting == ON_PORTAL and mailer.is_configured() and not mailer.is_address(payload.email.strip()):
-            raise HTTPException(status_code=400, detail="Indiquez l'adresse e-mail de l'expert-comptable : il y recevra son code d'activation.")
-        cabinet = registry.add(name, contact, payload.email.strip(), payload.hosting)
+            raise HTTPException(status_code=400, detail=f"Indiquez l'adresse e-mail {'du dirigeant' if business else 'de l’expert-comptable'} : le code d'activation y sera envoyé.")
+        cabinet = registry.add(name, contact, payload.email.strip(), payload.hosting, payload.usage)
         if payload.hosting == AT_CABINET:
             return {"slug": cabinet["slug"], "attach_key": registry.new_key(cabinet["slug"])}
         return {"slug": cabinet["slug"], "invitation": await first_link(cabinet, me)}
@@ -223,7 +231,7 @@ def create_site(data_dir: Path, static_dir: Path, page_policy: str) -> FastAPI:
         if cabinet["hosting"] != ON_PORTAL:
             raise HTTPException(status_code=409, detail="Ce cabinet a son propre serveur : il crée lui-même ses liens.")
         if cabinet["suspended_at"]:
-            raise HTTPException(status_code=409, detail="Rétablissez d'abord l'accès de ce cabinet.")
+            raise HTTPException(status_code=409, detail="Rétablissez d'abord l'accès à cet espace.")
         wanted = {**cabinet, "contact_name": payload.contact_name.strip() or cabinet["contact_name"], "email": payload.email.strip()}
         link = await first_link(wanted, me)
         registry.set_contact(slug, wanted["contact_name"], wanted["email"])
@@ -274,8 +282,8 @@ def create_site(data_dir: Path, static_dir: Path, page_policy: str) -> FastAPI:
             return JSONResponse({"detail": "Ouvrez votre lien d'invitation.", "code": "auth_required"}, status_code=401)
         if cabinet["suspended_at"]:
             if path == "auth/status":
-                return {"server_mode": True, "by_invitation": True, "hosted": True, "setup_required": False, "user": None, "suspended": True}
-            return JSONResponse({"detail": "L'accès de ce cabinet est suspendu.", "code": "auth_required"}, status_code=403)
+                return {"server_mode": True, "by_invitation": True, "hosted": True, "setup_required": False, "user": None, "suspended": True, "usage": cabinet.get("usage", FOR_CABINET)}
+            return JSONResponse({"detail": "L'accès à cet espace est suspendu.", "code": "auth_required"}, status_code=403)
         return await relay(request, spaces.get(cabinet["slug"]))
 
     # --- Interface, la même pour tous ---

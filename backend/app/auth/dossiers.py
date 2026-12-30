@@ -17,10 +17,9 @@ from sqlalchemy import event, inspect, or_, select
 from sqlalchemy.orm import Session, with_loader_criteria
 
 from ..models import Base, Company, CrmOpportunity, CrmOpportunityHistory, DossierAccess, DossierDeletion, EntryLine, JournalEntry
-from .context import current_user
+from .context import administrator, current_user
 
 _UNFILTERED = "zlc_tous_les_dossiers"
-_REFUSED = "Ce dossier ne vous est pas attribué. Demandez l'accès à l'expert-comptable."
 # Droits et comptes : lus par le serveur, jamais par dossier
 _EXCLUDED = {DossierAccess, DossierDeletion}
 
@@ -34,7 +33,7 @@ def allowed_dossiers() -> Optional[set[int]]:
 def refuse_foreign_dossier(company_id: int) -> None:
     allowed = allowed_dossiers()
     if allowed is not None and company_id not in allowed:
-        raise HTTPException(status_code=403, detail=_REFUSED)
+        raise HTTPException(status_code=403, detail=f"Ce dossier ne vous est pas attribué. Demandez l'accès à {administrator()}.")
 
 
 def refuse_hidden_siren(db: Session, siren: str) -> None:

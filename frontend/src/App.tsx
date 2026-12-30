@@ -103,8 +103,8 @@ export function App({ session }: { session: ServerSession | null }) {
 
   const loadCompanies = (selectId?: number) => {
     setError('')
-    // La version entreprise n'existe que dans l'application installée, jamais sur le serveur d'un cabinet
-    Promise.all([api.listCompanies(), api.listUsers(), session ? Promise.resolve<Usage>('CABINET') : crm.getUsage()])
+    // Sur le web, la version est celle de l'espace. Sur un poste, l'utilisateur peut en changer
+    Promise.all([api.listCompanies(), api.listUsers(), session ? Promise.resolve<Usage>(session.usage) : crm.getUsage()])
       .then(([list, uList, installed]: [Company[], LocalUser[], Usage]) => {
         setUsage(installed)
         setCompanies(list)
@@ -424,6 +424,28 @@ export function App({ session }: { session: ServerSession | null }) {
               </>
             ) : loading ? (
               <div className="p-8 text-sm text-[#5c7361]">Initialisation de ZLCompta...</div>
+            ) : session && business ? (
+              <div className="max-w-3xl mx-auto py-10">
+                <div className="rounded-3xl bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-800 p-8 shadow-sm space-y-5">
+                  <ZlLogo variant="badge" className="w-16 h-16 rounded-2xl p-1.5 shadow-md shadow-pistache-500/20" />
+                  <div className="space-y-1">
+                    <h1 className="text-2xl font-bold tracking-tight text-[#14291a] dark:text-white">Bienvenue dans ZLCompta</h1>
+                    <p className="text-sm text-[#5c7361] dark:text-slate-300">
+                      Clients, affaires, devis, factures, achats et relances au même endroit. Commencez par la fiche de votre entreprise.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    <button type="button" onClick={() => setShowNewBusiness(true)} className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-pistache-600 hover:bg-pistache-700 text-white cursor-pointer">
+                      <Store className="w-4 h-4" /> Créer mon entreprise
+                    </button>
+                    {canAdminister && (
+                      <button type="button" onClick={() => setShowBackups(true)} className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border border-[#dfe8d5] dark:border-forest-700 hover:border-pistache-400 cursor-pointer">
+                        <Upload className="w-4 h-4" /> Restaurer une sauvegarde
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
             ) : (
               <div className="max-w-3xl mx-auto py-10 space-y-6">
                 <div className="rounded-3xl bg-white dark:bg-forest-900 border border-[#dfe8d5] dark:border-forest-800 p-8 shadow-sm space-y-6">
@@ -613,7 +635,7 @@ export function App({ session }: { session: ServerSession | null }) {
       {showJoin && <JoinCabinet onClose={() => setShowJoin(false)} />}
       {showCabinets && <CabinetsModal onClose={() => setShowCabinets(false)} />}
       {showAccounts && session && (
-        <AccountsModal companies={companies} currentUserId={session.user.id} byInvitation={session.byInvitation} onClose={() => setShowAccounts(false)} />
+        <AccountsModal companies={companies} currentUserId={session.user.id} byInvitation={session.byInvitation} business={business} onClose={() => setShowAccounts(false)} />
       )}
       <ProfileSettingsModal
         serverSession={session}

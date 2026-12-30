@@ -16,6 +16,8 @@ export interface ServerSession {
   managesCabinets: boolean
   /** Application installée, reliée au cabinet par un code d'accès. */
   throughApp: boolean
+  /** Espace d'une TPE ou PME sur le portail web : fixé à sa création. */
+  usage: 'CABINET' | 'ENTREPRISE'
 }
 
 const hasInvitation = () => window.location.hash.includes('invitation=')
@@ -183,5 +185,5 @@ export const AuthGate: React.FC<{ children: (session: ServerSession | null) => R
     api.logout().finally(refresh)
   }
   // La clé remonte l'application à neuf quand un autre utilisateur se connecte sur le même poste.
-  return <React.Fragment key={status.user.id}>{children({ user: status.user, logout, byInvitation: !!status.by_invitation, managesCabinets: !!status.manages_cabinets, throughApp: !!status.through_app })}</React.Fragment>
+  return <React.Fragment key={status.user.id}>{children({ user: status.user, logout, byInvitation: !!status.by_invitation, managesCabinets: !!status.manages_cabinets, throughApp: !!status.through_app, usage: status.usage || 'CABINET' })}</React.Fragment>
 }

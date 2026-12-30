@@ -67,7 +67,7 @@ export const Card: React.FC<{
       {footer}
     </form>
     <p className="text-[11px] text-[#5c7361] dark:text-slate-400">
-      {hosted ? 'Un espace séparé pour chaque cabinet' : 'Données hébergées par votre cabinet'} • Logiciel libre AGPL-3.0 •{' '}
+      {hosted ? 'Un espace séparé pour chaque cabinet et chaque entreprise' : 'Données hébergées par votre cabinet'} • Logiciel libre AGPL-3.0 •{' '}
       <a href={SOURCE_URL} target="_blank" rel="noreferrer" className="underline">
         Code source
       </a>
