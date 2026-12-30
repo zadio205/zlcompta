@@ -24,6 +24,7 @@ from starlette.background import BackgroundTask
 from .access_code import AccessCode, key_pin
 from .auth.context import client_door_var
 from .database import DATA_DIR
+from .page_policy import isolate_active_content
 from .secret_store import UnreadableSecret, decrypt_secret, encrypt_secret, write_private
 
 LINK_PREFIX = "/api/acces-cabinet"
@@ -32,7 +33,6 @@ _RELAYED = ("/api/", "/portail/api/")
 _LOCAL = {"/api/health"}  # interrogé par la fenêtre Mac ou Windows pour savoir si le moteur local répond
 _SENT = ("accept", "content-type", "content-length", "range")
 _RETURNED = ("content-type", "content-length", "content-disposition", "content-range", "cache-control", "retry-after")
-_ACTIVE_CONTENT = {"text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", "application/xml"}
 _TIMEOUT = httpx.Timeout(300, connect=8)
 UNREACHABLE = (
     "Votre cabinet ne répond pas. Son ordinateur est peut-être éteint, ou votre appareil n'est pas relié au même réseau que lui. "
@@ -231,8 +231,7 @@ class CabinetLinkMiddleware:
             return JSONResponse({"detail": detail}, status_code=502)
         returned = {k: answer.headers[k] for k in _RETURNED if k in answer.headers}
         returned["X-Content-Type-Options"] = "nosniff"
-        if returned.get("content-type", "").split(";")[0].strip().lower() in _ACTIVE_CONTENT:
-            returned["Content-Security-Policy"] = "sandbox"  # une page venue du cabinet n'agit pas sur ce poste
+        isolate_active_content(returned)  # une page venue du cabinet n'agit pas sur ce poste
         return StreamingResponse(answer.aiter_raw(), status_code=answer.status_code, headers=returned, background=BackgroundTask(answer.aclose))
 
 

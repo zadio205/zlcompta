@@ -15,6 +15,10 @@ const venv = join(root, 'backend/.venv/bin/python')
 const python = process.env.PYTHON || (existsSync(venv) ? venv : 'python')
 const port = process.env.PORT || '18473'
 const base = `http://127.0.0.1:${port}`
+// Comme dans l'application installée : sans la clé de ce lancement, le moteur ne donne rien
+const key = 'cle-de-ce-lancement'
+const withoutKey = fetch
+globalThis.fetch = (url, options = {}) => withoutKey(url, { ...options, headers: { ...options.headers, Cookie: `zlcompta_poste=${key}` } })
 const data = mkdtempSync(join(tmpdir(), 'zlcompta_ui_'))
 
 const server = spawn(python, ['server_entry.py'], {
@@ -23,6 +27,7 @@ const server = spawn(python, ['server_entry.py'], {
     ...process.env,
     ZLCOMPTA_PORT: port,
     ZLCOMPTA_DATA_DIR: data,
+    ZLCOMPTA_LAUNCH_KEY: key,
     ZLCOMPTA_STATIC_DIR: process.env.DIST || join(root, 'frontend/dist'),
   },
   stdio: ['ignore', 'ignore', 'inherit'],
@@ -48,6 +53,7 @@ try {
     assert(i < 120, 'le serveur ne répond pas')
     await new Promise((r) => setTimeout(r, 250))
   }
+  assert.equal((await withoutKey(`${base}/api/companies`)).status, 403)
   assert.equal((await fetch(`${base}/api/system/seed-demo`, { method: 'POST' })).status, 200)
 
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined })
@@ -80,7 +86,7 @@ try {
     await settle()
   }
   const main = page.locator('main')
-  await page.goto(base, { waitUntil: 'networkidle' })
+  await page.goto(`${base}/ouvrir?cle=${key}`, { waitUntil: 'networkidle' })
 
   // L'exercice le plus récent de la démonstration est vide : on ouvre celui qui contient des écritures
   const openYear = async () => {

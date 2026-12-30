@@ -98,7 +98,7 @@ Dans `.env`, indiquez l'adresse du site et la boîte aux lettres qui enverra les
 
 La dernière commande affiche votre lien et son code d'activation. Relancez-la avec le même nom si vous perdez vos appareils. Ouvrez ensuite **Espaces invités** dans le menu du profil.
 
-Chaque cabinet et chaque entreprise a son propre programme, sa base, ses pièces, sa clé de chiffrement et ses sauvegardes quotidiennes. Tout est dans le volume `portail-data` : **copiez-le aussi ailleurs**.
+Chaque cabinet et chaque entreprise a son propre programme, sa base, ses pièces, sa clé de chiffrement et ses sauvegardes quotidiennes. Tout est dans le volume `portail-data` : **copiez-le aussi ailleurs**. Le programme d'un cabinet ne peut pas ouvrir les fichiers d'un autre, si le noyau Linux du serveur offre la protection Landlock (version 5.13 ou plus récente).
 
 ### Mettre à jour le portail automatiquement
 
@@ -131,7 +131,7 @@ Une version annulée n'est pas réessayée : publiez-en une nouvelle, corrigée.
 Les trois dernières copies sont dans `/var/lib/zlcompta-maj/sauvegardes`, sur le même serveur : elles ne remplacent pas une copie ailleurs. Ne modifiez pas les fichiers de ZLCompta sur le serveur, sauf `.env`, sinon la mise à jour s'arrête et vous prévient.
 
 :::caution
-Celui qui peut publier une version sur GitHub peut modifier le site de tous les cabinets. Protégez ce compte par la double authentification.
+Celui qui peut publier une version sur GitHub peut modifier le site de tous les cabinets. Protégez ce compte par la double authentification, et [signez vos versions](../../reference/contribuer/#signer-les-versions-publiées) : le serveur refuse alors toute version que vous n'avez pas signée.
 :::
 
 Un cabinet qui a son propre serveur n'est pas concerné : il installe les nouvelles versions lui-même.

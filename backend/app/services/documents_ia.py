@@ -613,6 +613,8 @@ def rendre_xlsx(doc: dict) -> bytes:
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
+    from .spreadsheet import without_formulas
+
     wb = Workbook()
     wb.remove(wb.active)
     vert, clair = "14291A", "ECFCCB"
@@ -668,6 +670,7 @@ def rendre_xlsx(doc: dict) -> bytes:
         if sec["lignes"]:
             ws.auto_filter.ref = f"A{l0}:{get_column_letter(len(sec['colonnes']))}{l0 + len(sec['lignes'])}"
         ws.sheet_view.showGridLines = False
+    without_formulas(wb)
     wb.properties.title = f"{doc['titre']} — {doc['entete']}"
     wb.properties.creator = "ZLCompta"
     buf = io.BytesIO()

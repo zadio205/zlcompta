@@ -24,7 +24,7 @@ Le pack de formulaires dépend du régime du dossier :
 | SCI — Revenus fonciers simplifiée | 2072-S, A1, A2 |
 | SCI — Revenus fonciers complète | 2072-C, A1, A2 |
 
-Le **millésime DGFiP** fixe les barèmes et les dates d'ouverture des campagnes EDI. Les millésimes se modifient et se dupliquent d'une année sur l'autre.
+Le **millésime DGFiP** fixe les barèmes et les dates d'ouverture des campagnes EDI. Les millésimes se modifient et se dupliquent d'une année sur l'autre. Ils valent pour tous les dossiers : en mode serveur, seul l'expert-comptable les modifie.
 
 ## Les imprimés officiels
 

@@ -77,6 +77,7 @@ if (Test-Path "$Root\backend\data\edi") {
 }
 & $Py "$Win\bundle_tesseract.py" "$Build\tesseract"; Check "Moteur de lecture des scans"
 Copy-Item -Recurse -Force "$Build\tesseract" "$App\tesseract"
+Copy-Item "$Root\packaging\cle-publication.txt" "$App\cle-publication.txt"
 Set-Content -Path "$App\VERSION" -Value $Version -Encoding ascii -NoNewline
 Sign "$App\ZLCompta.exe", "$App\zlcompta-backend.exe"
 
