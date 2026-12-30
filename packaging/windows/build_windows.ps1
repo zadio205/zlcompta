@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Prérequis (sur un PC Windows 10/11 x64) : Python 3.12, Node.js 20+, Inno Setup 6+
-  (winget install JRSoftware.InnoSetup). Le script crée backend\.venv-win si besoin.
+  (winget install JRSoftware.InnoSetup), 7-Zip (winget install 7zip.7zip). Le script crée backend\.venv-win si besoin.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Version 0.0.4
@@ -75,6 +75,8 @@ if (Test-Path "$Root\backend\data\edi") {
   New-Item -ItemType Directory -Force -Path "$App\bundled_data\edi" | Out-Null
   Copy-Item -Recurse -Force "$Root\backend\data\edi\*" "$App\bundled_data\edi\"
 }
+& $Py "$Win\bundle_tesseract.py" "$Build\tesseract"; Check "Moteur de lecture des scans"
+Copy-Item -Recurse -Force "$Build\tesseract" "$App\tesseract"
 Set-Content -Path "$App\VERSION" -Value $Version -Encoding ascii -NoNewline
 Sign "$App\ZLCompta.exe", "$App\zlcompta-backend.exe"
 

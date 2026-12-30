@@ -10,11 +10,6 @@ jobs:
       - shell: pwsh
         run: |
           pip install -q pefile
-          curl.exe -sSL -o t.exe https://github.com/tesseract-ocr/tesseract/releases/download/5.5.0/tesseract-ocr-w64-setup-5.5.0.20241111.exe
-          $h = (Get-FileHash t.exe).Hash.ToLower(); "EMPREINTE $h $((Get-Item t.exe).Length)"
-          (Get-AuthenticodeSignature t.exe).Status
-          (Invoke-WebRequest -UseBasicParsing "https://community.chocolatey.org/api/v2/package/tesseract/5.5.0.20241111" -OutFile c.zip); 7z x -y -oc c.zip | Out-Null; Get-ChildItem c -Recurse -Filter *.ps1 | Get-Content | Select-String "hecksum|url"
-          (Get-Content packaging/windows/bundle_tesseract.py -Raw -Encoding UTF8).Replace("`n    `"`",`n", "`n    `"$h`",`n") | Set-Content b.py -Encoding UTF8
-          $env:PYTHONUTF8 = "1"; python b.py out\tesseract
+          $env:PYTHONUTF8 = "1"; python packaging/windows/bundle_tesseract.py out\tesseract
           Get-ChildItem out\tesseract -Recurse -File | ForEach-Object { "$($_.Length) $($_.Name)" }
           Get-ChildItem out\tesseract-telechargement\contenu | ForEach-Object Name

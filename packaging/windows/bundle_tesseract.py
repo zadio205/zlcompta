@@ -18,7 +18,7 @@ import pefile
 
 SETUP = (
     "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.0/tesseract-ocr-w64-setup-5.5.0.20241111.exe",
-    "",
+    "f3fc4236425b690c8be756f35793f77394ee004be0a6460a440c754d892f68bc",
 )
 DATA = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/"
 LANGUAGES = {

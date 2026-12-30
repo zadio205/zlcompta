@@ -5,7 +5,7 @@ Moteur OCR Gratuit Hybride Multi-Niveaux pour Factures & Pièces Comptables Fran
   - Niveau 2 : OCR réel sur scans & images (PNG/JPG/WEBP/HEIC/PDF scannés) :
       2a. Apple Vision Framework (VNRecognizeTextRequest fr-FR, Neural Engine, 100 % gratuit & hors-ligne)
       2b. RapidOCR (PaddleOCR PP-OCRv4 ONNX — Apache 2.0, multi-plateforme, si installé)
-      2c. Tesseract OCR (fra+eng — Apache 2.0, si installé sur le système)
+      2c. Tesseract OCR (fra+eng — Apache 2.0, livré avec l'application Windows, sinon celui du système)
   - Niveau 3 : Analyseur fiscal français avancé (SIREN/SIRET/TVA intracom, HT/TVA/TTC, dates FR,
                compte PCG 2025) + raffinement structuré optionnel via le fournisseur IA connecté (Cloud ou Local).
 """
@@ -16,7 +16,6 @@ import json
 import math
 import os
 import re
-import shutil
 import sys
 import subprocess
 import tempfile
@@ -28,6 +27,7 @@ from typing import Optional
 from pypdf import PdfReader
 
 from .cii import InvalidInvoice, parse_cii
+from .pdf_pages import NO_WINDOW, find_tesseract, render_pdf_pages
 
 _FRENCH_MONTHS = {
     "janvier": "01",
@@ -58,6 +58,9 @@ _FRENCH_MONTHS = {
 }
 
 
+NOT_READ = "none"
+_UNREAD = "Pièce non lue : aucun texte n'a pu en être tiré. Saisissez les informations d'après le document."
+
 # Nom rendu par vision_ocr.swift quand le mode précis d'Apple Vision a échoué et que la page a été relue en mode rapide
 FAST_VISION = "apple_vision_macos_fast"
 _LESS_SURE = "Lecture moins sûre que d'habitude : vérifiez les dates, le numéro et les montants sur le document."
@@ -65,7 +68,7 @@ _LESS_SURE = "Lecture moins sûre que d'habitude : vérifiez les dates, le numé
 
 def reading_warnings(engine: str) -> list[str]:
     """Ce que l'utilisateur doit savoir de la façon dont le document a été lu."""
-    return [_LESS_SURE] if engine == FAST_VISION else []
+    return [_LESS_SURE] if engine == FAST_VISION else [_UNREAD] if engine == NOT_READ else []
 
 
 def _find_vision_ocr_binary() -> Optional[Path]:
@@ -97,8 +100,7 @@ def get_ocr_engine_status() -> dict:
     """Retourne les moteurs OCR gratuits disponibles sur la machine."""
     vision_bin = _find_vision_ocr_binary()
     has_rapid = _has_rapidocr()
-    has_tess = bool(shutil.which("tesseract"))
-    has_pdftoppm = bool(shutil.which("pdftoppm"))
+    has_tess = bool(find_tesseract())
 
     active_scan_engine = (
         "apple_vision_macos"
@@ -122,7 +124,6 @@ def get_ocr_engine_status() -> dict:
             "apple_vision_macos": bool(vision_bin),
             "rapidocr_onnx": has_rapid,
             "tesseract": has_tess,
-            "pdftoppm": has_pdftoppm,
         },
     }
 
@@ -230,18 +231,10 @@ def _run_rapidocr(file_bytes: bytes, filename: str) -> Optional[tuple[str, float
         suffix = Path(filename or "doc.png").suffix.lower()
         images: list[bytes] = []
         if suffix == ".pdf":
-            if not shutil.which("pdftoppm"):
-                return None
             with tempfile.TemporaryDirectory() as td:
                 pdf_p = Path(td) / "in.pdf"
                 pdf_p.write_bytes(file_bytes)
-                subprocess.run(
-                    ["pdftoppm", "-png", "-r", "200", "-l", "5", str(pdf_p), str(Path(td) / "page")],
-                    capture_output=True,
-                    timeout=20,
-                )
-                for p in sorted(Path(td).glob("page-*.png")):
-                    images.append(p.read_bytes())
+                images = [p.read_bytes() for p in render_pdf_pages(pdf_p, Path(td), 5, dpi=200)]
         else:
             images = [file_bytes]
 
@@ -262,22 +255,16 @@ def _run_rapidocr(file_bytes: bytes, filename: str) -> Optional[tuple[str, float
 
 
 def _run_tesseract_ocr(file_bytes: bytes, filename: str) -> Optional[tuple[str, float, str]]:
-    if not shutil.which("tesseract"):
+    tesseract = find_tesseract()
+    if not tesseract:
         return None
     suffix = Path(filename or "doc.png").suffix.lower()
     with tempfile.TemporaryDirectory() as td:
         img_paths: list[Path] = []
         if suffix == ".pdf":
-            if not shutil.which("pdftoppm"):
-                return None
             pdf_p = Path(td) / "in.pdf"
             pdf_p.write_bytes(file_bytes)
-            subprocess.run(
-                ["pdftoppm", "-png", "-r", "200", "-l", "5", str(pdf_p), str(Path(td) / "page")],
-                capture_output=True,
-                timeout=20,
-            )
-            img_paths = sorted(Path(td).glob("page-*.png"))
+            img_paths = render_pdf_pages(pdf_p, Path(td), 5, dpi=200)
         else:
             p = Path(td) / f"in{suffix or '.png'}"
             p.write_bytes(file_bytes)
@@ -286,10 +273,12 @@ def _run_tesseract_ocr(file_bytes: bytes, filename: str) -> Optional[tuple[str, 
         out_texts = []
         for ip in img_paths:
             proc = subprocess.run(
-                ["tesseract", str(ip), "stdout", "-l", "fra+eng", "--psm", "6"],
+                [tesseract[0], str(ip), "stdout", *tesseract[1:], "-l", "fra+eng", "--psm", "6"],
                 capture_output=True,
-                text=True,
-                timeout=20,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,  # un poste modeste met plusieurs secondes par page
+                creationflags=NO_WINDOW,
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 out_texts.append(proc.stdout.strip())
@@ -327,7 +316,7 @@ def extract_raw_text_hybrid(file_bytes: bytes, filename: str) -> tuple[str, floa
         if decoded and not decoded.startswith("%PDF-"):
             return decoded, 0.90, "plain_text"
 
-    return "", 0.0, "none"
+    return "", 0.0, NOT_READ
 
 
 # Milliers séparés ou non : « 1 200,00 », « 1.200,00 », « 1200,00 ». Un pourcentage et un morceau de date n'en sont pas
@@ -754,7 +743,7 @@ def parse_french_invoice_fields(
     base_parsed = {
         "ocr_engine": engine,
         "ocr_confidence": round(float(confidence), 3),
-        "invoice_number": invoice_number or f"OCR-{date.today().strftime('%Y%m%d')}",
+        "invoice_number": invoice_number,
         "issuer_name": issuer["name"],
         "issuer_siren": issuer["siren"],
         "issuer_tva": issuer["tva_intracom"],
@@ -824,6 +813,13 @@ def extract_invoice_with_free_ocr(
             )
 
     text, conf, engine = extract_raw_text_hybrid(file_bytes, filename)
+    if engine == NOT_READ:
+        # Rien n'a été lu : ni fournisseur tiré du nom du fichier, ni numéro, ni montant
+        return {
+            "ocr_engine": NOT_READ, "ocr_confidence": 0.0, "ocr_warning": _UNREAD, "supplier_name": "", "siren": "",
+            "invoice_number": "", "issue_date": "", "amount_ht": 0.0, "amount_tva": 0.0, "amount_ttc": 0.0,
+            "rule_matched": False, "raw_excerpt": "",
+        }
     parsed = parse_french_invoice_fields(
         text,
         filename,
