@@ -22,8 +22,12 @@ _Avoid_: Millésime, version
 
 ## Vente (version entreprise)
 
+**Espace**:
+La place d'un cabinet ou d'une entreprise sur le portail web : son programme, sa base et ses accès, séparés de ceux des autres.
+_Avoid_: Tenant, instance, compte
+
 **Version entreprise**:
-Le mode d'une installation où une TPE ou une PME gère seule ses ventes et ses achats, sur un unique **Dossier** et avec un menu réduit. L'autre mode est la version cabinet.
+Le mode d'une installation où une TPE ou une PME gère seule ses ventes et ses achats, sur un unique **Dossier** et avec un menu réduit. Sur le portail web, c'est le type de l'**Espace** d'une entreprise, fixé à sa création. L'autre mode est la version cabinet.
 _Avoid_: Mode PME, édition, licence
 
 **Affaire**:

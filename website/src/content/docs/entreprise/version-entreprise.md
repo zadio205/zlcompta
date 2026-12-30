@@ -11,7 +11,9 @@ La version entreprise s'adresse à une TPE ou une PME qui utilise ZLCompta seule
 
 Au premier lancement, choisissez **Je gère mon entreprise**, puis indiquez le nom, le SIREN et l'adresse. **Compléter avec l'annuaire** les cherche dans l'annuaire officiel. Ces informations figurent sur vos devis et vos factures : relisez-les.
 
-La version entreprise tient **une seule entreprise** par installation. Elle n'existe que dans l'application installée, pas sur le [serveur du cabinet](../../demarrer/serveur-cabinet/).
+La version entreprise tient **une seule entreprise** par installation.
+
+Elle existe aussi en [version web](../../demarrer/version-web/#lespace-dune-tpe-ou-pme), sur invitation : votre entreprise y a son propre espace, et vous y invitez votre équipe. Les écrans sont les mêmes, sauf le connecteur IA et le passage à la version cabinet, réservés à l'application installée. Elle n'est pas proposée sur le [serveur d'un cabinet](../../demarrer/serveur-cabinet/).
 
 ### Vous avez déjà des dossiers
 
@@ -73,7 +75,7 @@ Noter un paiement ne déclenche aucun virement et ne passe aucune écriture : le
 
 ### Ce que ZLCompta lit sur la facture
 
-La lecture se fait sur votre ordinateur, sans envoyer le document. Une facture électronique (Factur-X) est reprise exactement. Pour un PDF ordinaire ou une photo, relisez les champs avant d'enregistrer.
+La lecture se fait sur votre ordinateur, ou sur le serveur en version web, sans envoyer le document ailleurs. Une facture électronique (Factur-X) est reprise exactement. Pour un PDF ordinaire ou une photo, relisez les champs avant d'enregistrer.
 
 - Ce qui n'a pas été trouvé reste vide et vous est signalé. Sans échéance lisible, ZLCompta propose le délai de paiement du fournisseur.
 - Quand seul le total TTC est lisible, le HT et la TVA sont calculés à 20 %, et un message vous le dit.
@@ -94,7 +96,7 @@ Cet écran ne gère pas encore les paiements partiels ni les avoirs des fourniss
 4. Choisissez la date de départ et les factures à envoyer. La liste montre ce qui partira.
 5. **Activer l'envoi automatique**. Rien ne part avant ce clic.
 
-Les nouvelles factures partent ensuite en une minute environ, quand ZLCompta est ouvert. Si le cabinet est éteint ou injoignable, elles attendent et partent plus tard. **Suspendre** arrête l'envoi, **Se déconnecter** retire la liaison.
+Les nouvelles factures partent ensuite en une minute environ, quand ZLCompta est ouvert. En version web, l'envoi continue même navigateur fermé. Si le cabinet est éteint ou injoignable, elles attendent et partent plus tard. **Suspendre** arrête l'envoi, **Se déconnecter** retire la liaison.
 
 | Réponse du cabinet | Ce que cela veut dire |
 |---|---|
@@ -109,11 +111,11 @@ Ce qui ne part pas :
 - les avoirs de vente, dont ZLCompta ne fait pas encore de PDF : prévenez votre cabinet ;
 - les écritures : le cabinet reçoit les documents et les comptabilise dans son propre dossier.
 
-La connexion est chiffrée. Votre ordinateur doit pouvoir joindre celui du cabinet : voir [D'où le client peut-il se connecter ?](../../cabinet/acces-client-par-code/#doù-le-client-peut-il-se-connecter-).
+La connexion est chiffrée. Votre ordinateur doit pouvoir joindre celui du cabinet. En version web, le cabinet doit être joignable depuis Internet, par exemple en version web lui aussi : voir [D'où le client peut-il se connecter ?](../../cabinet/acces-client-par-code/#doù-le-client-peut-il-se-connecter-).
 
 ## Connecter un assistant IA
 
-Le bouton **Connecteur IA**, en haut de l'écran, relie Claude, ChatGPT ou un autre assistant à votre entreprise.
+Dans l'application installée, le bouton **Connecteur IA**, en haut de l'écran, relie Claude, ChatGPT ou un autre assistant à votre entreprise.
 
 1. Choisissez **Lire**, ou **Lire et écrire**, puis **Créer la clé**.
 2. Dans **Connexion rapide**, choisissez votre assistant, puis **Installer dans…**. Relancez ensuite l'assistant.
@@ -130,4 +132,4 @@ Quinze jours avant la fin de l'exercice, un bandeau propose d'ouvrir le suivant.
 
 ## Passer à la version cabinet
 
-Dans le menu du profil, en bas à gauche, **Passer à la version cabinet** ouvre toute la comptabilité sur le même dossier. Rien n'est perdu. Le retour est possible tant qu'il n'y a qu'un dossier actif.
+Dans l'application installée, le menu du profil, en bas à gauche, propose **Passer à la version cabinet**, qui ouvre toute la comptabilité sur le même dossier. Rien n'est perdu. Le retour est possible tant qu'il n'y a qu'un dossier actif.

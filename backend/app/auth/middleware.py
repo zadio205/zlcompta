@@ -14,7 +14,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
 from ..access import SIGNED_WEBHOOK
-from .context import current_user_var, is_hosted, is_invitation_mode
+from .context import administrator, current_user_var, is_hosted, is_invitation_mode
 from .dossiers import refuse_foreign_dossier
 from .service import COOKIE_NAME, resolve_session
 
@@ -171,7 +171,7 @@ class ServerAuthMiddleware:
         if is_hosted() and HOSTED_FORBIDDEN.match(path) and method not in SAFE_METHODS:
             return _json(403, "Indisponible dans la version web. Téléchargez la sauvegarde depuis cet écran pour en garder une copie.")
         if not user.is_admin and any((m is None or method in m) and rx.match(path) for m, rx in EC_ONLY):
-            return _json(403, "Action réservée à l'expert-comptable.", "forbidden")
+            return _json(403, f"Action réservée à {administrator()}.", "forbidden")
         return None
 
     async def _run_alone(self, scope, receive, send):

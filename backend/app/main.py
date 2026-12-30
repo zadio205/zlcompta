@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
 from . import client_door
 from .access import LocalAccessMiddleware, dev_origin_regex
 from .actor import set_current_actor
-from .auth.context import is_hosted, is_server_mode
+from .auth.context import is_business_space, is_hosted, is_server_mode
 from .auth.middleware import ServerAuthMiddleware
 from .auth.service import prepare_first_start
 from .cabinet_link import CabinetLinkMiddleware
@@ -85,6 +85,7 @@ async def lifespan(app: FastAPI):
         start_reports()
     else:
         client_door.open_if_enabled(app)
+    if is_business_space() or not is_server_mode():
         cabinet_sending.start()
     yield
     cabinet_sending.stop()

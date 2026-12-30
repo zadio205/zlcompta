@@ -388,6 +388,34 @@ def test_with_several_files_the_company_says_which_one(office, shop):
     assert shop.settings(dossier_id=office.file, active=True).json()["dossier_name"] == "Menuiserie Lafarge"
 
 
+def test_a_company_on_the_web_version_sends_too(office, tmp_path):
+    """Serveur sur invitation réglé comme un espace entreprise. Le portail, lui, refuserait l'adresse locale de ce cabinet d'essai."""
+    port, pin = _free_port(), "482915"
+    (tmp_path / "index.html").write_text("<html></html>")
+    env = {**os.environ, "ZLCOMPTA_DATA_DIR": str(tmp_path / "espace"), "ZLCOMPTA_STATIC_DIR": str(tmp_path), "ZLCOMPTA_USAGE": "ENTREPRISE", "ZLCOMPTA_ENVOI_SECONDES": "0.5"}
+    command = [sys.executable, "server_entry.py", "server"]
+    printed = subprocess.run([*command, "inviter", "Paul Lafarge"], cwd=BACKEND, env=env, capture_output=True, text=True, check=True).stdout
+    token, activation = re.search(r"#invitation=(\S+)", printed)[1], re.search(r"ouverture du lien : (\d{6})", printed)[1]
+    web = subprocess.Popen([*command, "--invitation", "--behind-proxy", "--host", "127.0.0.1", "--port", str(port)], cwd=BACKEND, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+
+    def listening():
+        with socket.socket() as s:
+            return s.connect_ex(("127.0.0.1", port)) == 0
+
+    try:
+        _until(listening, 60)
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=60) as http:
+            assert http.post("/api/auth/invitation/activer", json={"token": token, "pin": pin, "code": activation}).status_code == 200
+            online = Shop(http, tmp_path / "espace")
+            online.buy("WEB-1", _pdf("web-1"))
+            online.connect(office.give_code())
+            assert online.settings(active=True).status_code == 200
+            _until(lambda: office.deposit("WEB-1"))  # sans bouton : l'envoi tourne aussi sur le serveur
+    finally:
+        web.terminate()
+        web.wait(timeout=20)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="le portail tourne sous Linux ou macOS")
 def test_a_cabinet_on_the_web_version_receives_the_invoices_too(shop, tmp_path):
     port, pin = _free_port(), "482915"

@@ -11,6 +11,10 @@ const ROLES = [
   { id: 'EXPERT_COMPTABLE', label: 'Expert-comptable' },
 ]
 const CLIENT = { id: 'DIRIGEANT', label: 'Client (espace client seulement)' }
+const BUSINESS_ROLES = [
+  { id: 'COLLABORATEUR', label: "Membre de l'équipe" },
+  { id: 'EXPERT_COMPTABLE', label: 'Administrateur' },
+]
 const inputClass =
   'w-full px-3 py-2 rounded-xl border border-[#dce6d2] dark:border-forest-700 bg-[#fafbf8] dark:bg-forest-950 text-xs focus:outline-none focus:ring-2 focus:ring-pistache-500'
 const EMPTY = { username: '', full_name: '', email: '', role: 'COLLABORATEUR', all_dossiers: false, company_ids: [] as number[], can_validate: false, shared_views: [] as string[] }
@@ -97,8 +101,10 @@ const Devices: React.FC<{ account: ServerAccount; busy: boolean; onRemove: (id: 
   </div>
 )
 
-/** Comptes de connexion du serveur du cabinet (expert-comptable uniquement). */
-export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: number; byInvitation?: boolean; onClose: () => void }> = ({ companies, currentUserId, byInvitation, onClose }) => {
+/** Comptes de connexion du serveur du cabinet, ou de l'espace d'une entreprise, qui n'a ni clients à recevoir ni dossiers à répartir. */
+export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: number; byInvitation?: boolean; business?: boolean; onClose: () => void }> = ({ companies, currentUserId, byInvitation, business, onClose }) => {
+  const title = business ? 'Équipe et accès' : 'Comptes du cabinet'
+  const roles = business ? BUSINESS_ROLES : ROLES
   const [accounts, setAccounts] = useState<ServerAccount[]>([])
   const [form, setForm] = useState(EMPTY)
   const [issued, setIssued] = useState<{ username: string; password: string } | null>(null)
@@ -139,15 +145,17 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
     <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4" onClick={onClose}>
       <div
         role="dialog"
-        aria-label="Comptes du cabinet"
+        aria-label={title}
         onClick={(e) => e.stopPropagation()}
         className="bg-white dark:bg-forest-900 border border-[#e3ecd9] dark:border-forest-700 rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-4 md:p-6 shadow-2xl space-y-4 text-xs"
       >
         <div className="flex items-start justify-between">
           <div>
-            <h2 className="text-base font-bold text-[#14291a] dark:text-white">Comptes du cabinet</h2>
+            <h2 className="text-base font-bold text-[#14291a] dark:text-white">{title}</h2>
             <p className="text-[#5c7361] dark:text-slate-400">
-              {byInvitation
+              {business
+                ? "Chacun entre par son lien personnel, puis avec son code à 6 chiffres. Seul un administrateur gère les accès et les sauvegardes."
+                : byInvitation
                 ? "Collaborateurs et clients : chacun entre par son lien personnel, puis avec son code à 6 chiffres. Son nom signe la piste d'audit."
                 : "Collaborateurs et clients : chacun se connecte avec son propre compte, son nom signe la piste d'audit."}
             </p>
@@ -194,7 +202,7 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
             <tr>
               <th className="py-1.5">Personne</th>
               <th>Rôle</th>
-              <th>Dossiers</th>
+              {!business && <th>Dossiers</th>}
               <th>{byInvitation ? 'Appareils' : 'Dernière connexion'}</th>
               <th className="text-right">Actions</th>
             </tr>
@@ -221,14 +229,14 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
                       onChange={(e) => run(() => api.updateAccountServer(a.id, { role: e.target.value }))}
                       className="bg-transparent border border-[#dce6d2] dark:border-forest-700 rounded-lg px-2 py-1"
                     >
-                      {ROLES.map((r) => (
+                      {roles.map((r) => (
                         <option key={r.id} value={r.id} className="text-black">
                           {r.label}
                         </option>
                       ))}
                     </select>
                   )}
-                  {a.role === 'COLLABORATEUR' && a.has_password && (
+                  {!business && a.role === 'COLLABORATEUR' && a.has_password && (
                     <label className="flex items-center gap-1.5 mt-1 cursor-pointer" title="Peut valider les écritures et verrouiller la TVA">
                       <input
                         type="checkbox"
@@ -241,7 +249,7 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
                     </label>
                   )}
                 </td>
-                <td>
+                {!business && <td>
                   {a.role === 'EXPERT_COMPTABLE' ? (
                     'Tous'
                   ) : !a.has_password ? (
@@ -264,7 +272,7 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
                       {a.shared_views.length} état{a.shared_views.length > 1 ? 's' : ''} à consulter
                     </div>
                   )}
-                </td>
+                </td>}
                 <td>
                   {byInvitation ? (
                     <Devices
@@ -356,14 +364,14 @@ export const AccountsModal: React.FC<{ companies: Company[]; currentUserId: numb
             {!byInvitation && <input required aria-label="Identifiant" placeholder="Identifiant (prenom.nom)" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} className={inputClass} />}
             <input type="email" required={sendsMail()} aria-label="Email" placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={inputClass} />
             <select aria-label="Rôle" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value, all_dossiers: false, can_validate: false, shared_views: [] })} className={inputClass}>
-              {[...ROLES, CLIENT].map((r) => (
+              {(business ? roles : [...ROLES, CLIENT]).map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.label}
                 </option>
               ))}
             </select>
           </div>
-          {form.role !== 'EXPERT_COMPTABLE' && (
+          {!business && form.role !== 'EXPERT_COMPTABLE' && (
             <div className="space-y-1.5">
               <div className="font-semibold text-[#445949] dark:text-slate-300">Dossiers visibles</div>
               <DossierPicker noAll={form.role === 'DIRIGEANT'} companies={companies} value={form} onChange={({ all_dossiers, company_ids }) => setForm({ ...form, all_dossiers, company_ids })} />

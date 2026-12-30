@@ -153,7 +153,7 @@ export const api = {
   enterSpace: (space: string) => request<any>('/entrer', { method: 'POST', body: JSON.stringify({ space }) }, PORTAL_BASE),
   listMySpaces: () => request<MySpace[]>('/espaces', undefined, PORTAL_BASE),
   listCabinets: () => request<PortalCabinet[]>('/cabinets', undefined, PORTAL_BASE),
-  addCabinet: (data: { name: string; contact_name: string; email: string; hosting: string }) =>
+  addCabinet: (data: { name: string; contact_name: string; email: string; hosting: string; usage: string }) =>
     request<{ invitation?: Invitation; attach_key?: string }>('/cabinets', { method: 'POST', body: JSON.stringify(data) }, PORTAL_BASE),
   renewCabinetLink: (slug: string, data: { contact_name: string; email: string }) =>
     request<{ invitation: Invitation }>(`/cabinets/${slug}/invitation`, { method: 'POST', body: JSON.stringify(data) }, PORTAL_BASE),

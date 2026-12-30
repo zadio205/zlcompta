@@ -15,12 +15,14 @@ La version web est le même ZLCompta, ouvert dans un navigateur. Il n'y a **ni i
 
 | Personne | Est invitée par | Voit |
 |---|---|---|
-| Propriétaire du logiciel | Une commande sur le serveur | La démonstration, la liste des cabinets et de leurs utilisateurs |
+| Propriétaire du logiciel | Une commande sur le serveur | La démonstration, la liste des cabinets et des entreprises, avec leurs utilisateurs |
 | Expert-comptable | Le propriétaire | Tous les dossiers de son cabinet |
 | Collaborateur | L'expert-comptable | Les dossiers qui lui sont attribués |
 | Client | L'expert-comptable | Son [espace client](../../cabinet/espace-client/) |
+| Dirigeant de TPE ou PME | Le propriétaire | L'espace de son entreprise : le [CRM](../../entreprise/version-entreprise/) |
+| Équipe de l'entreprise | Le dirigeant | Le même espace, sans les accès ni les sauvegardes |
 
-Le propriétaire voit le nom, le rôle et la dernière venue de chaque personne. Il ne voit aucun nom de dossier. Dès qu'un expert-comptable est entré dans son cabinet, le propriétaire ne peut plus y créer de lien.
+Le propriétaire voit le nom, le rôle et la dernière venue de chaque personne. Il ne voit aucun nom de dossier. Dès qu'un expert-comptable ou un dirigeant est entré dans son espace, le propriétaire ne peut plus y créer de lien.
 
 :::note
 L'écran du propriétaire n'ouvre aucun dossier. En revanche, la personne qui administre la machine d'hébergement peut techniquement lire ses disques, comme chez tout hébergeur. Un cabinet qui ne le souhaite pas choisit l'hébergement chez lui.
@@ -31,7 +33,7 @@ L'écran du propriétaire n'ouvre aucun dossier. En revanche, la personne qui ad
 1. Ouvrez le lien sur l'appareil que vous utiliserez. Il ne sert qu'une fois et expire après 7 jours.
 2. Choisissez votre **code personnel** à 6 chiffres, puis cliquez sur **Continuer**.
 3. Saisissez le **code d'activation** reçu par e-mail, valable 15 minutes. Un lien transféré ne suffit donc pas pour entrer.
-4. L'expert-comptable note son **code de secours**, affiché une seule fois.
+4. L'expert-comptable, ou le dirigeant d'une entreprise, note son **code de secours**, affiché une seule fois.
 5. Si l'appareil le permet, votre empreinte ou votre visage peut remplacer la saisie du code personnel.
 
 Le lien s'ouvre dans un navigateur. Pour utiliser l'application Mac ou Windows à la place, choisissez **J'ai un code d'accès** et collez le code affiché sous le lien.
@@ -40,7 +42,7 @@ Le lien s'ouvre dans un navigateur. Pour utiliser l'application Mac ou Windows �
 
 ZLCompta demande seulement le code personnel après 12 heures sans activité, après 7 jours au plus, ou quand vous cliquez sur **Verrouiller**. Après 5 erreurs de suite, l'appareil n'est plus reconnu.
 
-Code oublié, 5 erreurs, nouvel appareil ou 90 jours sans venir : demandez un nouveau lien à votre cabinet. Chaque appareil a son propre code personnel.
+Code oublié, 5 erreurs, nouvel appareil ou 90 jours sans venir : demandez un nouveau lien à votre cabinet, ou à l'administrateur de votre entreprise. Chaque appareil a son propre code personnel.
 
 ## Gérer les accès
 
@@ -56,6 +58,18 @@ Si le serveur n'a pas de messagerie, le lien et le code d'activation s'affichent
 
 L'expert-comptable qui a perdu tous ses appareils ouvre le site, puis **J'ai un code de secours**.
 
+## L'espace d'une TPE ou PME
+
+Une entreprise a son propre espace, séparé de ceux des cabinets et des autres entreprises. Elle y trouve les écrans de la [version entreprise](../../entreprise/version-entreprise/).
+
+1. Le propriétaire ouvre **Espaces invités**, choisit **Entreprise, TPE ou PME (CRM)**, puis indique le nom de l'entreprise, son dirigeant et son e-mail.
+2. Le dirigeant ouvre son lien, puis **Créer mon entreprise**.
+3. Il invite son équipe dans **Équipe et accès**, dans le menu du profil. Un **membre de l'équipe** utilise tous les écrans. Un **administrateur** gère aussi les accès et les sauvegardes.
+
+Le type d'un espace ne change plus après sa création. Pour confier la comptabilité à un cabinet, reliez-le dans **Mon comptable**, ou donnez-lui votre sauvegarde. Pour venir de l'application installée, restaurez votre sauvegarde dans l'espace.
+
+L'espace est toujours hébergé sur le portail. Une entreprise qui veut garder ses données chez elle installe l'application.
+
 ## Où sont les données : au choix du cabinet
 
 | | Hébergé sur le portail | Hébergé au cabinet |
@@ -69,7 +83,7 @@ Pour changer d'avis, téléchargez la sauvegarde complète d'un côté, restaure
 
 ### Installer le portail
 
-Il faut un serveur Linux avec Docker et un nom de domaine qui pointe vers lui. Comptez environ 200 Mo de mémoire par cabinet hébergé.
+Il faut un serveur Linux avec Docker et un nom de domaine qui pointe vers lui. Comptez environ 200 Mo de mémoire par espace hébergé, cabinet ou entreprise.
 
 ```bash
 git clone https://github.com/zadio205/zlcompta.git
@@ -82,9 +96,9 @@ docker compose -f deploy/web/compose.yml exec portail python server_entry.py por
 
 Dans `.env`, indiquez l'adresse du site et la boîte aux lettres qui enverra les liens et les codes. Les adresses avec et sans `www` doivent déjà pointer vers le serveur.
 
-La dernière commande affiche votre lien et son code d'activation. Relancez-la avec le même nom si vous perdez vos appareils. Ouvrez ensuite **Cabinets invités** dans le menu du profil.
+La dernière commande affiche votre lien et son code d'activation. Relancez-la avec le même nom si vous perdez vos appareils. Ouvrez ensuite **Espaces invités** dans le menu du profil.
 
-Chaque cabinet a son propre programme, sa base, ses pièces, sa clé de chiffrement et ses sauvegardes quotidiennes. Tout est dans le volume `portail-data` : **copiez-le aussi ailleurs**.
+Chaque cabinet et chaque entreprise a son propre programme, sa base, ses pièces, sa clé de chiffrement et ses sauvegardes quotidiennes. Tout est dans le volume `portail-data` : **copiez-le aussi ailleurs**.
 
 ### Mettre à jour le portail automatiquement
 

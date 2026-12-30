@@ -482,6 +482,8 @@ export interface AuthStatus {
   by_invitation?: boolean
   /** Espace servi par le portail web. */
   hosted?: boolean
+  /** Ce que montre l'espace : la suite du cabinet, ou le CRM d'une TPE ou PME. */
+  usage?: 'CABINET' | 'ENTREPRISE'
   suspended?: boolean
   /** Le serveur envoie lui-même les liens et les codes d'activation. */
   sends_mail?: boolean
@@ -544,6 +546,7 @@ export interface InvitationPreview {
   full_name: string
   role: string
   invited_by: string
+  usage: 'CABINET' | 'ENTREPRISE'
 }
 
 export interface MySpace {
@@ -559,6 +562,7 @@ export interface PortalCabinet {
   contact_name: string
   email: string
   hosting: 'PORTAIL' | 'CABINET'
+  usage: 'CABINET' | 'ENTREPRISE'
   suspended_at: string | null
   reported_at: string | null
   available: boolean

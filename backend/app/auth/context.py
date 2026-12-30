@@ -45,6 +45,16 @@ def is_demo_space() -> bool:
     return is_hosted() and os.environ.get("ZLCOMPTA_DEMO_SPACE") == "1"
 
 
+def is_business_space() -> bool:
+    """Espace d'une TPE ou PME sur le portail web. Fixé par le portail : une sauvegarde restaurée n'y change rien."""
+    return is_server_mode() and os.environ.get("ZLCOMPTA_USAGE") == "ENTREPRISE"
+
+
+def administrator() -> str:
+    """Qui gère les accès, dans les messages. Une entreprise n'a pas d'expert-comptable dans son espace."""
+    return "l'administrateur de votre espace" if is_business_space() else "l'expert-comptable"
+
+
 @dataclass(frozen=True)
 class CurrentUser:
     id: int
@@ -78,7 +88,7 @@ def require_expert_comptable(action: str) -> None:
     """Refuse l'action à un collaborateur connecté. Sans effet dans l'application de bureau."""
     user = current_user()
     if user is not None and not user.is_admin:
-        raise HTTPException(status_code=403, detail=f"{action} : action réservée à l'expert-comptable.")
+        raise HTTPException(status_code=403, detail=f"{action} : action réservée à {administrator()}.")
 
 
 def may_validate() -> bool:
@@ -89,4 +99,4 @@ def may_validate() -> bool:
 
 def require_validation_right(action: str) -> None:
     if not may_validate():
-        raise HTTPException(status_code=403, detail=f"{action} : votre compte n'a pas ce droit. L'expert-comptable peut vous le donner.")
+        raise HTTPException(status_code=403, detail=f"{action} : votre compte n'a pas ce droit. {administrator().capitalize()} peut vous le donner.")
