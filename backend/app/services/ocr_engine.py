@@ -272,14 +272,19 @@ def _run_tesseract_ocr(file_bytes: bytes, filename: str) -> Optional[tuple[str, 
 
         out_texts = []
         for ip in img_paths:
-            proc = subprocess.run(
-                [tesseract[0], str(ip), "stdout", *tesseract[1:], "-l", "fra+eng", "--psm", "6"],
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=60,  # un poste modeste met plusieurs secondes par page
-                creationflags=NO_WINDOW,
-            )
+            try:
+                proc = subprocess.run(
+                    [tesseract[0], str(ip), "stdout", *tesseract[1:], "-l", "fra+eng", "--psm", "6"],
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=60,  # un poste modeste met plusieurs secondes par page
+                    creationflags=NO_WINDOW,
+                    # Un seul fil : à plusieurs, Tesseract peut se bloquer lui-même sur une machine chargée
+                    env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                break  # la pièce sera à saisir à la main, sans faire échouer son dépôt
             if proc.returncode == 0 and proc.stdout.strip():
                 out_texts.append(proc.stdout.strip())
         if out_texts:

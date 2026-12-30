@@ -58,7 +58,7 @@ export const CarbonCarePage: React.FC<Props> = ({ company, fy }) => {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 shadow-xs">
           <div className="text-xs font-semibold text-[#5c7361] flex items-center gap-1.5">
             <Globe className="w-4 h-4 text-pistache-600" /> Empreinte Totale

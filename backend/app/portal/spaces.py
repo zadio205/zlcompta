@@ -22,6 +22,8 @@ from .registry import DEMO, FOR_CABINET
 logger = logging.getLogger("zlcompta.portail")
 
 BACKEND = Path(__file__).resolve().parents[2]
+# Dans l'application installée, le programme est lui-même le moteur : il n'y a pas de server_entry.py à lui donner
+ENGINE = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "server_entry.py"]
 START_SECONDS = 90
 # Lu par deploy/web/mise-a-jour.sh : un identifiant d'espace par ligne, vide si tous répondent
 FAILED_SPACES = Path("/tmp/zlcompta-espaces-en-panne")
@@ -71,7 +73,7 @@ class Space:
             (self.data_dir / "logs").mkdir(exist_ok=True)
             with open(self.data_dir / "logs" / "demarrage.log", "wb") as log:
                 self.proc = subprocess.Popen(
-                    [sys.executable, "server_entry.py", "server", "--invitation", "--uds", str(self.socket)],
+                    [*ENGINE, "server", "--invitation", "--uds", str(self.socket)],
                     cwd=BACKEND, env=self.environment(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                 )
             deadline = time.monotonic() + START_SECONDS

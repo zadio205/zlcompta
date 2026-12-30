@@ -501,7 +501,7 @@ export const JuridiquePage: React.FC<Props> = ({ company, fy, role, onNavigate, 
               </p>
               <ul className="space-y-2.5">
                 {data.documents.map((d) => (
-                  <li key={d.code} className="flex items-center justify-between gap-2 text-xs">
+                  <li key={d.code} className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span>
                       {d.label}
                       {d.note && <span className={`block ${muted}`}>{d.note}</span>}

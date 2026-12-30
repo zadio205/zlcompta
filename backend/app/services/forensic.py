@@ -42,7 +42,7 @@ def run_forensic_audit(db: Session, company_id: int, fiscal_year_id: int) -> dic
                 "type": "SAISIE_WEEKEND",
                 "ecriture_num": e.ecriture_num,
                 "date": str(e.ecriture_date),
-                "message": f"Écriture manuelle passée un week-end ({e.ecriture_date.strftime('%A %d/%m/%Y')}) : {e.label}",
+                "message": f"Écriture manuelle passée un week-end ({('samedi', 'dimanche')[e.ecriture_date.weekday() - 5]} {e.ecriture_date:%d/%m/%Y}) : {e.label}",
             })
 
         # Check TVA coherence on AC/VE entries (tous taux légaux France/DOM/Corse + multi-taux)

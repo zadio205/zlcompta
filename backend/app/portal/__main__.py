@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from pathlib import Path
 
 
 def main(argv: list[str]) -> int:
-    from ..server_mode import ensure_self_signed_cert, print_link
+    from ..server_mode import _default_paths, ensure_self_signed_cert, print_link
 
     parser = argparse.ArgumentParser(prog="server_entry.py portail", description="ZLCompta, portail web sur invitation")
     parser.add_argument("--host", default=os.environ.get("ZLCOMPTA_HOST", "0.0.0.0"))
@@ -31,26 +32,28 @@ def main(argv: list[str]) -> int:
         return 1
 
     from .registry import DEMO
-    from .spaces import BACKEND, space_environment
+    from .spaces import BACKEND, ENGINE, space_environment
 
-    data_dir = Path(os.environ.get("ZLCOMPTA_DATA_DIR", "").strip() or BACKEND / "data" / "portail").expanduser().resolve()
+    own_data = BACKEND / "data" / "portail"
+    if getattr(sys, "frozen", False):  # application installée : à côté des données du cabinet, jamais dans le programme
+        given = os.environ.get("ZLCOMPTA_DATA_DIR", "").strip()
+        _default_paths()
+        own_data = given or Path(os.environ["ZLCOMPTA_DATA_DIR"]) / "portail"
+        os.environ["ZLCOMPTA_DATA_DIR"] = str(own_data)
+    data_dir = Path(os.environ.get("ZLCOMPTA_DATA_DIR", "").strip() or own_data).expanduser().resolve()
     address = (args.site or f"https://localhost:{args.port}").rstrip("/")
 
     if args.command == "lien-proprietaire":
         # L'espace de démonstration a sa propre base : la commande y est exécutée à part
         demo = data_dir / "cabinets" / DEMO
         demo.mkdir(parents=True, exist_ok=True, mode=0o700)
-        code = (
-            "import json, sys; from app.server_mode import create_accountant_link; "
-            "print(json.dumps(create_accountant_link(sys.argv[1])))"
+        done = subprocess.run(
+            [*ENGINE, "server", "inviter", "--json", "--", args.full_name],
+            cwd=BACKEND, env=space_environment(DEMO, demo), capture_output=True, text=True,
         )
-        env = {**space_environment(DEMO, demo), "ZLCOMPTA_SERVER_MODE": "1"}
-        done = subprocess.run([sys.executable, "-c", code, args.full_name], cwd=BACKEND, env=env, capture_output=True, text=True)
         if done.returncode:
             print(done.stderr, file=sys.stderr)
             return 1
-        import json
-
         print_link(json.loads(done.stdout.strip().splitlines()[-1]), address)
         return 0
 

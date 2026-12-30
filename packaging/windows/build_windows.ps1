@@ -98,6 +98,10 @@ for ($i = 0; $i -lt 120 -and -not $ok; $i++) {
   } catch { }
   if ($proc.HasExited) { break }
 }
+if ($ok) {
+  $ocr = (Invoke-RestMethod "http://127.0.0.1:18499/api/ai/ocr-status" -TimeoutSec 10).active_scan_engine
+  if ($ocr -ne "tesseract_fra") { Stop-Process -Id $proc.Id -Force; throw "Le moteur packagé ne lit pas les scans ($ocr)" }
+}
 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
 Remove-Item Env:ZLCOMPTA_DATA_DIR, Env:ZLCOMPTA_STATIC_DIR, Env:ZLCOMPTA_BUNDLED_DATA_DIR, Env:ZLCOMPTA_PORT
 if (-not $ok) {

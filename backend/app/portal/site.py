@@ -119,6 +119,10 @@ def create_site(data_dir: Path, static_dir: Path, page_policy: str) -> FastAPI:
     async def unavailable(_request: Request, _exc: SpaceUnavailable):
         return JSONResponse({"detail": "Votre espace redémarre : réessayez dans un instant."}, status_code=503, headers={"Retry-After": "5"})
 
+    @app.exception_handler(httpx.TransportError)
+    async def too_slow(_request: Request, _exc: httpx.TransportError):
+        return JSONResponse({"detail": "L'espace met trop de temps à répondre. Attendez une minute, actualisez la page, puis recommencez si besoin."}, status_code=504)
+
     # --- Relais vers le cabinet ---
     def outgoing(request: Request, slug: str) -> list[tuple[str, str]]:
         """En-têtes transmis. Un cabinet ne reçoit que ses propres cookies, pas ceux d'un autre cabinet du même navigateur."""

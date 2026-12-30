@@ -477,7 +477,7 @@ export const ImmobilisationsPage: React.FC<Props> = ({ company, fy }) => {
       )}
 
       {/* Summary KPIs */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-4">
           <div className="text-xs text-[#5c7361]">Total Valeur Brute</div>
           <div className="num text-xl font-bold mt-1">{fmtEur(data.summary.total_brut)}</div>

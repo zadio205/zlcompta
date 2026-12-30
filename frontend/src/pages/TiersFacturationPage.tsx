@@ -265,7 +265,7 @@ export const TiersFacturationPage: React.FC<Props> = ({ company, fy }) => {
                 value={sirenQuery}
                 onChange={(e) => setSirenQuery(e.target.value)}
                 placeholder="SIREN ou nom à enrichir..."
-                className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] bg-[#fafbf8]"
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-[#dfe8d5] bg-[#fafbf8]"
               />
               <button
                 type="button"
