@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Prérequis (sur un PC Windows 10/11 x64) : Python 3.12, Node.js 22+, Inno Setup 6+
-  (winget install JRSoftware.InnoSetup). Le script crée backend\.venv-win si besoin.
+  (winget install JRSoftware.InnoSetup), 7-Zip (winget install 7zip.7zip). Le script crée backend\.venv-win si besoin.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1
@@ -75,6 +75,8 @@ if (Test-Path "$Root\backend\data\edi") {
   New-Item -ItemType Directory -Force -Path "$App\bundled_data\edi" | Out-Null
   Copy-Item -Recurse -Force "$Root\backend\data\edi\*" "$App\bundled_data\edi\"
 }
+& $Py "$Win\bundle_tesseract.py" "$Build\tesseract"; Check "Moteur de lecture des scans"
+Copy-Item -Recurse -Force "$Build\tesseract" "$App\tesseract"
 Copy-Item "$Root\packaging\cle-publication.txt" "$App\cle-publication.txt"
 Set-Content -Path "$App\VERSION" -Value $Version -Encoding ascii -NoNewline
 Sign "$App\ZLCompta.exe", "$App\zlcompta-backend.exe"
@@ -96,6 +98,10 @@ for ($i = 0; $i -lt 120 -and -not $ok; $i++) {
     $ok = ($h.StatusCode -eq 200) -and ($root.Content -match "<div id=")
   } catch { }
   if ($proc.HasExited) { break }
+}
+if ($ok) {
+  $ocr = (Invoke-RestMethod "http://127.0.0.1:18499/api/ai/ocr-status" -TimeoutSec 10).active_scan_engine
+  if ($ocr -ne "tesseract_fra") { Stop-Process -Id $proc.Id -Force; throw "Le moteur packagé ne lit pas les scans ($ocr)" }
 }
 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
 Remove-Item Env:ZLCOMPTA_DATA_DIR, Env:ZLCOMPTA_STATIC_DIR, Env:ZLCOMPTA_BUNDLED_DATA_DIR, Env:ZLCOMPTA_PORT

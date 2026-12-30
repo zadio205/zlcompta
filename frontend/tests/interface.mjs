@@ -208,6 +208,18 @@ try {
     await openYear()
   })
 
+  await step('GED : une pièce non lue est annoncée comme telle, reste visible et ne pré-remplit rien', async () => {
+    await open('OCR Factures & GED')
+    const blank = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+    await main.locator('input[type=file]').first().setInputFiles({ name: 'scan-0001.png', mimeType: 'image/png', buffer: blank })
+    await main.getByText(/scan-0001\.png » déposée\. Pièce non lue/).waitFor()
+    await main.locator('tbody tr', { hasText: 'scan-0001.png' }).getByText('scan-0001.png').click()
+    await page.getByText(/^Pièce non lue/).last().waitFor()
+    assert.equal(await page.getByText(/Pré-rempli automatiquement/).count(), 0, 'pré-remplissage annoncé à tort')
+    await page.reload({ waitUntil: 'networkidle' })
+    await openYear()
+  })
+
   await step('Facturation : lignes à deux taux, acompte, solde et abonnement', async () => {
     await open('Tiers, Factures & Âgée')
     await main.getByRole('button', { name: 'Devis / Factures / Avoirs' }).click()

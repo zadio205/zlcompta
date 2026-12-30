@@ -26,6 +26,7 @@ from .ocr_engine import (
     matches_active_company,
 )
 from .paf import append_audit_block
+from .pdf_pages import render_pdf_pages
 from .storage import get_dossier_ged_dir, get_dossier_previews_dir, resolve_ged_path
 
 GED_DIR = DATA_DIR / "ged"
@@ -51,7 +52,7 @@ def render_ged_pdf_preview_pages(
     max_pages: int = 10,
     company_id: Optional[int] = None,
 ) -> List[Path]:
-    """Rend les pages d'un PDF GED en images PNG mises en cache (macOS PDFKit puis fallback pdftoppm)."""
+    """Rend les pages d'un PDF GED en images PNG mises en cache (macOS PDFKit, sinon pdftoppm, sinon PDFium)."""
     if not pdf_path.exists():
         return []
     if company_id is not None:
@@ -87,27 +88,7 @@ def render_ged_pdf_preview_pages(
     if pages:
         return pages[:max_pages]
 
-    pdftoppm_bin = shutil.which("pdftoppm") or (
-        "/opt/homebrew/bin/pdftoppm" if Path("/opt/homebrew/bin/pdftoppm").is_file() else None
-    )
-    if pdftoppm_bin:
-        try:
-            prefix = cache_dir / "pdftoppm"
-            subprocess.run(
-                [pdftoppm_bin, "-png", "-r", "150", "-f", "1", "-l", str(max_pages), str(pdf_path), str(prefix)],
-                capture_output=True,
-                text=True,
-                timeout=25,
-                check=False,
-            )
-            generated = sorted(cache_dir.glob("pdftoppm-*.png"))
-            for idx, src in enumerate(generated, start=1):
-                target = cache_dir / f"page_{idx}.png"
-                src.replace(target)
-        except Exception:
-            pass
-
-    return _list_cached_preview_pages(cache_dir)[:max_pages]
+    return render_pdf_pages(pdf_path, cache_dir, max_pages, dpi=150)
 
 
 def normalize_siren(raw: Optional[str]) -> str:

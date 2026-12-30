@@ -18,3 +18,4 @@ cryptography>=43
 xlrd>=2.0.1
 webauthn>=3
 Pillow>=11.0.0
+pypdfium2>=5

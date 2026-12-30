@@ -71,6 +71,7 @@ Source: "{#WebView2Bootstrapper}"; DestDir: "{tmp}"; Flags: deleteafterinstall; 
 ; Une mise à jour remplace entièrement le programme (jamais les données utilisateur).
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\frontend"
+Type: filesandordirs; Name: "{app}\tesseract"
 
 [Icons]
 Name: "{autoprograms}\ZLCompta"; Filename: "{app}\ZLCompta.exe"; IconFilename: "{app}\zlcompta.ico"

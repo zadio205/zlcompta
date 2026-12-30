@@ -831,10 +831,12 @@ def get_crm_dashboard(
     umap = _user_map(db)
 
     today = date.today()
-    if not date_from:
-        date_from = date(today.year, 1, 1)
-    if not date_to:
-        date_to = date(today.year, 12, 31)
+    fiscal_year = db.get(FiscalYear, fiscal_year_id) if fiscal_year_id else None
+    if fiscal_year and fiscal_year.company_id != company_id:
+        fiscal_year = None
+    # Une seule période pour tout l'écran : celle de l'exercice choisi, comme les honoraires et les temps
+    date_from = date_from or (fiscal_year.start_date if fiscal_year else date(today.year, 1, 1))
+    date_to = date_to or (fiscal_year.end_date if fiscal_year else date(today.year, 12, 31))
 
     parties = db.query(ThirdParty).filter(ThirdParty.company_id == company_id, ThirdParty.party_type == "CLIENT").all()
     prospects = db.query(CrmProspect).filter(CrmProspect.company_id == company_id).all()
@@ -870,13 +872,15 @@ def get_crm_dashboard(
     factures = [d for d in docs if d.doc_type == "FACTURE"]
     avoirs = [d for d in docs if d.doc_type == "AVOIR"]
     honoraires_docs = sum(float(d.amount_ht or 0) for d in factures) - sum(float(d.amount_ht or 0) for d in avoirs)
-    honoraires_props = sum(float(pr.total_ht or 0) for pr in props if pr.statut == "acceptee" and not pr.linked_doc_id)
+    acceptees = [
+        pr for pr in props
+        if pr.statut == "acceptee" and not pr.linked_doc_id
+        and (not fiscal_year or not pr.date_proposition or date_from <= pr.date_proposition <= date_to)
+    ]
+    honoraires_props = sum(float(pr.total_ht or 0) for pr in acceptees)
     honoraires_total = round(max(0.0, honoraires_docs + honoraires_props), 2)
 
     # Temps réellement saisis (écran « Temps passés »), sur la même période que les honoraires
-    fiscal_year = db.get(FiscalYear, fiscal_year_id) if fiscal_year_id else None
-    if fiscal_year and fiscal_year.company_id != company_id:
-        fiscal_year = None
     temps = cabinet_time(
         db,
         company_id,
@@ -896,8 +900,8 @@ def get_crm_dashboard(
             par_mois[d.issue_date.month - 1]["honoraires"] = round(
                 par_mois[d.issue_date.month - 1]["honoraires"] + float(d.amount_ht or 0), 2
             )
-    for pr in props:
-        if pr.statut == "acceptee" and pr.date_proposition and not pr.linked_doc_id:
+    for pr in acceptees:
+        if pr.date_proposition:
             par_mois[pr.date_proposition.month - 1]["honoraires"] = round(
                 par_mois[pr.date_proposition.month - 1]["honoraires"] + float(pr.total_ht or 0), 2
             )
@@ -912,7 +916,7 @@ def get_crm_dashboard(
     for tp in clients_actifs:
         ca = sum(float(d.amount_ht or 0) for d in factures if d.third_party_id == tp.id)
         ca -= sum(float(d.amount_ht or 0) for d in avoirs if d.third_party_id == tp.id)
-        ca += sum(float(pr.total_ht or 0) for pr in props if pr.third_party_id == tp.id and pr.statut == "acceptee" and not pr.linked_doc_id)
+        ca += sum(float(pr.total_ht or 0) for pr in acceptees if pr.third_party_id == tp.id)
         ca = round(max(0.0, ca), 2)
         tp_acts = [a for a in acts if a.third_party_id == tp.id]
         mins, val_t = temps.by_client.get(tp.id, (0, 0.0))
@@ -974,7 +978,7 @@ def get_crm_dashboard(
         "periode": {"du": date_from.isoformat(), "au": date_to.isoformat()},
         "indicateurs": {
             "clients_actifs": len(clients_actifs),
-            "nouveaux_prospects": len([p for p in prospects if p.created_at and p.created_at.date() >= date_from]),
+            "nouveaux_prospects": len([p for p in prospects if p.created_at and date_from <= p.created_at.date() <= date_to]),
             "prospects_actifs": len(prospects_actifs),
             "opportunites": len(opps_en_cours),
             "opportunites_montant": round(opps_montant, 2),

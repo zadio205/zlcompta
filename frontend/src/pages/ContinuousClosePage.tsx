@@ -221,32 +221,34 @@ export const ContinuousClosePage: React.FC<Props> = ({ company, fy }) => {
           </button>
         </div>
 
-        <table className="w-full text-xs">
-          <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase text-[#5c7361]">
-            <tr>
-              <th className="px-3 py-2 text-left">Immobilisation</th>
-              <th className="px-3 py-2 text-left">Compte</th>
-              <th className="px-3 py-2 text-left">Acquis le</th>
-              <th className="px-3 py-2 text-right">Valeur Brute</th>
-              <th className="px-3 py-2 text-right">Durée</th>
-              <th className="px-3 py-2 text-right">Dotation Exercice</th>
-              <th className="px-3 py-2 text-right">VNC Fin Exercice</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
-            {data.assets.map((a: any) => (
-              <tr key={a.id}>
-                <td className="px-3 py-2.5 font-semibold">{a.name}</td>
-                <td className="px-3 py-2.5 num text-pistache-700 dark:text-pistache-400">{a.asset_account}</td>
-                <td className="px-3 py-2.5 num">{a.acquisition_date}</td>
-                <td className="px-3 py-2.5 num text-right">{fmtEur(a.acquisition_value)}</td>
-                <td className="px-3 py-2.5 num text-right">{a.useful_life_years} ans</td>
-                <td className="px-3 py-2.5 num text-right font-semibold">{fmtEur(a.fy_depreciation)}</td>
-                <td className="px-3 py-2.5 num text-right font-bold">{fmtEur(a.net_book_value_vnc)}</td>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-[#f5f8f1] dark:bg-forest-800 text-[10px] uppercase text-[#5c7361]">
+              <tr>
+                <th className="px-3 py-2 text-left">Immobilisation</th>
+                <th className="px-3 py-2 text-left">Compte</th>
+                <th className="px-3 py-2 text-left">Acquis le</th>
+                <th className="px-3 py-2 text-right">Valeur Brute</th>
+                <th className="px-3 py-2 text-right">Durée</th>
+                <th className="px-3 py-2 text-right">Dotation Exercice</th>
+                <th className="px-3 py-2 text-right">VNC Fin Exercice</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-[#eef3e8] dark:divide-forest-800">
+              {data.assets.map((a: any) => (
+                <tr key={a.id}>
+                  <td className="px-3 py-2.5 font-semibold">{a.name}</td>
+                  <td className="px-3 py-2.5 num text-pistache-700 dark:text-pistache-400">{a.asset_account}</td>
+                  <td className="px-3 py-2.5 num">{a.acquisition_date}</td>
+                  <td className="px-3 py-2.5 num text-right">{fmtEur(a.acquisition_value)}</td>
+                  <td className="px-3 py-2.5 num text-right">{a.useful_life_years} ans</td>
+                  <td className="px-3 py-2.5 num text-right font-semibold">{fmtEur(a.fy_depreciation)}</td>
+                  <td className="px-3 py-2.5 num text-right font-bold">{fmtEur(a.net_book_value_vnc)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   )

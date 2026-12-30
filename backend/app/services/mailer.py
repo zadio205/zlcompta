@@ -44,18 +44,22 @@ def masked(address: str) -> str:
 def send(to: str, subject: str, body: str) -> None:
     if not is_address(to):
         raise HTTPException(status_code=400, detail="Adresse e-mail invalide.")
+    sender = _setting("MAIL_FROM") or _setting("SMTP_USER")
+    domain = sender.rpartition("@")[2] or "localhost"
     message = EmailMessage()
-    message["From"] = formataddr(("ZLCompta", _setting("MAIL_FROM") or _setting("SMTP_USER")))
+    message["From"] = formataddr(("ZLCompta", sender))
     message["To"] = to
     message["Subject"] = subject
-    message["Message-ID"] = make_msgid(domain=(_setting("MAIL_FROM") or _setting("SMTP_USER")).rpartition("@")[2] or None)
+    message["Message-ID"] = make_msgid(domain=domain)
     message.set_content(body)
     host, port = smtp_server()
+    # Le nom annoncé est donné ici : sans lui, smtplib cherche celui de la machine, parfois pendant plus de 30 secondes
+    named = {"local_hostname": domain, "timeout": 15}
     try:
         if port == 465:
-            server = smtplib.SMTP_SSL(host, port, timeout=15, context=ssl.create_default_context())
+            server = smtplib.SMTP_SSL(host, port, **named, context=ssl.create_default_context())
         else:
-            server = smtplib.SMTP(host, port, timeout=15)
+            server = smtplib.SMTP(host, port, **named)
         with server:
             if port != 465 and host not in _LOCAL:
                 server.starttls(context=ssl.create_default_context())

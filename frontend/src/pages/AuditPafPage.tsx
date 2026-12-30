@@ -100,7 +100,7 @@ export const AuditPafPage: React.FC<Props> = ({ company, fy }) => {
 
       {/* Benford Chart + Anomalies */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 shadow-xs">
+        <div className="min-w-0 bg-white dark:bg-forest-900 rounded-2xl border border-[#e6ece0] dark:border-forest-800 p-5 shadow-xs">
           <div className="flex items-center justify-between mb-3">
             <div>
               <h2 className="text-base font-bold text-[#14291a] dark:text-white">Loi de Benford (1er chiffre)</h2>

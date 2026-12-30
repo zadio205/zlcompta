@@ -43,6 +43,7 @@ Pygments==2.21.1
 PyJWT==2.15.1
 pyOpenSSL==26.5.1
 pypdf==7.4.2
+pypdfium2==5.16.1
 pytest==9.2.0
 python-dotenv==1.2.5
 python-multipart==0.0.37

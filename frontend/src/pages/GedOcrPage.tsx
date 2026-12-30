@@ -63,6 +63,9 @@ function normalizeStatus(d: any): GedStatus {
   return 'A_TRAITER'
 }
 
+// « none » : aucun texte n'a pu être tiré de la pièce, tout reste à saisir
+const wasRead = (d: any) => Boolean(d?.ocr_data?.ocr_engine) && d.ocr_data.ocr_engine !== 'none'
+
 const isPendingStatus = (st: GedStatus) => st === 'A_VALIDER' || st === 'A_TRAITER'
 
 const STATUS_META: Record<GedStatus, { label: string; cls: string }> = {
@@ -222,20 +225,28 @@ export const GedOcrPage: React.FC<Props> = ({ company, fy }) => {
                 CATS[normalizeCat(uploaded.ocr_data.auto_reclassified_to)] || uploaded.ocr_data.auto_reclassified_to
               }`
             : ''
-          setMsg(`Pièce « ${uploaded.filename} » déposée & lue par OCR${reclassHint}${ruleHint} ✓${uploaded.ocr_data?.ocr_warning ? ` ${uploaded.ocr_data.ocr_warning}` : ''}`)
+          setMsg(
+            !wasRead(uploaded)
+              ? `Pièce « ${uploaded.filename} » déposée. ${uploaded.ocr_data?.ocr_warning || 'Elle est à saisir à la main.'}`
+              : `Pièce « ${uploaded.filename} » déposée & lue par OCR${reclassHint}${ruleHint} ✓${uploaded.ocr_data?.ocr_warning ? ` ${uploaded.ocr_data.ocr_warning}` : ''}`
+          )
         }
       } else {
         const res = await api.uploadGedBatch(company.id, fy.id, 'ANNUEL', targetCat, files)
         uploadedDocs = res.documents || []
+        const unread = uploadedDocs.filter((x) => !wasRead(x)).length
         const reclassed = uploadedDocs.filter((x) => Boolean(x?.ocr_data?.auto_reclassified_to)).length
         if (!(res.duplicate_count > 0)) {
           setMsg(
-            `${res.uploaded_count} pièce(s) déposée(s) et analysée(s) par OCR${
+            `${res.uploaded_count} pièce(s) déposée(s)${unread ? `, dont ${unread} non lue(s) : à saisir d'après le document` : ' et lue(s) par OCR'}${
               reclassed > 0 ? ` • ${reclassed} reclassée(s) auto Achat/Vente` : ''
-            } ✓`
+            }${unread ? '' : ' ✓'}`
           )
         }
       }
+      // Une pièce qui vient d'être déposée doit se voir, quel que soit le filtre en cours
+      if (statusFilter && uploadedDocs.some((d) => normalizeStatus(d) !== statusFilter)) setStatusFilter('')
+      if (catFilter && uploadedDocs.some((d) => normalizeCat(d.category) !== catFilter)) setCatFilter('')
       const detectedDups = uploadedDocs.filter((d) => Boolean(d?.is_duplicate))
       if (detectedDups.length > 0) {
         setDuplicateQueue(detectedDups)

@@ -20,6 +20,8 @@ const NO_TIME: Record<string, string> = {
   AUTRE_DOSSIER: "Temps et marge s'affichent dans le dossier du cabinet, choisi dans « Temps passés », onglet Réglages.",
 }
 
+const frDate = (iso: string) => iso.split('-').reverse().join('/')
+
 export const CrmDashboardTab: React.FC<Props> = ({ company, fy, users, onGoToTab }) => {
   const [responsableId, setResponsableId] = useState<string>('')
   const [inactiveDays, setInactiveDays] = useState<number>(90)
@@ -78,7 +80,7 @@ export const CrmDashboardTab: React.FC<Props> = ({ company, fy, users, onGoToTab
           </select>
         </div>
         <div className="ml-auto text-xs text-[#5c7361]">
-          Exercice {fy.millesime} • Période du {data.periode.du} au {data.periode.au}
+          Exercice {fy.millesime} • Période du {frDate(data.periode.du)} au {frDate(data.periode.au)}
         </div>
       </div>
 

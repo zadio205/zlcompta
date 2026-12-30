@@ -28,6 +28,8 @@ L'OCR relève le fournisseur, le SIREN, le montant TTC et la catégorie. Voir [O
 
 Si la date de la facture n'a pas pu être lue, elle reste vide et la pièce porte la mention **Date à saisir**. Ouvrez-la et saisissez la date écrite sur le document : la comptabilisation par lot met de côté les pièces sans date.
 
+Une pièce non lue (photo floue, page blanche) est classée **À traiter**. Rien n'est pré-rempli : saisissez-la d'après le document affiché à côté.
+
 ## Saisie guidée et règles SIREN
 
 Ouvrez une pièce pour la comptabiliser en **saisie guidée** : la pièce s'affiche à côté de l'écriture. Une **règle SIREN** mémorise le journal et le compte d'un fournisseur pour pré-remplir les dépôts suivants (**Ajouter une règle SIREN**).

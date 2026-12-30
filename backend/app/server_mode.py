@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import json
 import logging
 import os
 import socket
@@ -196,6 +197,7 @@ def main(argv: list[str]) -> int:
     link = sub.add_parser("inviter", help="crée le lien d'invitation d'un expert-comptable")
     link.add_argument("full_name", help="prénom et nom, entre guillemets")
     link.add_argument("--email", default="")
+    link.add_argument("--json", action="store_true", help=argparse.SUPPRESS)  # demandé par le portail web
     reset = sub.add_parser("reset-password", help="donne un mot de passe temporaire à un compte")
     reset.add_argument("username")
     attach = sub.add_parser("rattacher", help="envoie au portail web la liste des personnes du cabinet (jamais les dossiers)")
@@ -216,7 +218,8 @@ def main(argv: list[str]) -> int:
     address = f"{'http' if args.behind_proxy else 'https'}://{(args.name or [socket.gethostname()])[0]}:{args.port}"
 
     if args.command == "inviter":
-        print_link(create_accountant_link(args.full_name, args.email), address)
+        created = create_accountant_link(args.full_name, args.email)
+        print(json.dumps(created)) if args.json else print_link(created, address)
         return 0
 
     if args.command == "reset-password":
