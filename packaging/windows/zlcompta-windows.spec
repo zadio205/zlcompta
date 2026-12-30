@@ -79,7 +79,7 @@ exe_backend = EXE(
 a_launcher = Analysis(
     [str(WIN / "zlcompta_launcher.py")],
     pathex=[str(WIN)],
-    hiddenimports=collect_submodules("webview"),
+    hiddenimports=collect_submodules("webview") + ["cryptography.hazmat.primitives.asymmetric.ed25519"],
     excludes=["pytest", "_pytest", "tkinter", "matplotlib", "scipy", "numpy"],
     noarchive=False,
 )

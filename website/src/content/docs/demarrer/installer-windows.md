@@ -22,6 +22,8 @@ Rien d'autre à installer : le moteur comptable (`zlcompta-backend.exe`), l'inte
 
 Toutes vos données (base SQLite, pièces justificatives GED, millésimes personnalisés et journaux) restent **en local** dans `%LOCALAPPDATA%\ZLCompta`. Elles sont conservées lors des mises à jour et ne sont jamais supprimées par la désinstallation. Pensez à faire des [sauvegardes](../sauvegarde/).
 
+Si plusieurs personnes ont une session sur le même ordinateur (bureau à distance, poste partagé), seule votre fenêtre ZLCompta peut lire vos dossiers. Pour travailler dans un navigateur, passez par le menu **Fichier → Ouvrir dans le navigateur** : une adresse tapée à la main ou gardée en favori est refusée.
+
 ## Connecteur IA (MCP) sous Windows
 
 Le moteur installé fournit directement le mode `stdio` pour Claude Desktop et les autres assistants MCP :

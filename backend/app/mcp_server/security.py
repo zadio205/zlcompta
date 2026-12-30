@@ -82,6 +82,9 @@ def create_personal_token(
     expires_in_days: Optional[int] = None,
 ) -> tuple[McpAccessToken, str]:
     """Crée une clé personnelle (PAT). Le secret en clair n'est retourné qu'une seule fois."""
+    company_ids = None if company_ids is None else set(company_ids)
+    if company_ids is not None and not company_ids:
+        raise ValueError("Choisissez au moins un dossier, ou « tous les dossiers ».")
     secret = generate_secret(PAT_PREFIX)
     tok = McpAccessToken(
         kind="PAT",
@@ -89,7 +92,7 @@ def create_personal_token(
         token_hash=hash_secret(secret),
         token_prefix=secret[: len(PAT_PREFIX) + 4],
         scopes=" ".join(normalize_scopes(scopes)),
-        company_ids=",".join(str(int(c)) for c in sorted(set(company_ids))) if company_ids else "",
+        company_ids=",".join(str(int(c)) for c in sorted(company_ids)) if company_ids else "",
         actor_name=(actor_name or f"Assistant IA — {name}").strip()[:120],
         expires_at=(datetime.utcnow() + timedelta(days=expires_in_days)) if expires_in_days else None,
     )
@@ -115,6 +118,22 @@ def revoke_token(db: Session, token_id: int) -> int:
         pending.extend(c.id for c in db.query(McpAccessToken).filter(McpAccessToken.parent_id == tid).all())
     db.commit()
     return count
+
+
+def revoke_all_tokens(db: Session) -> int:
+    """Après une restauration complète : la sauvegarde contient des clés révoquées ou supprimées depuis, et les numéros de
+    dossier d'une clé limitée peuvent désigner d'autres entreprises. Chaque assistant IA reçoit une nouvelle clé."""
+    db.query(McpOAuthCode).delete(synchronize_session=False)
+    count = db.query(McpAccessToken).filter(McpAccessToken.revoked_at.is_(None)).update(
+        {McpAccessToken.revoked_at: datetime.utcnow()}, synchronize_session=False
+    )
+    db.commit()
+    return count
+
+
+def is_token_active(db: Session, token_id: Optional[int]) -> bool:
+    tok = db.get(McpAccessToken, token_id) if token_id else None
+    return bool(tok and tok.revoked_at is None and (tok.expires_at is None or tok.expires_at >= datetime.utcnow()))
 
 
 def delete_token_permanently(db: Session, token_id: int) -> int:

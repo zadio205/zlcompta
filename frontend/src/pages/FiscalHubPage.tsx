@@ -8,10 +8,11 @@ import { EdiTeletransmissionPage } from './EdiTeletransmissionPage'
 interface Props {
   company: Company
   fy: FiscalYear
+  canAdminister: boolean
   initialTab?: 'PLAQUETTE' | 'EDI' | 'TIERS'
 }
 
-export const FiscalHubPage: React.FC<Props> = ({ company, fy, initialTab = 'PLAQUETTE' }) => {
+export const FiscalHubPage: React.FC<Props> = ({ company, fy, canAdminister, initialTab = 'PLAQUETTE' }) => {
   const [mode, setMode] = useState<'PLAQUETTE' | 'EDI' | 'TIERS'>(initialTab)
 
   return (
@@ -62,7 +63,7 @@ export const FiscalHubPage: React.FC<Props> = ({ company, fy, initialTab = 'PLAQ
       ) : mode === 'TIERS' ? (
         <DeclarationsTiersPage key={company.id} company={company} fy={fy} />
       ) : (
-        <EdiTeletransmissionPage company={company} fy={fy} onGoToPlaquette={() => setMode('PLAQUETTE')} />
+        <EdiTeletransmissionPage company={company} fy={fy} onGoToPlaquette={() => setMode('PLAQUETTE')} canAdminister={canAdminister} />
       )}
     </div>
   )

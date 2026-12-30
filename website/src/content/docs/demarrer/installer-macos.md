@@ -20,3 +20,5 @@ Rien d'autre à installer : le moteur comptable (FastAPI), l'interface et les r�
 ## Où sont mes données ?
 
 Tout est stocké sur votre Mac, dans `~/Library/Application Support/ZLCompta/` : la base comptable SQLite, les pièces justificatives et les millésimes fiscaux personnalisés. Pensez à faire des [sauvegardes](../sauvegarde/).
+
+Si plusieurs personnes ont une session sur le même Mac, seule votre fenêtre ZLCompta peut lire vos dossiers. Pour travailler dans un navigateur, passez par le menu **Ouvrir dans le navigateur par défaut** : une adresse tapée à la main ou gardée en favori est refusée.

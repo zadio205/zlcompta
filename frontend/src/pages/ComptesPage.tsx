@@ -10,7 +10,9 @@ interface Props {
 }
 
 function escapeCsvCell(val: unknown): string {
-  const s = String(val ?? '').replace(/\r?\n/g, ' ')
+  let s = String(val ?? '').replace(/\r?\n/g, ' ')
+  // Un tableur exécuterait un libellé qui commence comme une formule ; les montants négatifs restent des nombres
+  if (/^[=+\-@\t]/.test(s) && !/^[-+]?[\d\s.,]+$/.test(s)) s = `'${s}`
   return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 

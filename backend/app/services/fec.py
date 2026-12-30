@@ -11,6 +11,7 @@ from typing import Dict, List, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from ..models import Company, FiscalYear, GedDocument, JournalEntry
+from .spreadsheet import plain_text
 from .storage import resolve_ged_path
 
 FEC_HEADERS = [
@@ -373,7 +374,7 @@ def generate_fec_with_documents_zip(
                 "StatutFichier",
             ]
         )
-        writer.writerows(index_rows)
+        writer.writerows([plain_text(v) for v in row] for row in index_rows)
         zf.writestr("index_pieces.csv", csv_buf.getvalue().encode("utf-8-sig"))
 
     stats = {

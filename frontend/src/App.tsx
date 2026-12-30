@@ -390,7 +390,7 @@ export function App({ session }: { session: ServerSession | null }) {
                     }}
                   />
                 )}
-                {activePage === 'fiscal_hub' && <FiscalHubPage company={selectedCompany} fy={selectedFy} />}
+                {activePage === 'fiscal_hub' && <FiscalHubPage company={selectedCompany} fy={selectedFy} canAdminister={canAdminister} />}
                 {activePage === 'plaquette' && (
                   <PlaquettePage
                     company={selectedCompany}
@@ -403,6 +403,7 @@ export function App({ session }: { session: ServerSession | null }) {
                     company={selectedCompany}
                     fy={selectedFy}
                     onGoToPlaquette={() => setActivePage('plaquette')}
+                    canAdminister={canAdminister}
                   />
                 )}
                 {activePage === 'audit' && <AuditPafPage company={selectedCompany} fy={selectedFy} />}
