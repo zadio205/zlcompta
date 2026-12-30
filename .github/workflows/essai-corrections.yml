@@ -1,0 +1,84 @@
+# Essai temporaire, sur cette branche seulement : aucun tag, aucune Release, installeurs non conservés.
+name: Essai corrections
+on:
+  push:
+    branches: [claude/project-thread-apzjqy]
+permissions:
+  contents: read
+concurrency:
+  group: essai-corrections
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: '3.12', cache: pip, cache-dependency-path: backend/constraints.txt }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - id: cache
+        uses: actions/cache@v4
+        with: { path: dist/*-Setup.exe, key: "win-${{ hashFiles('backend/app/**', 'frontend/src/**', 'packaging/**', 'backend/*.txt') }}" }
+      - if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+      - if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./packaging/windows/build_windows.ps1 -Version 0.0.4
+      - shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist -Filter "*-Setup.exe").FullName
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=C:\ZLC" -PassThru
+          if (-not $p.WaitForExit(300000)) { throw "Installeur bloqué" }
+          "installeur : code $($p.ExitCode)"; Start-Sleep 5
+          Get-Process ZLCompta, zlcompta-backend -ErrorAction SilentlyContinue | Stop-Process -Force
+          New-Item -ItemType Directory sorties | Out-Null
+      - name: Moteur
+        shell: pwsh
+        env: { PYTHONUTF8: '1', ZLCOMPTA_STATIC_DIR: 'C:\ZLC\frontend', ZLCOMPTA_BUNDLED_DATA_DIR: 'C:\ZLC\bundled_data' }
+        run: pip install -q httpx; python essais/moteur.py C:\ZLC\zlcompta-backend.exe 18700
+      - name: Fenêtre réelle
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        shell: pwsh
+        run: ./essais/fenetre_windows.ps1 -Exe C:\ZLC\ZLCompta.exe -Out "$PWD\sorties"
+      - name: Captures
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: ls -la sorties; bash essais/image.sh sorties/windows-ged*.jpg
+  tests-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: '3.12', cache: pip, cache-dependency-path: backend/constraints.txt }
+      - run: pip install -q -r backend/requirements.txt pytest-xdist
+      - run: python -m pytest -q -n auto --dist loadfile --tb=short
+        working-directory: backend
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: '3.12', cache: pip, cache-dependency-path: backend/constraints.txt }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: |
+          python -m venv backend/.venv && backend/.venv/bin/pip install -q -r backend/requirements.txt pyinstaller pillow
+          bash packaging/macos/build_macos_app.sh
+      - name: Portail depuis l'app installée
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/dmg dist/*.dmg; cp -R /tmp/dmg/ZLCompta.app /Applications/; hdiutil detach /tmp/dmg
+          E=/Applications/ZLCompta.app/Contents/Resources/backend/zlcompta-backend; cd /tmp
+          export ZLCOMPTA_DATA_DIR=/tmp/portail-essai
+          $E portail lien-proprietaire "Zoé Propriétaire" | sed -E 's/invitation=.*/invitation=***/; s/[0-9]{6}/******/'
+          $E portail --host 127.0.0.1 --port 19555 --behind-proxy > /tmp/portail.log 2>&1 &
+          for i in $(seq 60); do curl -sf http://127.0.0.1:19555/api/health && break; sleep 1; done
+          sleep 25; curl -s -o /dev/null -w 'portail %{http_code}\n' http://127.0.0.1:19555/; find /tmp/portail-essai -maxdepth 4 | head -20; tail -20 /tmp/portail.log; pgrep -fl "zlcompta-backend server --invitation" && echo "espace de démonstration ouvert"
+      - name: Tests du portail et des pièces
+        if: ${{ !cancelled() }}
+        run: backend/.venv/bin/pip install -q pytest; cd backend && .venv/bin/python -m pytest -q --tb=short tests/test_web_portal.py tests/test_pieces_non_lues.py
