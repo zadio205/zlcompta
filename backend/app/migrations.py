@@ -299,7 +299,9 @@ def open_database() -> None:
         if not create_validated_num_index(conn):
             logger.error("Des écritures validées portent le même numéro : lancez le contrôle des données (Paramètres).")
         conn.commit()
+    from .millesimes import refresh_shipped_millesimes
     from .services.data_checkup import remove_empty_duplicates
 
+    refresh_shipped_millesimes()  # une restauration peut ramener les paramètres fiscaux d'une ancienne version
     with _db_mod.SessionLocal() as db:
         remove_empty_duplicates(db)

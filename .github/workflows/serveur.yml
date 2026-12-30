@@ -11,7 +11,7 @@ on:
       - 'Dockerfile'
       - '.dockerignore'
       - '.github/workflows/serveur.yml'
-      - '.github/essai-mise-a-jour.sh'
+      - '.github/essai-*.sh'
   push:
     branches: [main]
     paths: *paths
@@ -96,3 +96,5 @@ jobs:
           docker compose down -v
       - name: Mise à jour automatique, retour en arrière et reprise après coupure
         run: sudo .github/essai-mise-a-jour.sh
+      - name: Copie chiffrée hors du serveur, contrôle et restauration
+        run: sudo .github/essai-copie-externe.sh

@@ -3,14 +3,14 @@
   Construit l'installeur Windows de ZLCompta : dist\ZLCompta-<version>-Windows-x64-Setup.exe
 
 .DESCRIPTION
-  Prérequis (sur un PC Windows 10/11 x64) : Python 3.12, Node.js 20+, Inno Setup 6+
+  Prérequis (sur un PC Windows 10/11 x64) : Python 3.12, Node.js 22+, Inno Setup 6+
   (winget install JRSoftware.InnoSetup). Le script crée backend\.venv-win si besoin.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Version 0.0.4
+  powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1
 #>
 param(
-  [string]$Version = $(if ($env:ZLCOMPTA_VERSION) { $env:ZLCOMPTA_VERSION } else { "0.0.4" }),
+  [string]$Version = $(if ($env:ZLCOMPTA_VERSION) { $env:ZLCOMPTA_VERSION } else { (Get-Content "$PSScriptRoot\..\..\backend\VERSION" -Raw).Trim() }),
   [string]$Python = "python",
   [switch]$SkipFrontend
 )

@@ -8,6 +8,7 @@ BACKEND = ROOT / "backend"
 datas = [
     (str(BACKEND / "data" / "edi"), "data/edi"),
     (str(BACKEND / "app" / "cerfa_forms"), "app/cerfa_forms"),
+    (str(BACKEND / "app" / "millesimes_livres.json"), "app"),
 ]
 for pkg in ("facturx", "reportlab", "certifi", "iso4217", "stdnum", "pikepdf", "openpyxl", "docx", "mcp"):
     try:

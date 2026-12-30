@@ -145,7 +145,7 @@ class Spaces:
             self._spaces[slug] = Space(slug, self.root / slug, self.socket_dir, self._usage_of(slug))
         return self._spaces[slug]
 
-    async def keep_running(self, wanted) -> None:
+    async def keep_running(self, wanted, note_failed: Callable[[list[str]], None] = lambda _slugs: None) -> None:
         """Garde chaque cabinet ouvert, pour ses sauvegardes quotidiennes, et relance celui qui s'arrête."""
         while True:
             failed = []
@@ -158,6 +158,7 @@ class Spaces:
                     failed.append(slug)
                     logger.exception("Démarrage de l'espace %s", slug)
             _note_failed(failed)
+            note_failed(failed)
             await asyncio.sleep(15)
 
     async def close(self) -> None:

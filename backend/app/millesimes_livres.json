@@ -1,0 +1,453 @@
+{
+ "2024.json": {
+  "anc_2022_06_active": [
+   "fcbcf165908dd18a"
+  ],
+  "campaign_open_paiement": [
+   "7f1979444c6ea872"
+  ],
+  "campaign_open_tdfc": [
+   "3cb4689f5648afe0"
+  ],
+  "campaign_open_tva": [
+   "c18f5e291b74aa0f"
+  ],
+  "cebge_active": [
+   "fcbcf165908dd18a"
+  ],
+  "cebge_threshold": [
+   "74234e98afe7498f"
+  ],
+  "cerfa_catalog": [
+   "85c1550335bb2261"
+  ],
+  "cerfa_revisions": [
+   "4691bde34abf1438",
+   "8e912d349a584db8"
+  ],
+  "cii_rate": [
+   "221764976efe0413"
+  ],
+  "cir_operating_rate": [
+   "6d49251ba160fb23"
+  ],
+  "cvae_rate_max": [
+   "35782b78a0797777"
+  ],
+  "cvae_surtax_2025": [
+   "8aed642bf5118b9d"
+  ],
+  "dgfip_acceptance_deadline": [
+   "959730ef6de7efa0"
+  ],
+  "e_invoicing_status": [
+   "660ece6d66a2a860"
+  ],
+  "edifact_version": [
+   "b5faf087c69b3625"
+  ],
+  "edificas_url": [
+   "c6d77a31de1c9389"
+  ],
+  "forms_registry": [
+   "5c190e23f25f4743",
+   "e8225eb52440ba0a"
+  ],
+  "is_normal_rate": [
+   "a30a043314fa8929"
+  ],
+  "is_reduced_rate": [
+   "7932a07a8cbc0885"
+  ],
+  "is_reduced_threshold": [
+   "ca1ca1e63757acbe"
+  ],
+  "label": [
+   "129ee7e061e0e162"
+  ],
+  "millesime": [
+   "6557739a67283a8d"
+  ],
+  "notes": [
+   "05ccaeea0ca68943"
+  ],
+  "official_source_url": [
+   "8435c933df5a39be"
+  ],
+  "pcg_version": [
+   "ad7b79d8bddec179"
+  ],
+  "tables_schema": [
+   "04c5796aa5034249",
+   "bbef91411ef482e2"
+  ],
+  "ts_brackets": [
+   "bc71ed8f1426889b"
+  ],
+  "tva_rates": [
+   "7c2870573bb8e8ea"
+  ]
+ },
+ "2025.json": {
+  "anc_2022_06_active": [
+   "b5bea41b6c623f7c"
+  ],
+  "campaign_open_paiement": [
+   "72930a36ba6ae120"
+  ],
+  "campaign_open_tdfc": [
+   "136e42ca78c56179"
+  ],
+  "campaign_open_tva": [
+   "51c69866cde88ed1"
+  ],
+  "cebge_active": [
+   "b5bea41b6c623f7c"
+  ],
+  "cebge_threshold": [
+   "e3e9511be66c9055"
+  ],
+  "cerfa_catalog": [
+   "1f58a657df523ffc"
+  ],
+  "cerfa_revisions": [
+   "3f564e42bec7f121",
+   "aeb32b561ba4d6ef"
+  ],
+  "cii_rate": [
+   "44896b09365746b5"
+  ],
+  "cir_operating_rate": [
+   "f3e360d89952f40d"
+  ],
+  "cvae_rate_max": [
+   "833fda4ddb19835e"
+  ],
+  "cvae_surtax_2025": [
+   "14b3b24338701ce4"
+  ],
+  "dgfip_acceptance_deadline": [
+   "43f55f901fde58f5"
+  ],
+  "e_invoicing_status": [
+   "d9d56eda8015f669"
+  ],
+  "edifact_version": [
+   "b5faf087c69b3625"
+  ],
+  "edificas_url": [
+   "c6d77a31de1c9389"
+  ],
+  "forms_registry": [
+   "5c190e23f25f4743",
+   "e8225eb52440ba0a"
+  ],
+  "is_normal_rate": [
+   "a30a043314fa8929"
+  ],
+  "is_reduced_rate": [
+   "7932a07a8cbc0885"
+  ],
+  "is_reduced_threshold": [
+   "ca1ca1e63757acbe"
+  ],
+  "label": [
+   "3c099ff9d442741c"
+  ],
+  "millesime": [
+   "b2b2f104d32c6389"
+  ],
+  "notes": [
+   "92cb2ec0f0d7ed1a"
+  ],
+  "official_source_url": [
+   "8435c933df5a39be"
+  ],
+  "pcg_version": [
+   "dbb1f6bf4024eccd"
+  ],
+  "tables_schema": [
+   "ba2f8a4862fb13b5",
+   "e33d94d9596c5f61"
+  ],
+  "ts_brackets": [
+   "0e132df3c82850e2"
+  ],
+  "tva_rates": [
+   "7c2870573bb8e8ea"
+  ]
+ },
+ "2026.json": {
+  "anc_2022_06_active": [
+   "b5bea41b6c623f7c"
+  ],
+  "campaign_open_paiement": [
+   "d66a031c59cf3999"
+  ],
+  "campaign_open_tdfc": [
+   "43f55f901fde58f5"
+  ],
+  "campaign_open_tva": [
+   "4efd41b3aa8e1d80"
+  ],
+  "cebge_active": [
+   "b5bea41b6c623f7c"
+  ],
+  "cebge_threshold": [
+   "09ba1bb5b31ec633"
+  ],
+  "cerfa_catalog": [
+   "a9e91867c6f3844a",
+   "eed61bd6dc067f92"
+  ],
+  "cerfa_revisions": [
+   "8200d1b2df610ad3",
+   "a4305e866c020921"
+  ],
+  "cii_rate": [
+   "44896b09365746b5"
+  ],
+  "cir_operating_rate": [
+   "f3e360d89952f40d"
+  ],
+  "cvae_rate_max": [
+   "35782b78a0797777"
+  ],
+  "cvae_surtax_2025": [
+   "8aed642bf5118b9d"
+  ],
+  "dgfip_acceptance_deadline": [
+   "1304c0d461ef4ac0"
+  ],
+  "e_invoicing_status": [
+   "bb8a4a4b1352b106"
+  ],
+  "edifact_version": [
+   "b5faf087c69b3625"
+  ],
+  "edificas_url": [
+   "c6d77a31de1c9389"
+  ],
+  "forms_registry": [
+   "5c190e23f25f4743",
+   "e8225eb52440ba0a"
+  ],
+  "is_normal_rate": [
+   "a30a043314fa8929"
+  ],
+  "is_reduced_rate": [
+   "7932a07a8cbc0885"
+  ],
+  "is_reduced_threshold": [
+   "ca1ca1e63757acbe"
+  ],
+  "label": [
+   "b27f0baf2c474c87"
+  ],
+  "millesime": [
+   "158a323a7ba44870"
+  ],
+  "notes": [
+   "4756215baea0150d"
+  ],
+  "official_source_url": [
+   "8435c933df5a39be"
+  ],
+  "pcg_version": [
+   "dbb1f6bf4024eccd"
+  ],
+  "tables_schema": [
+   "ba2f8a4862fb13b5",
+   "e33d94d9596c5f61"
+  ],
+  "ts_brackets": [
+   "8afdb52940286b49"
+  ],
+  "tva_rates": [
+   "7c2870573bb8e8ea"
+  ]
+ },
+ "2027.json": {
+  "anc_2022_06_active": [
+   "b5bea41b6c623f7c"
+  ],
+  "campaign_open_paiement": [
+   "48012fdb27b30b13"
+  ],
+  "campaign_open_tdfc": [
+   "2c94fe5e03b84756"
+  ],
+  "campaign_open_tva": [
+   "ff883158e65e5b0a"
+  ],
+  "cebge_active": [
+   "b5bea41b6c623f7c"
+  ],
+  "cebge_threshold": [
+   "09ba1bb5b31ec633"
+  ],
+  "cerfa_catalog": [
+   "a9e91867c6f3844a",
+   "eed61bd6dc067f92"
+  ],
+  "cerfa_revisions": [
+   "bf9ed588a609bb8c",
+   "e5b37ffadd43c0fc"
+  ],
+  "cii_rate": [
+   "44896b09365746b5"
+  ],
+  "cir_operating_rate": [
+   "f3e360d89952f40d"
+  ],
+  "cvae_rate_max": [
+   "35782b78a0797777"
+  ],
+  "cvae_surtax_2025": [
+   "8aed642bf5118b9d"
+  ],
+  "dgfip_acceptance_deadline": [
+   "1299ca912900c181"
+  ],
+  "e_invoicing_status": [
+   "4e4ed97e9c18d92b"
+  ],
+  "edifact_version": [
+   "b5faf087c69b3625"
+  ],
+  "edificas_protocol": [
+   "f728b1378c24eadd"
+  ],
+  "edificas_url": [
+   "c6d77a31de1c9389"
+  ],
+  "forms_registry": [
+   "07177dd5a2f84b08",
+   "6e0b327cace8bfce"
+  ],
+  "is_normal_rate": [
+   "a30a043314fa8929"
+  ],
+  "is_reduced_rate": [
+   "7932a07a8cbc0885"
+  ],
+  "is_reduced_threshold": [
+   "ca1ca1e63757acbe"
+  ],
+  "label": [
+   "7710fbc3be17ec85"
+  ],
+  "millesime": [
+   "5313e5bf17148de8"
+  ],
+  "notes": [
+   "eb53521ae4d02ee2"
+  ],
+  "official_source_url": [
+   "8435c933df5a39be"
+  ],
+  "pcg_version": [
+   "dbb1f6bf4024eccd"
+  ],
+  "tables_schema": [
+   "ba2f8a4862fb13b5",
+   "e33d94d9596c5f61"
+  ],
+  "ts_brackets": [
+   "8afdb52940286b49"
+  ],
+  "tva_rates": [
+   "7c2870573bb8e8ea"
+  ]
+ },
+ "2028.json": {
+  "anc_2022_06_active": [
+   "b5bea41b6c623f7c"
+  ],
+  "campaign_open_paiement": [
+   "a97c43e80b75f82c"
+  ],
+  "campaign_open_tdfc": [
+   "8b41174b02cebb25"
+  ],
+  "campaign_open_tva": [
+   "c422024ee08978ba"
+  ],
+  "cebge_active": [
+   "b5bea41b6c623f7c"
+  ],
+  "cebge_threshold": [
+   "09ba1bb5b31ec633"
+  ],
+  "cerfa_catalog": [
+   "a9e91867c6f3844a",
+   "eed61bd6dc067f92"
+  ],
+  "cerfa_revisions": [
+   "969265ff9da34e49",
+   "eb5d71198a5bf534"
+  ],
+  "cii_rate": [
+   "44896b09365746b5"
+  ],
+  "cir_operating_rate": [
+   "f3e360d89952f40d"
+  ],
+  "cvae_rate_max": [
+   "35782b78a0797777"
+  ],
+  "cvae_surtax_2025": [
+   "8aed642bf5118b9d"
+  ],
+  "dgfip_acceptance_deadline": [
+   "5d613209c382fb3b"
+  ],
+  "e_invoicing_status": [
+   "bb8a4a4b1352b106"
+  ],
+  "edifact_version": [
+   "b5faf087c69b3625"
+  ],
+  "edificas_url": [
+   "c6d77a31de1c9389"
+  ],
+  "forms_registry": [
+   "5c190e23f25f4743",
+   "e8225eb52440ba0a"
+  ],
+  "is_normal_rate": [
+   "a30a043314fa8929"
+  ],
+  "is_reduced_rate": [
+   "7932a07a8cbc0885"
+  ],
+  "is_reduced_threshold": [
+   "ca1ca1e63757acbe"
+  ],
+  "label": [
+   "a48e11b854563cae"
+  ],
+  "millesime": [
+   "6ae9e4d22c4670b9"
+  ],
+  "notes": [
+   "4756215baea0150d"
+  ],
+  "official_source_url": [
+   "8435c933df5a39be"
+  ],
+  "pcg_version": [
+   "dbb1f6bf4024eccd"
+  ],
+  "tables_schema": [
+   "ba2f8a4862fb13b5",
+   "e33d94d9596c5f61"
+  ],
+  "ts_brackets": [
+   "8afdb52940286b49"
+  ],
+  "tva_rates": [
+   "7c2870573bb8e8ea"
+  ]
+ }
+}

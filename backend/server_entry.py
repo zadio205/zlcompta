@@ -63,6 +63,12 @@ def main() -> None:
     host = os.environ.get("ZLCOMPTA_HOST", "127.0.0.1").strip() or "127.0.0.1"
     port = int(os.environ.get("ZLCOMPTA_PORT", "18420"))
 
+    # Base illisible, ou venue d'une version plus récente : l'écran de secours remplace l'application tant que rien n'est réglé
+    from app.recovery import run_if_needed
+
+    if not run_if_needed(host, port):
+        return
+
     # Import tardif après initialisation des variables d'environnement (DATA_DIR, STATIC_DIR...)
     from app.main import app as fastapi_app
 

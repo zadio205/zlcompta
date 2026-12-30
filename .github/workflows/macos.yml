@@ -1,0 +1,66 @@
+# Application Mac : construction du .dmg et mise à jour depuis la dernière version publiée. Rien n'est publié ici :
+# le .dmg reste à joindre à la Release, signé si un compte Apple Developer est disponible (voir contribuer.md).
+name: Application Mac
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - 'packaging/macos/**'
+      - 'backend/VERSION'
+      - 'backend/constraints.txt'
+      - 'backend/server_entry.py'
+      - 'frontend/package-lock.json'
+      - '.github/essai-application-mac.sh'
+      - '.github/workflows/macos.yml'
+  # Une nouveauté du système ou d'un outil de construction se voit sans attendre la prochaine version
+  schedule:
+    - cron: '0 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/constraints.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Le tag porte le numéro de backend/VERSION
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(cat backend/VERSION)"
+      - name: Dépendances
+        run: |
+          python -m venv backend/.venv
+          backend/.venv/bin/pip install -q -r backend/requirements.txt 'pyinstaller>=6.11'
+          npm ci --prefix frontend
+      - name: Construction
+        run: ./packaging/macos/build_macos_app.sh
+      - name: Mise à jour depuis la dernière version publiée
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern '*-macOS-arm64.dmg' --dir ancien
+          .github/essai-application-mac.sh ancien/*.dmg dist/*.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZLCompta-macOS-arm64
+          path: dist/ZLCompta-*.dmg*
+          retention-days: 14
+          if-no-files-found: error

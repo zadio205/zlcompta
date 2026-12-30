@@ -3,6 +3,7 @@
 #   docker compose -f deploy/web/compose.yml up -d --build
 #   docker compose -f deploy/web/compose.yml exec portail python server_entry.py portail lien-proprietaire "Prénom Nom"
 #   sudo deploy/web/mise-a-jour.sh installer      (ensuite, chaque version publiée s'installe seule la nuit)
+#   sudo deploy/web/copie-externe.sh installer    (copie chiffrée hors du serveur, chaque nuit ; réglages dans .env)
 services:
   portail:
     build: ../..
@@ -22,6 +23,8 @@ services:
       ZLCOMPTA_SMTP_USER: ${ZLCOMPTA_SMTP_USER:-}
       ZLCOMPTA_SMTP_PASSWORD: ${ZLCOMPTA_SMTP_PASSWORD:-}
       ZLCOMPTA_MAIL_FROM: ${ZLCOMPTA_MAIL_FROM:-}
+      # Prévenue quand un espace ne démarre plus
+      ZLCOMPTA_MAJ_EMAIL: ${ZLCOMPTA_MAJ_EMAIL:-}
     stop_grace_period: 60s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8443/api/health', timeout=5)"]
@@ -35,7 +38,7 @@ services:
         max-size: "10m"
         max-file: "5"
     volumes:
-      # Toutes les données de tous les cabinets hébergés : c'est ce volume qu'il faut sauvegarder ailleurs.
+      # Toutes les données de tous les cabinets hébergés : deploy/web/copie-externe.sh les copie, chiffrées, hors du serveur.
       - portail-data:/data
 
   caddy:
