@@ -418,7 +418,7 @@ export const SaisieGuideeModal: React.FC<Props> = ({
     setOcrAutofilled(
       [
         (o.supplier_name || o.siren) && 'tiers',
-        o.issue_date && 'date',
+        o.issue_date && effectiveDate === o.issue_date && 'date',
         o.invoice_number && 'n° pièce',
         rawTtc + rawHt > 0 && 'montants, compte et TVA',
       ]
@@ -993,7 +993,15 @@ export const SaisieGuideeModal: React.FC<Props> = ({
             {ocrAutofilled && doc && (
               <div className="p-2.5 rounded-xl bg-pistache-50 dark:bg-pistache-500/15 border border-pistache-300 text-pistache-950 dark:text-pistache-200 font-semibold flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-pistache-600 shrink-0" />
-                <span>Pré-rempli automatiquement par OCR ({ocrAutofilled}).</span>
+                <span>
+                  Pré-rempli automatiquement par OCR ({ocrAutofilled}).
+                  {doc.ocr_data?.issue_date && (doc.ocr_data.issue_date < fy.start_date || doc.ocr_data.issue_date > fy.end_date) && (
+                    <>
+                      {' '}
+                      La pièce est datée du {String(doc.ocr_data.issue_date).slice(0, 10).split('-').reverse().join('/')}, hors de l’exercice : vérifiez la date et l’exercice choisis.
+                    </>
+                  )}
+                </span>
               </div>
             )}
             {errMsg && (
