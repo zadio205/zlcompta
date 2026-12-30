@@ -36,7 +36,7 @@ docker compose -f deploy/serveur/compose.yml logs zlcompta
 
 ## Installer sans Docker
 
-Avec Python 3.12 ou plus récent et Node.js 20 ou plus récent :
+Avec Python 3.12 ou plus récent et Node.js 22 ou plus récent :
 
 ```bash
 cd frontend && npm ci && npm run build
@@ -93,6 +93,23 @@ Un client du cabinet se connecte à la même adresse, mais n'ouvre que son [espa
 ## Sauvegardes
 
 Une archive complète est créée chaque jour dans le dossier `backups` des données. Les 14 dernières archives automatiques sont conservées. Vos sauvegardes manuelles ne sont jamais effacées. Elles sont sur la même machine : **copiez-les aussi ailleurs**.
+
+## Mettre à jour
+
+Quand une nouvelle version est publiée, un message s'affiche en haut de l'écran de l'expert-comptable. Prévenez vos collègues, puis :
+
+1. Dans **Sauvegarde**, téléchargez une sauvegarde complète et gardez-la ailleurs que sur le serveur.
+2. Sur le serveur, dans le dossier `zlcompta`, remplacez `v1.2.3` par la version annoncée :
+
+```bash
+git fetch --tags
+git checkout v1.2.3
+docker compose -f deploy/serveur/compose.yml up -d --build
+```
+
+Sans Docker, arrêtez le programme, faites le même `git checkout`, relancez les commandes d'[installation](#installer-sans-docker), puis le programme.
+
+Ne revenez pas à une version plus ancienne avec la même base : elle ne saurait plus la lire. Restaurez la sauvegarde de l'étape 1.
 
 ## Depuis un téléphone
 

@@ -98,7 +98,7 @@ Dans `.env`, indiquez l'adresse du site et la boîte aux lettres qui enverra les
 
 La dernière commande affiche votre lien et son code d'activation. Relancez-la avec le même nom si vous perdez vos appareils. Ouvrez ensuite **Espaces invités** dans le menu du profil.
 
-Chaque cabinet et chaque entreprise a son propre programme, sa base, ses pièces, sa clé de chiffrement et ses sauvegardes quotidiennes. Tout est dans le volume `portail-data` : **copiez-le aussi ailleurs**.
+Chaque cabinet et chaque entreprise a son propre programme, sa base, ses pièces, sa clé de chiffrement et ses sauvegardes quotidiennes. Tout est dans le volume `portail-data` : réglez [la copie hors du serveur](#copier-les-données-hors-du-serveur) avant d'inviter un vrai cabinet.
 
 ### Mettre à jour le portail automatiquement
 
@@ -128,13 +128,46 @@ Une version annulée n'est pas réessayée : publiez-en une nouvelle, corrigée.
 | Voir la prochaine vérification | `systemctl list-timers zlcompta-maj.timer` |
 | Arrêter les mises à jour automatiques | `sudo systemctl disable --now zlcompta-maj.timer` |
 
-Les trois dernières copies sont dans `/var/lib/zlcompta-maj/sauvegardes`, sur le même serveur : elles ne remplacent pas une copie ailleurs. Ne modifiez pas les fichiers de ZLCompta sur le serveur, sauf `.env`, sinon la mise à jour s'arrête et vous prévient.
+Les trois dernières copies sont dans `/var/lib/zlcompta-maj/sauvegardes`, sur le même serveur : elles ne remplacent pas [la copie hors du serveur](#copier-les-données-hors-du-serveur). Ne modifiez pas les fichiers de ZLCompta sur le serveur, sauf `.env`, sinon la mise à jour s'arrête et vous prévient.
 
 :::caution
 Celui qui peut publier une version sur GitHub peut modifier le site de tous les cabinets. Protégez ce compte par la double authentification.
 :::
 
 Un cabinet qui a son propre serveur n'est pas concerné : il installe les nouvelles versions lui-même.
+
+Caddy, qui assure le HTTPS, reçoit aussi ses correctifs chaque nuit. S'il ne répond plus après, le précédent est remis.
+
+### Copier les données hors du serveur
+
+Si le serveur est perdu, cette copie est la seule qui reste. Il faut un espace de stockage compatible S3, par exemple **Object Storage** chez OVHcloud, dans une autre région que le serveur. Dans `deploy/web/.env`, indiquez son adresse et ses deux clés (`ZLCOMPTA_COPIE_DEPOT`, `ZLCOMPTA_COPIE_CLE`, `ZLCOMPTA_COPIE_SECRET`), puis :
+
+```bash
+sudo deploy/web/copie-externe.sh installer
+```
+
+La commande crée la **phrase de la copie**, fait la première copie et la relit. Ensuite, une copie part chaque nuit à 2 h 30, heure de La Réunion, sans fermer le site. Tout est chiffré avant de quitter le serveur. Sont gardées 14 copies quotidiennes, 8 hebdomadaires et 12 mensuelles. Chaque dimanche, la dernière est relue et chaque base contrôlée.
+
+:::danger
+Notez la phrase de la copie ailleurs que sur le serveur. Sans elle, la copie est illisible, pour tout le monde.
+:::
+
+| Besoin | Commande |
+|---|---|
+| Copier tout de suite | `sudo deploy/web/copie-externe.sh maintenant` |
+| Voir les copies | `sudo deploy/web/copie-externe.sh lister` |
+| Contrôler la dernière copie | `sudo deploy/web/copie-externe.sh verifier` |
+| Revenir à une copie, données en place mises de côté | `sudo deploy/web/copie-externe.sh restaurer --remplacer` |
+
+**Serveur perdu** : installez Docker et ZLCompta sur un nouveau serveur, remplissez `deploy/web/.env` avec les mêmes réglages et la phrase (`ZLCOMPTA_COPIE_PHRASE`), puis lancez `sudo deploy/web/copie-externe.sh restaurer`. Faites pointer le nom de domaine vers lui.
+
+Une personne qui prend le contrôle du serveur pourrait aussi effacer la copie. Activez la gestion des versions (« versioning ») sur l'espace de stockage pour garder un recours.
+
+### Être prévenu d'une panne
+
+Avec `ZLCOMPTA_MAJ_EMAIL`, vous recevez un e-mail quand un espace ne démarre plus depuis cinq minutes, quand il revient, et quand la copie externe échoue.
+
+Si le serveur entier s'arrête, il ne peut pas vous écrire. Faites surveiller `https://votre-site/portail/api/etat` par un service extérieur : cette adresse répond 200 quand tout va bien et 503 quand un espace est en panne, sans dire lequel.
 
 ### Installer chez le cabinet
 

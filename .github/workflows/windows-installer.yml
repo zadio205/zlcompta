@@ -2,15 +2,23 @@ name: Installeur Windows
 
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Version (ex. 0.0.3). Vide = version du dernier tag."
-        required: false
   push:
     tags: ["v*"]
+  # Construction et essai seulement : rien n'est publié hors d'un tag
+  pull_request:
+    paths:
+      - 'packaging/windows/**'
+      - 'backend/VERSION'
+      - 'backend/constraints.txt'
+      - 'backend/server_entry.py'
+      - 'frontend/package-lock.json'
+      - '.github/essai-maj-windows.ps1'
+      - '.github/workflows/windows-installer.yml'
+  schedule:
+    - cron: '0 4 * * 1'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -31,7 +39,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -46,15 +54,13 @@ jobs:
         id: ver
         shell: pwsh
         run: |
-          $v = "${{ github.event.inputs.version }}"
-          if (-not $v -and "${{ github.ref_type }}" -eq "tag") { $v = "${{ github.ref_name }}" }
-          if (-not $v) { $v = (git describe --tags --abbrev=0 2>$null) }
-          if (-not $v) { $v = "0.0.0" }
-          $v = $v.TrimStart("v")
+          $v = (Get-Content backend/VERSION -Raw).Trim()
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$v") { throw "Le tag ne porte pas le numéro de backend/VERSION ($v)" }
           "version=$v" >> $env:GITHUB_OUTPUT
 
       # Facultatif : secrets WINDOWS_CERT_BASE64 (fichier .pfx encodé) et WINDOWS_CERT_PASSWORD
       - name: Certificat de signature
+        if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           CERT: ${{ secrets.WINDOWS_CERT_BASE64 }}
@@ -70,6 +76,16 @@ jobs:
       - name: Build
         shell: pwsh
         run: ./packaging/windows/build_windows.ps1 -Version "${{ steps.ver.outputs.version }}"
+
+      - name: Mise à jour depuis la dernière version publiée
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo $env:GITHUB_REPOSITORY --pattern "*-Windows-x64-Setup.exe" --dir ancien
+          if ($LASTEXITCODE -ne 0) { throw "Version publiée introuvable" }
+          ./.github/essai-maj-windows.ps1 -Ancien (Get-ChildItem ancien -Filter *.exe).FullName -Nouveau (Get-ChildItem dist -Filter "*-Setup.exe").FullName
 
       - name: Test installation + lancement de ZLCompta.exe
         shell: pwsh
@@ -116,13 +132,21 @@ jobs:
             dist/ZLCompta-*-Windows-x64-Setup.exe.sha256
           if-no-files-found: error
 
+  # Seul ce travail peut écrire dans les Releases
+  publier:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
       - name: Joindre à la release du tag
-        if: github.ref_type == 'tag'
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
         run: |
-          gh release view "${{ github.ref_name }}" *> $null
-          if ($LASTEXITCODE -ne 0) { gh release create "${{ github.ref_name }}" --title "ZLCompta ${{ github.ref_name }}" --notes "" }
-          $files = Get-ChildItem dist -Filter "ZLCompta-*-Windows-x64-Setup.exe*" | ForEach-Object { $_.FullName }
-          gh release upload "${{ github.ref_name }}" @files --clobber
+          gh run download "$GITHUB_RUN_ID" --dir fichiers
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "ZLCompta $TAG" --notes ""
+          find fichiers -type f -name 'ZLCompta-*-Setup.exe*' -exec gh release upload "$TAG" --clobber {} +

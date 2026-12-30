@@ -15,6 +15,8 @@ Le bouton **Sauvegarde** de la barre du haut ouvre la fenêtre *Sauvegarde, Rest
 
 ZLCompta crée aussi une **sauvegarde automatique par jour** tant que l'application est ouverte. Les 14 dernières sont conservées dans le dossier `backups` de vos données. Elles sont sur le même disque que la base : réglez aussi une copie externe.
 
+Si la sauvegarde ou la copie externe échoue, ou si le disque est presque plein, un message s'affiche en haut de l'écran jusqu'à ce que ce soit réglé.
+
 :::caution
 La sauvegarde complète `.zip` n'est pas chiffrée et contient la clé qui déchiffre vos identifiants bancaires et EDI. Qui possède ce fichier peut tout lire.
 :::
@@ -30,6 +32,12 @@ Dans la même fenêtre, **Copie chiffrée hors de ce poste** demande un dossier 
 ## Restaurer
 
 Choisissez un fichier `.zip`, `.db` ou `.zlbak`, puis confirmez. Une copie chiffrée demande sa phrase de passe. La restauration remplace la base actuelle, après une sauvegarde de sécurité. Elle fonctionne aussi sur un autre poste : les pièces de la GED sont retrouvées à leur nouvel emplacement.
+
+## Si ZLCompta ne peut plus lire la base
+
+Après une panne de disque, l'application Mac ou Windows ouvre un écran de secours à la place de vos dossiers. Il liste les sauvegardes complètes de ce poste et accepte un autre fichier `.zip`, `.db` ou `.zlbak`. Choisissez-en une : l'application redémarre avec elle. Ce qui a été saisi après cette sauvegarde est à refaire.
+
+Le fichier abîmé est mis de côté, sous le nom `zlcompta-illisible-…`, dans le dossier des données. Si l'écran demande plutôt d'installer la dernière version, vos données viennent d'une version plus récente et sont intactes.
 
 :::danger
 **Réinitialiser (base vierge)** efface tous les dossiers. Téléchargez une sauvegarde complète avant.

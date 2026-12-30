@@ -92,3 +92,5 @@ jobs:
       - run: pip-audit -r backend/requirements.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9
       - run: npm audit --omit=dev --audit-level=high
         working-directory: frontend
+      - run: npm audit --omit=dev --audit-level=high
+        working-directory: website
